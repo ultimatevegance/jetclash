@@ -500,12 +500,30 @@ def dashboard_cards(app, server):
         if enable:
             app.shot("dashboard-diagnostics")
             app.click("home-system")
-            app.run("wait 450")
+            app.wait_visible("dismiss-dialog")
             app.close_modal()
             app.run("resize 820 560")
             app.shot("dashboard-diagnostics-narrow")
+            # At minimum height the last row starts below the viewport.
+            # Verify real wheel input, fully visible targets and a local action.
+            app.run("scroll 440 328 0 -380")
+            app.shot("dashboard-diagnostics-scrolled")
+            for key in keys:
+                bounds = app.element(key)["bounds"]
+                assert 0 <= bounds["y"] < bounds["y"] + bounds["height"] <= 560, bounds
+            app.click("home-system")
+            app.wait_visible("dismiss-dialog")
+            app.close_modal()
             app.run("resize 1192 770")
             app.run("wait 350")
+            app.click("tests")
+            for index in (1, 2, 3, 0):
+                app.click(f"path-choice-{index}")
+                assert app.element(f"path-choice-{index}")["selected"]
+                app.click("test-route")
+                app.wait_visible("dismiss-dialog")
+                app.close_modal()
+            app.click("home")
     assert server.count == count
 
 
