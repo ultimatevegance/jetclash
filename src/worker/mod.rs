@@ -568,11 +568,24 @@ impl Worker {
         self.publish_status(self.runtime.status());
     }
     fn publish_status(&mut self, current: CoreStatus) {
-        if current.control_unavailable && !self.last_status.control_unavailable {
+        if self.last_status.running && !current.running {
+            // A foreground command can discover an exit before the health
+            // timer. Explicit stops already published their state in invalidate.
+            self.unexpected_exit(&current);
+        } else if current.control_unavailable && !self.last_status.control_unavailable {
             // A failed health check can arrive without any foreground command.
             // Supersede jobs holding the old listener before publishing the loss.
             self.revoke_route();
             self.clear_lists();
+        } else if !current.control_unavailable
+            && !self.last_status.control_unavailable
+            && ((current.recovery && !self.last_status.recovery)
+                || (self.last_status.system && !current.system))
+        {
+            // A failed guard or restore may change the OS route without a
+            // successful System command. Supersede old requests exactly once.
+            self.revoke_route();
+            self.reissue_lists();
         }
         self.emit_status(current);
     }

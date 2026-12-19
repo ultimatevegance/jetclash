@@ -31,7 +31,15 @@ enum Applied {
     Unchanged(anyhow::Error),
 }
 
-fn recover_providers(plan: &Plan, stage: impl FnOnce(&Plan) -> Result<Applied>) -> Result<()> {
+fn needs_restage(plan: &Plan, status: &crate::controller::LiveConfig) -> bool {
+    // The service watchdog has a separate copy of each provider. Counts alone
+    // cannot prove its contents. Runtime PATCHes can also postdate that copy.
+    plan.rules.has_providers()
+        || Mode::parse(&status.mode) != Some(plan.net.mode)
+        || !status.log_level.eq_ignore_ascii_case(&plan.net.log_level)
+}
+
+fn recover_plan(plan: &Plan, stage: impl FnOnce(&Plan) -> Result<Applied>) -> Result<()> {
     plan.rules.ensure_files()?;
     match stage(plan)? {
         Applied::Loaded => Ok(()),
@@ -125,14 +133,14 @@ impl Live {
                 "Service version changed"
             );
             session.confirm_core()?;
-            // The service watchdog has a separate copy of each provider.
-            // A matching rule count cannot prove the contents of that copy.
-            // Rebuild it from verified local snapshots on every recovery.
-            if self.plan.rules.has_providers() {
+            let status = self.api.config()?;
+            if needs_restage(&self.plan, &status) {
                 let previous = self.plan.clone();
-                return recover_providers(&previous, |plan| self.stage_verified(plan));
+                return recover_plan(&previous, |plan| self.stage_verified(plan));
             }
-            self.verify(&self.plan)?;
+            self.verify_config(&self.plan, &status)?;
+            session.confirm_core()?;
+            self.restore_selection(&self.plan);
             session.confirm_core()
         });
         self.control = control;
@@ -210,6 +218,7 @@ impl Mihomo {
         approval: Option<&crate::rules::Approval>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.check_lease()?;
         self.check_alive()?;
         let live = self.live.as_mut().context("Missing live core")?;
         let previous = live.plan.clone();
@@ -252,6 +261,36 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_replays_only_the_saved_plan_after_runtime_patches() -> Result<()> {
+        let (mut plan, _) = pair();
+        let mut status = crate::controller::LiveConfig {
+            mixed_port: plan.endpoints.mixed,
+            mode: "rule".into(),
+            allow_lan: plan.net.allow_lan,
+            log_level: "info".into(),
+            tun: serde_json::json!({"enable": false}),
+        };
+        assert!(!needs_restage(&plan, &status));
+        plan.net.mode = Mode::Global;
+        assert!(needs_restage(&plan, &status));
+        status.mode = "Global".into();
+        assert!(!needs_restage(&plan, &status));
+        plan.net.log_level = "warning".into();
+        assert!(needs_restage(&plan, &status));
+        recover_plan(&plan, |previous| {
+            assert!(
+                previous
+                    .document()
+                    .starts_with("mode: global\nlog-level: warning\n")
+            );
+            Ok(Applied::Loaded)
+        })?;
+        status.log_level = "warning".into();
+        assert!(!needs_restage(&plan, &status));
+        Ok(())
+    }
+
+    #[test]
     fn watchdog_must_replace_equal_count_provider_copies_before_reopening_control() -> Result<()> {
         use crate::rules::{Binding, RulePlan, inject};
         use serde_json::json;
@@ -285,9 +324,7 @@ mod tests {
         ] {
             assert!(
                 control
-                    .reconcile(Ok(Health::Changed), || {
-                        recover_providers(&plan, |_| outcome)
-                    })
+                    .reconcile(Ok(Health::Changed), || { recover_plan(&plan, |_| outcome) })
                     .is_err()
             );
             assert_eq!(control, Control::Recheck);
@@ -295,7 +332,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&copy)?, wrong);
         fs::write(&local, wrong)?;
         let recovered = control.reconcile(Ok(Health::Running), || {
-            recover_providers(&plan, |_| {
+            recover_plan(&plan, |_| {
                 fs::copy(&local, &copy)?;
                 ensure!(
                     fs::read_to_string(&copy)? == body,
@@ -311,7 +348,7 @@ mod tests {
         assert!(
             control
                 .reconcile(Ok(Health::Changed), || {
-                    recover_providers(&plan, |_| panic!("invalid snapshot reached the service"))
+                    recover_plan(&plan, |_| panic!("invalid snapshot reached the service"))
                 })
                 .is_err()
         );

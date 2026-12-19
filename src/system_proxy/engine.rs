@@ -268,8 +268,12 @@ impl<B: Backend> Controller<B> {
         self.active
     }
 
+    pub fn owns_lease(&self) -> bool {
+        self.lease.is_some()
+    }
+
     pub fn needs_recovery(&self) -> bool {
-        !self.active && (self.lease.is_some() || self.pending().unwrap_or(true))
+        !self.active && (self.owns_lease() || self.pending().unwrap_or(true))
     }
 
     fn pending(&self) -> Result<bool> {
@@ -968,6 +972,26 @@ mod tests {
         drop(owner);
         assert_eq!(fake.0.borrow().endpoints, before);
         assert!(!dir.path().join(JOURNAL).exists());
+    }
+
+    #[test]
+    fn failed_restore_keeps_only_the_original_owner_responsible() {
+        let (dir, fake, mut owner) = fixture();
+        let original = fake.0.borrow().endpoints.clone();
+        owner.enable(7890).unwrap();
+        assert!(owner.owns_lease());
+        fake.0.borrow_mut().fail_open = true;
+        for _ in 0..2 {
+            assert!(owner.disable().is_err());
+            assert!(owner.owns_lease() && !owner.active() && owner.needs_recovery());
+            assert_eq!(fake.0.borrow().endpoints[0], Endpoint::local(7890));
+            let other = Controller::new(dir.path(), fake.clone());
+            assert!(other.needs_recovery() && !other.owns_lease());
+        }
+        fake.0.borrow_mut().fail_open = false;
+        owner.disable().unwrap();
+        assert!(!owner.owns_lease() && !owner.needs_recovery());
+        assert_eq!(fake.0.borrow().endpoints, original);
     }
 
     #[test]

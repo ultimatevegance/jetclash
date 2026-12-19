@@ -855,6 +855,91 @@ mod tests {
     }
 
     #[test]
+    fn unexpected_exit_before_the_next_tick_revokes_the_route_exactly_once() -> Result<()> {
+        for (service, system, recovery, retry) in [
+            (false, false, false, true),
+            (false, true, true, false),
+            (true, false, false, false),
+        ] {
+            let mut q = Queue::new(false)?;
+            Arc::make_mut(&mut q.worker.state).preferences.auto_restart = true;
+            q.worker.publish_status(CoreStatus {
+                running: true,
+                service,
+                system,
+                mixed: q.listener.local_addr()?.port(),
+                instance: Some(Uuid::new_v4()),
+                ..Default::default()
+            });
+            q.worker
+                .handle(1, Command::UpdateSystem(q.id, q.worker.state.clone()))?;
+            q.worker.pending_reads.insert(Kind::Rules);
+            let route = q.worker.route.clone();
+            let generation = q.worker.generation;
+            // A foreground command can observe the exit before the timer does.
+            let stopped = CoreStatus {
+                recovery,
+                ..Default::default()
+            };
+            q.worker.publish_status(stopped.clone());
+            q.worker.publish_status(stopped.clone());
+            assert!(route.load(Ordering::Acquire), "dead listener still usable");
+            assert_eq!(q.worker.generation, generation + 1);
+            assert_eq!(q.worker.retry.is_some(), retry);
+            assert!(q.worker.pending_reads.is_empty());
+            assert_eq!(q.worker.last_status, stopped);
+            let events = q.drain_cancelled()?;
+            assert!(events.iter().any(|e| matches!(e, Event::Done(1, Err(_)))));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Groups(rows) if rows.is_empty()))
+                    .count(),
+                1
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Rules(rows) if rows.is_empty()))
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Providers(rows) if rows.is_empty()))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_system_restore_cancels_queued_system_requests_once() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let mut status = CoreStatus {
+            running: true,
+            system: true,
+            mixed: q.listener.local_addr()?.port(),
+            instance: Some(Uuid::new_v4()),
+            ..Default::default()
+        };
+        q.worker.publish_status(status.clone());
+        q.worker
+            .handle(1, Command::UpdateSystem(q.id, q.worker.state.clone()))?;
+        let route = q.worker.route.clone();
+        let direct = q.worker.transfers.clone();
+        let generation = q.worker.generation;
+        status.system = false;
+        status.recovery = true;
+        q.worker.publish_status(status.clone());
+        q.worker.publish_status(status);
+        assert!(route.load(Ordering::Acquire));
+        assert!(!direct.load(Ordering::Acquire));
+        assert_eq!(q.worker.generation, generation + 1);
+        let events = q.drain_cancelled()?;
+        assert!(events.iter().any(|e| matches!(e, Event::Done(1, Err(_)))));
+        Ok(())
+    }
+
+    #[test]
     fn malformed_bypass_cannot_be_saved_or_echoed() -> Result<()> {
         let mut q = Queue::new(false)?;
         let mut n = q.worker.state.network.clone();

@@ -582,6 +582,9 @@ impl Live {
     }
     fn verify(&self, plan: &Plan) -> Result<()> {
         let status = self.api.config()?;
+        self.verify_config(plan, &status)
+    }
+    fn verify_config(&self, plan: &Plan, status: &crate::controller::LiveConfig) -> Result<()> {
         ensure!(
             status.mixed_port == plan.endpoints.mixed && status.allow_lan == plan.net.allow_lan,
             "监听配置未生效 · Listener mismatch"
@@ -589,6 +592,10 @@ impl Live {
         ensure!(
             Mode::parse(&status.mode) == Some(plan.net.mode),
             "代理模式未生效 · Mode mismatch"
+        );
+        ensure!(
+            status.log_level.eq_ignore_ascii_case(&plan.net.log_level),
+            "Mihomo log level mismatch"
         );
         verify_tun(plan.net.tun, status.tun_enabled())?;
         plan.rules.verify(&self.api)?;
@@ -949,6 +956,7 @@ impl Mihomo {
             self.live.is_none(),
             "请先停止正在运行的内核 · Stop the current core first"
         );
+        self.check_lease()?;
         check_tun_permission(service, state.network.tun)?;
         let plan = Plan::build(&self.root, state, state.active(), None, service, None, None)?;
         plan.validate()?;
@@ -964,8 +972,15 @@ impl Mihomo {
         self.live = Some(live);
         Ok(())
     }
+    fn check_lease(&self) -> Result<()> {
+        ensure!(
+            !self.proxy.owns_lease() || self.proxy.active(),
+            "恢复之前的系统代理设置 · Restore previous proxy settings"
+        );
+        Ok(())
+    }
     fn restore_lease(&mut self) -> Result<()> {
-        if self.proxy.active() {
+        if self.proxy.owns_lease() {
             self.set_proxy(false)?;
         }
         Ok(())
@@ -1029,9 +1044,7 @@ impl Mihomo {
             return Ok(());
         }
         self.live = None;
-        if self.proxy.active() {
-            self.set_proxy(false)?;
-        }
+        self.restore_lease()?;
         bail!("Mihomo 意外停止 · Core stopped unexpectedly");
     }
 
@@ -1086,6 +1099,7 @@ impl Mihomo {
         restart: bool,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.check_lease()?;
         next.preflight(Some(&prev))?;
         // Keep the original lease (including any takeover state) and PAC URL
         // through both attempts. Only a changed target needs a fresh lease.
@@ -1110,7 +1124,7 @@ impl Mihomo {
             let rollback = if hot && let Some(live) = &mut self.live {
                 live.reload(prev.clone())
                     .or_else(|_| self.replace(prev, false))
-            } else if rebind && self.proxy.active() {
+            } else if rebind && self.proxy.owns_lease() {
                 self.set_proxy(false)
                     .and_then(|()| self.replace(prev, true))
             } else {
@@ -1131,7 +1145,7 @@ impl Mihomo {
         if let Some(live) = &mut self.live {
             live.control.quarantine(&mut live.tun);
         }
-        let had_proxy = self.proxy.active();
+        let had_proxy = self.proxy.owns_lease();
         match self.stop() {
             Ok(()) if had_proxy => format!(
                 "{failure}; 内核已停止，系统代理已恢复 · Core stopped; original system proxy restored"
@@ -1162,10 +1176,13 @@ impl Mihomo {
     }
     pub fn set_proxy(&mut self, enabled: bool) -> Result<()> {
         if !enabled {
-            self.proxy.disable()?;
-            self.pac = None;
-            return Ok(());
+            let result = self.proxy.disable();
+            if !self.proxy.owns_lease() {
+                self.pac = None;
+            }
+            return result;
         }
+        self.check_lease()?;
         ensure!(
             !self.proxy.active(),
             "系统代理已启用 · System proxy already enabled"
@@ -1180,13 +1197,16 @@ impl Mihomo {
         let port = live.plan.endpoints.mixed;
         let pac = n.pac.then(|| Pac::serve(&n.pac_script, port)).transpose()?;
         let bypass = (!n.pac).then(|| manual_bypass(&n.bypass, n.use_default_bypass));
-        self.proxy.enable_with(
+        let result = self.proxy.enable_with(
             port,
             bypass.as_deref(),
             pac.as_ref().map(|p| p.url.as_str()),
-        )?;
-        self.pac = pac;
-        Ok(())
+        );
+        // A failed apply and rollback can still leave the PAC URL published.
+        if self.proxy.owns_lease() {
+            self.pac = pac;
+        }
+        result
     }
     pub fn guard(&mut self) -> Result<bool> {
         if self.live.is_none() || !self.proxy.active() {

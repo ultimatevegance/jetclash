@@ -326,8 +326,12 @@ impl<B: Backend> Controller<B> {
         self.active
     }
 
+    pub fn owns_lease(&self) -> bool {
+        self.lease.is_some()
+    }
+
     pub fn needs_recovery(&self) -> bool {
-        !self.active && (self.lease.is_some() || self.pending().unwrap_or(true))
+        !self.active && (self.owns_lease() || self.pending().unwrap_or(true))
     }
 
     fn path(&self) -> PathBuf {
@@ -786,6 +790,31 @@ mod tests {
             assert!(c.guard().is_err());
             assert!(c.disable().is_err());
             assert!(fake.1.borrow().state == other);
+        }
+    }
+
+    #[test]
+    fn failed_restore_keeps_only_the_original_owner_responsible() {
+        for platform in PLATFORMS {
+            for pac in [false, true] {
+                let (dir, fake, mut owner) = fixture(platform, pac);
+                let original = fake.1.borrow().state.clone();
+                owner.enable_with(7890, None, pac.then_some(PAC)).unwrap();
+                assert!(owner.owns_lease());
+                let ours = fake.1.borrow().state.clone();
+                fake.1.borrow_mut().ignore_update = true;
+                for _ in 0..2 {
+                    assert!(owner.disable().is_err());
+                    assert!(owner.owns_lease() && !owner.active() && owner.needs_recovery());
+                    assert!(fake.1.borrow().state == ours);
+                    let other = Controller::new(dir.path(), fake.clone());
+                    assert!(other.needs_recovery() && !other.owns_lease());
+                }
+                fake.1.borrow_mut().ignore_update = false;
+                owner.disable().unwrap();
+                assert!(!owner.owns_lease() && !owner.needs_recovery());
+                assert!(fake.1.borrow().state == original);
+            }
         }
     }
 

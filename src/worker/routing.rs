@@ -116,9 +116,29 @@ impl Worker {
         self.failures = 0;
     }
     pub(super) fn invalidate(&mut self) {
-        self.advance_route();
+        self.discard_runtime();
+        self.emit_status(self.runtime.status());
+    }
+    fn discard_runtime(&mut self) {
+        self.revoke_route();
         self.cancel_transfers();
         self.clear_lists();
+    }
+    pub(super) fn unexpected_exit(&mut self, current: &CoreStatus) {
+        self.discard_runtime();
+        if self.last_status.system {
+            self.emit(Event::Notice(
+                "内核异常退出，请手动确认系统代理设置 · Check system proxy settings".into(),
+            ));
+        }
+        if !self.last_status.service
+            && !self.last_status.control_unavailable
+            && !current.system
+            && !current.recovery
+            && self.state.preferences.auto_restart
+        {
+            self.retry_after_crash();
+        }
     }
     pub(super) fn clear_lists(&mut self) {
         self.pending_reads.clear();
@@ -161,17 +181,20 @@ impl Worker {
         if !self.last_status.running {
             return;
         }
-        // Selection and mode do not change the catalogue. Reissue only
-        // unfinished reads after their obsolete requests have drained.
-        for kind in [Kind::Rules, Kind::Providers] {
-            if self.active.iter().any(|(k, _)| *k == kind) {
-                self.pending_reads.insert(kind);
-            }
-        }
+        self.reissue_lists();
         if !self.low_activity() {
             self.poll();
         }
         self.lists(false);
+    }
+    pub(super) fn reissue_lists(&mut self) {
+        // Route changes leave the catalogue intact. Reissue only unfinished
+        // reads after their obsolete requests have drained.
+        for kind in [Kind::Groups, Kind::Rules, Kind::Providers] {
+            if self.active.iter().any(|(k, _)| *k == kind) {
+                self.pending_reads.insert(kind);
+            }
+        }
     }
     pub(super) fn mode(&mut self, mode: Mode) -> Result<()> {
         let previous = self.state.network.mode;
@@ -431,20 +454,6 @@ impl Worker {
                 self.done(0, Err(err));
             }
             self.refresh_status();
-            if !self.last_status.running {
-                self.invalidate();
-                if status.system {
-                    self.emit(Event::Notice(
-                        "内核异常退出，请手动确认系统代理设置 · Check system proxy settings".into(),
-                    ));
-                }
-                if !status.service
-                    && !status.control_unavailable
-                    && self.state.preferences.auto_restart
-                {
-                    self.retry_after_crash();
-                }
-            }
             return;
         }
         if check_service && self.runtime.status().instance != status.instance {
@@ -469,7 +478,6 @@ impl Worker {
             }
             self.refresh_status();
             if !self.last_status.running {
-                self.invalidate();
                 return;
             }
         }

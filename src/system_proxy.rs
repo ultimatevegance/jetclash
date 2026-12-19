@@ -222,11 +222,19 @@ impl SystemProxy {
         cfg!(target_os = "macos")
     }
 
-    /// This instance has a live lease. May remain true after a takeover so
-    /// shutdown can restore untouched fields. Use `inspect()` for OS status.
+    /// Whether guarding is still allowed for this lease. Use `inspect()` for OS status.
     pub fn active(&self) -> bool {
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         return self.inner.active();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        false
+    }
+
+    /// Shutdown must retry our own failed restores, but never take over an
+    /// unresolved journal from a different process without explicit consent.
+    pub(crate) fn owns_lease(&self) -> bool {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.inner.owns_lease();
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         false
     }
