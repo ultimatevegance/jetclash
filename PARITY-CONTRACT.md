@@ -6,9 +6,12 @@ Accept one observable behavior at a time. Record the build, OS, architecture, de
 
 | Operation | Required observations |
 | --- | --- |
+| [Port forwarding](docs/port-forwarding.md) | Check paused creation and restore, loopback binding, TCP and UDP replies, policy selection and socket release. Reject conflicts, direct loops and profile switches missing an active policy. Delay TCP and UDP dials past pause, then reuse the port. Check that cleanup preserves new flows and ordinary connections. Verify rejected changes send no traffic to the proposed target. |
+| Backup | Compare history before and after failed preflight. Retry with identical and damaged archives. Verify reuse only for an identical latest automatic archive. Decode snapshots and check for a synthetic controller secret. Confirm that restore keeps the local secret and backs up the previous state even with backup on change disabled. |
+| Runtime privacy | Check permissions, preview, logs, validation failures and extracted archives for generated credentials. End the owner process during active use and after hot reload. Check that the core exits, runtime credentials are cleaned up and unrelated replacement files survive. |
 | User action | Entry point, availability, confirmation, visible result, saved choice after reopening and an actionable error on failure. Check the window, tray, shortcut and deep link separately wherever each applies. |
 | Profile change | Source content, subscription metadata, effective YAML, ordered nodes and rules, selected group members and actual route to a controlled destination. Check preview, validation, activation and refresh separately. |
-| Controller operation | Authentication, mode, selection, delay state, provider results, connections, traffic and logs. Check the running instance after a reload and verify shutdown releases the controller. |
+| Controller operation | Authentication, mode, selection, delay state, provider results, connections, traffic and logs. Change the live mode and group selection outside the app, then fail a disk commit and compare the restored values. Check the running instance after reload and verify shutdown releases the controller. |
 | Persistent change | Compare the live state and reopened state after success, rejected input and an injected write failure. Check that stale downloads, editors and confirmations cannot overwrite newer choices. Record any loss of service or failed recovery. |
 | System change | Capture the original settings in a disposable environment. Verify the requested effect independently, then inspect the result after disable, exit and recovery. Check that intervening changes made outside JetClash survive cleanup. |
 

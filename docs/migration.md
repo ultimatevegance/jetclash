@@ -60,7 +60,8 @@ executes a script, reads browser storage, or registers a shortcut.
   the current state has no inactive shortcut store.
 
 System proxy, PAC activation, TUN, LAN sharing, extra listeners, startup
-automation, background operation and scheduled actions stay off. Controller
-and WebDAV credentials, startup scripts and injected CSS are excluded.
+automation, background operation and scheduled actions stay off. JetClash keeps
+the controller secret already configured on this computer. It skips controller
+and WebDAV credentials, startup scripts and injected CSS from the source.
 
 Run `cargo test --offline --lib migration` for the synthetic conversion tests.

@@ -46,6 +46,8 @@ Screenshots show the native app with synthetic data.
 
 ### Routing and diagnostics
 
+- **[Port forwarding](docs/port-forwarding.md):** In **Settings → Network → Port forwarding**, add a TCP or UDP forward to a fixed host and port. New and restored entries start paused. Review the target before enabling: any local process can use the listener on `127.0.0.1`.
+- **Backups:** New local and WebDAV archives omit the app’s controller secret. Restoring keeps the current computer’s secret. Keep archives private: they still contain subscription links, proxy credentials and original YAML.
 - **Rules:** The per-profile [rule library](docs/rule-library.md) lists 22 predefined rule sets from MetaCubeX, Loyalsoldier, HaGeZi and gaoyifan. Download a set, preview it, assign a proxy group, then confirm to apply. Updates are manual. The original YAML stays unchanged.
 - **Connections:** Inspect snapshots and anonymous summaries. Short connections can fall between samples, and one connection can carry multiple requests. HAR import and request-level debugging are [proposed features](docs/network-debugging.md).
 - **Overview:** In **Settings → Appearance → Overview and sidebar layout**, enable Public IP, Sites or System information. These cards start hidden. Showing them makes no network requests. Select a card to run a check or review the route in Diagnostics.

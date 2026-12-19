@@ -10,11 +10,19 @@ JetClash is a Rust desktop application with a native GPUI interface and a stable
 
 The ordinary runtime supervises Mihomo, stages GeoData and the effective configuration, and uses an authenticated controller. It supports rule, global and direct modes, group selection, delay checks, provider refresh, DNS cache flushing and log-level changes. The loopback tests check forwarding through the mixed listener, controller authentication, port conflicts, rejected configurations, failed commits and shutdown. They cannot establish reachability through a remote proxy.
 
+The validator reads its configuration from an anonymous file on stdin. The running core uses a separate `runtime/config.yaml` containing runtime credentials. Treat the data directory as private. The Unix supervisor checks file identity after each reload and needs the application lock to clean up after owner exit. On Windows, the desktop requests deletion on handle close once the core has read the file. A crash during startup or publication, a replaced file or an unavailable lock can prevent cleanup. The `mihomo` privacy tests exercise normal shutdown and abrupt owner exit after startup and hot reload.
+
 Import local YAML, pasted text, supported node URI lists or a remote subscription. Supported examples include Shadowsocks, VMess, VLESS, Trojan, Hysteria 2 and TUIC. The import parser accepts `jetclash://`, `clash://install-config` and `clash-verge://` links with a valid subscription URL. OS registration and delivery require separate testing. Parsing a node does not establish that its server or transport works.
 
 Profiles support preview, validation, activation, editing, duplication, ordering, deletion and manual or scheduled refresh. Downloads can use a direct route, the system proxy or Mihomo. An explicit one-time retry through Mihomo preserves the saved route. Worker tests cover delayed responses, concurrent edits, deletion, restore and route changes during refresh.
 
 Enhancements apply the global merge and JavaScript first, then the profile merge and JavaScript. Merges replace arrays. Separate sequence edits modify rules, proxies and groups; dialer chains link hops. The transform protects runtime controls such as the controller secret, listener ports and TUN. Script tests cover memory limits, interruption and access to host facilities. Validate the resulting configuration with Mihomo before relying on it.
+
+### Local port forwarding
+
+JetClash owns the loopback sockets and passes each flow to Mihomo. See [port forwarding](docs/port-forwarding.md) for policy selection and incompatible settings. The `mihomo` tests below cover TCP/UDP rollback, socket release and reuse of a UDP client socket across policies. The `worker_flow` tests cover paused drafts and restore. Run the native UI driver below with `--extended` to exercise the editor and a local echo server. Record results per platform in CI or a separate native run. External routing needs a separate live check.
+
+For delayed connections the worker uses a local SOCKS fixture to finish a dial after pause or reload. Cleanup matches the private listener name, protocol, loopback address and port before deleting a specific connection UUID. The worker retains at most 64 retired batches per process, limits a scan to 64 MiB and 4,096 matches, and retries through a final empty scan. Explicit user preferences for closing connections on a route change apply separately.
 
 ### Rule library
 
@@ -29,6 +37,10 @@ The connection table shows sampled active connections, including available proce
 Short connections can fall between polls. HTTP request history, per-request status and timing, HAR import and traffic interception are outside this release. Local system information, public IP lookup and media availability checks are separate diagnostics. Live external responses and media access remain unverified.
 
 ### Updates and backups
+
+Configuration preflight runs before the pre-change backup. A failed preflight leaves retention untouched; a later runtime failure can leave a valid snapshot. A retry can reuse the latest automatic archive only after a byte-for-byte match. Manual and scheduled backups still create separate archives.
+
+Manual, scheduled, pre-change and WebDAV snapshots clear `network.controller_secret`. Restore and migration keep the current computer's value and check it again at confirmation. Import and export preserve the original archived state. Older backups, profile text, proxy credentials and subscription URLs may contain secrets. The local state file retains any controller credential configured by the user.
 
 Application release checks display release information. Launch checks are configurable; checking does not install an application. Ordinary core updates use stable native assets, verify the expected digest, and support switching, rollback and recovery to the bundled core. Offline tests cover selection and rejection paths. A live release download and installation require separate evidence.
 
