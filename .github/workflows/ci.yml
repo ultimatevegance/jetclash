@@ -1,0 +1,231 @@
+name: Native CI and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v0.0.1']
+  # Exercise every packaging step, including checksums, without publishing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '3'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+
+jobs:
+  checks:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      publisher: ${{ steps.publisher.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - id: publisher
+        run: echo "sha256=$(sha256sum scripts/release-assets.py | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: python scripts/release-assets.py check
+      - run: python scripts/check-locales.py
+      - run: python scripts/check-site.py
+      - run: python -m unittest discover -s scripts
+      - run: python -m unittest discover -s packaging
+
+  native:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      PACKAGE: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Install native Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update --error-on=any
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang libclang-dev cmake pkg-config \
+            libasound2-dev libdbus-1-dev libfontconfig-dev libfreetype-dev libssl-dev \
+            libvulkan-dev libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libxcb-composite0-dev libxcb-shm0-dev \
+            libxcb-xinput-dev libxcb-xinerama0-dev libxcb-util-dev libxkbcommon0 \
+            libxcb-randr0-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Select an Xcode with Metal and install packaging tools
+        if: runner.os == 'macOS'
+        run: |
+          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          echo 'kernel void probe() {}' > "$RUNNER_TEMP/probe.metal"
+          xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
+          xcrun -sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          if [[ "$PACKAGE" == true ]]; then
+            brew install librsvg
+            rsvg-convert --version
+          fi
+      - name: Configure x64 Windows SDK shader compiler, libclang and NASM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Missing Windows SDK x64 fxc.exe' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+          $llvm = "$env:ProgramFiles\LLVM\bin"
+          if (!(Test-Path "$llvm\libclang.dll")) { throw 'Missing LLVM libclang.dll' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          $zip = "$env:RUNNER_TEMP\nasm.zip"
+          curl.exe -qfsSL --proto '=https' --retry 3 --max-time 120 -o $zip https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip
+          if ($LASTEXITCODE -ne 0) { throw 'NASM download failed' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7') { throw 'Unexpected NASM SHA-256' }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\tools"
+          $bin = "$env:RUNNER_TEMP\tools\nasm-3.02"
+          "$bin" >> $env:GITHUB_PATH
+          & "$bin\nasm.exe" -v
+      - shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ matrix.target }}-${{ env.PACKAGE }}-${{ hashFiles('Cargo.lock', 'crates/*/Cargo.lock', 'scripts/prepare-engines.py', 'scripts/engine-sources.py', 'scripts/ci-native.py') }}
+          cache-directories: .cache/upstream
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - run: python scripts/ci-native.py setup
+      - run: cargo fmt --all -- --check
+      - run: python scripts/ci-native.py crates
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features
+      - run: python scripts/prepare-engines.py --cache-dir .cache/upstream
+      - run: python scripts/prepare-engines.py --verify
+      - name: Offline integration with pinned native Mihomo
+        run: cargo test --locked --all-features --test worker_flow --test mihomo --test verify_install -- --ignored --test-threads=1
+      - name: Offline real_core rule library regression
+        run: python scripts/ci-native.py real_core
+      - name: Free test artifacts before the separate release build
+        if: env.PACKAGE == 'true'
+        run: cargo clean --locked --profile dev
+      - if: env.PACKAGE == 'true'
+        run: python scripts/package-jetclash.py
+      - if: env.PACKAGE == 'true'
+        run: python scripts/verify-package.py
+      - if: env.PACKAGE == 'true'
+        run: python scripts/smoke-package.py
+      - if: env.PACKAGE == 'true' && runner.os == 'macOS'
+        run: python scripts/package-dmg.py
+      - if: env.PACKAGE == 'true' && runner.os == 'Linux'
+        run: |
+          cargo fetch --locked
+          python scripts/engine-sources.py --cache-dir .cache/upstream
+          python scripts/dependency-notices.py --cache-dir .cache/upstream --check
+      - if: env.PACKAGE == 'true'
+        run: python scripts/release-assets.py stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PACKAGE == 'true'
+        with:
+          name: native-${{ matrix.target }}
+          path: staged/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: native
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: incoming
+      - id: verify
+        run: python scripts/release-assets.py assemble
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: JetClash-release-${{ github.run_attempt }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [checks, assemble]
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v0.0.1' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # Only the publisher on main runs with a token. Treat tag files and
+      # downloaded artifacts strictly as data, outside Python's import path.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/release-assets.py
+      - name: Match main publisher to the tested script before exposing the token
+        env:
+          EXPECTED: ${{ needs.checks.outputs.publisher }}
+        run: |
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          test ! -L scripts/release-assets.py
+          echo "$EXPECTED  scripts/release-assets.py" | sha256sum --check --strict
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.artifact }}
+          merge-multiple: true
+          path: release
+      - run: python -I scripts/release-assets.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA256: ${{ needs.assemble.outputs.manifest }}

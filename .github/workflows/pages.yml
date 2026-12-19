@@ -1,0 +1,79 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  pull_request:
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.downloads.outputs.ready }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: site
+      - name: Check static entry point and reject links before archiving
+        run: |
+          test -d site
+          test -z "$(find site -type l -print -quit)"
+          test -f site/index.html
+          test -s site/index.html
+      - name: Require a published release for the site's downloads
+        id: downloads
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ultimatevegance/jetclash'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          releases = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'releases.json').read_text())
+          available = {asset['browser_download_url'] for release in releases
+                       if not release['draft'] and not release['prerelease']
+                       for asset in release['assets'] if asset['state'] == 'uploaded' and asset['size'] > 0}
+          links = set(re.findall(r'https://github.com/ultimatevegance/jetclash/releases/download/[^"<> ]+',
+                                 pathlib.Path('site/en/index.html').read_text()))
+          if not links:
+              raise SystemExit('No release download links in the site')
+          if missing := links - available:
+              print(f'Keeping current Pages deployment until {len(missing)} downloads are published.')
+              if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+                  raise SystemExit('Publish the release before manually deploying Pages')
+          else:
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  print('ready=true', file=output)
+          PY
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        if: steps.downloads.outputs.ready == 'true'
+        with:
+          path: site
+
+  deploy:
+    needs: site
+    if: needs.site.outputs.ready == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ultimatevegance/jetclash'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

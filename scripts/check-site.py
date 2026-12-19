@@ -1,0 +1,209 @@
+"""python3 scripts/check-site.py
+Optional browser pass (temporary Chrome profile, loopback only):
+uv run --no-project --with playwright python scripts/check-site.py --browser --screens /path/to/output
+uv run --no-project --with axe-playwright-python python scripts/check-site.py --axe
+"""
+import argparse
+from functools import partial
+from html.parser import HTMLParser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from runpy import run_path
+from threading import Thread
+from urllib.parse import urlsplit
+
+build = run_path(str(Path(__file__).with_name("build-site.py")))
+SITE = build["SITE"]
+BASE = build["BASE"]
+LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
+SHOTS = "home profiles proxies connections".split()
+DOWNLOAD = "https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/"
+FILES = {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip",
+         "JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip",
+         "JetClash-windows-x86_64.zip", "JetClash-linux-x86_64.zip", "SHA256SUMS.txt"}
+
+
+class Page(HTMLParser):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.tags = []
+        self.feed(path.read_text(encoding="utf8"))
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+
+    def check(self, lang):
+        ids = [a["id"] for _, a in self.tags if "id" in a]
+        assert len(ids) == len(set(ids))
+        assert self.tags[0][1]["lang"] == lang
+        assert self.tags[0][1]["dir"] == ("rtl" if lang in ("ar", "fa") else "ltr")
+        assert [a["data-shot"] for _, a in self.tags if "data-shot" in a] == SHOTS
+        assert [a["href"] for t, a in self.tags if a.get("rel") == "canonical"] == [BASE + lang + "/"]
+        assert {a["hreflang"]: a["href"] for t, a in self.tags if "hreflang" in a} == {
+            "x-default": BASE, **{code: BASE + code + "/" for code in LANGS}}
+        downloads = set()
+        for tag, attrs in self.tags:
+            if tag == "img":
+                assert "alt" in attrs
+            if tag == "script":
+                assert "src" in attrs
+            for key in ("href", "src", "srcset"):
+                if key not in attrs:
+                    continue
+                url = attrs[key]
+                if url.startswith("#"):
+                    assert url[1:] in ids
+                elif urlsplit(url).netloc:
+                    if tag == "link":
+                        assert url.startswith(BASE)
+                    else:
+                        assert tag == "a" and url.startswith(build["REPO"])
+                        if url.startswith(DOWNLOAD):
+                            downloads.add(url[len(DOWNLOAD):])
+                else:
+                    file = (self.path.parent / url).resolve()
+                    if file.is_dir():
+                        file = file / "index.html"
+                    assert SITE in file.parents and file.is_file(), file
+        assert downloads == FILES, downloads
+
+
+def static():
+    pages = dict(build["pages"]())
+    assert set(pages) == {SITE / folder / "index.html" for folder in ["", *LANGS]}
+    for path, html in pages.items():
+        assert path.read_text(encoding="utf8") == html, f"Run scripts/build-site.py: {path}"
+        Page(path).check(path.parent.name if path.parent != SITE else "en")
+        for text in ("v0.0.1", "Mihomo v1.19.35", "x86-64-v2", "TUN", "Rust", "GPUI"):
+            assert text in html
+    for view in SHOTS:
+        for mode in ("dark", "light"):
+            for lang in ("en", "zh"):
+                path = SITE / "assets/shots" / f"{view}-{mode}-{lang}.webp"
+                assert path.read_bytes()[8:12] == b"WEBP", path
+    for file in SITE.rglob("*"):
+        assert not file.is_symlink() and (file.is_dir() or file.stat().st_size), file
+    print("Static pages, release links and screenshot inventory OK")
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if not self.path.startswith("/jetclash/"):
+            self.send_error(404)
+            return
+        self.path = self.path[len("/jetclash"):]
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+def browser(screens, axe):
+    from playwright.sync_api import sync_playwright
+    if axe:
+        from axe_playwright_python.sync_playwright import Axe
+        audit = Axe()
+    errors = []
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(SITE))) as server, sync_playwright() as pw:
+        Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}/jetclash/"
+        chrome = pw.chromium.launch(channel="chrome", args=["--disable-background-networking", "--no-proxy-server"])
+        for locale, lang in (("zh-HK", "zh-TW"), ("zh-Hans", "zh-CN"), ("fr-FR", "en"), ("de-DE", "de")):
+            page = chrome.new_page(locale=locale, color_scheme="light", reduced_motion="reduce")
+            page.set_default_timeout(5000)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("response", lambda response: errors.append(response.url) if response.status >= 400 else None)
+            def route(request):
+                if request.request.url.startswith(base):
+                    request.continue_()
+                else:
+                    errors.append(request.request.url)
+                    request.abort()
+            page.route("**/*", route)
+            page.goto(base + "#help")
+            page.wait_for_url(base + lang + "/#help")
+            if lang != "de":
+                page.close()
+        page.select_option("#language", "ja")
+        page.wait_for_url(base + "ja/#help")
+        page.select_option("#theme", "dark")
+        page.goto(base)
+        page.wait_for_url(base + "ja/")
+        assert page.input_value("#theme") == "dark"
+        page.wait_for_function("document.querySelector('.frame img').currentSrc.endsWith('home-dark-en.webp')")
+        page.emulate_media(color_scheme="dark")
+        page.select_option("#theme", "light")
+        page.wait_for_function("document.querySelector('.frame img').currentSrc.endsWith('home-light-en.webp')")
+        page.select_option("#theme", "system")
+        for lang in LANGS:
+            page.goto(base + lang + "/")
+            assert page.input_value("#language") == lang
+            assert page.locator("h1").count() == 1
+            assert not page.locator("button, select, a").evaluate_all(
+                "els => els.some(el => !(el.ariaLabel || el.textContent.trim()))")
+            page.evaluate("document.querySelectorAll('details').forEach(d=>d.open=true)")
+            for width, height, mode in ((1440, 1000, "light"), (320, 720, "dark"), (390, 844, "light"), (900, 800, "dark")):
+                page.set_viewport_size(dict(width=width, height=height))
+                page.emulate_media(color_scheme=mode)
+                shot = "zh" if lang.startswith("zh") else "en"
+                page.wait_for_function("""suffix => {
+                  const img = document.querySelector('.frame img');
+                  return img.currentSrc.endsWith(suffix) && img.complete && img.naturalWidth;
+                }""", arg=f"home-{mode}-{shot}.webp")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (lang, width)
+                assert page.evaluate("""[...document.querySelectorAll('h1,h2,a,button,summary,p,label')].
+                    every(e => e.getBoundingClientRect().left >= -1 && e.getBoundingClientRect().right <= innerWidth+1)"""), (lang, width)
+                if screens and lang in ("en", "zh-CN", "fa", "de", "tt"):
+                    page.screenshot(path=screens / f"{lang}-{width}.png", full_page=True)
+                if axe and lang in ("en", "fa") and width in (320, 1440):
+                    for issue in audit.run(page).response["violations"]:
+                        errors.append((lang, width, issue["id"], issue["nodes"][0]["failureSummary"]))
+            for view in SHOTS:
+                page.click(f'[data-shot="{view}"]')
+                page.wait_for_function("s => document.querySelector('.frame img').currentSrc.endsWith(s)",
+                                       arg=f"{view}-dark-{shot}.webp")
+            page.focus(".frame")
+            page.keyboard.press("Enter")
+            page.locator("dialog img").evaluate("img => img.decode()")
+            page.keyboard.press("Escape")
+            assert page.evaluate("document.activeElement.matches('.frame')")
+            page.click("summary")
+            assert not page.locator("details").first.evaluate("d => d.open")
+        page.goto(base + "ar/#download")
+        assert page.input_value("#language") == "ar"
+        page.goto(base)
+        page.wait_for_url(base + "ja/")
+        page.add_init_script("""Object.defineProperty(window, 'localStorage', {
+          get() { throw new DOMException("Blocked", "SecurityError"); }
+        })""")
+        page.goto(base)
+        page.wait_for_url(base + "de/")
+        page.select_option("#language", "fa")
+        page.wait_for_url(base + "fa/")
+        page.select_option("#theme", "light")
+        assert page.locator("html").get_attribute("data-theme") == "light"
+        page.close()
+        fallback = chrome.new_page(java_script_enabled=False)
+        fallback.route("**/*", route)
+        fallback.goto(base)
+        assert fallback.locator(".fallback a").count() == len(LANGS)
+        fallback.click('.fallback a[lang="tt"]')
+        fallback.wait_for_url(base + "tt/")
+        assert fallback.locator("h1").is_visible()
+        chrome.close()
+        server.shutdown()
+    assert not errors, errors
+    print("Isolated Chrome: locale, appearance, layout, images, dialog, FAQ and request checks OK")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--browser", action="store_true")
+    parser.add_argument("--axe", action="store_true", help="Include axe-playwright-python accessibility checks")
+    parser.add_argument("--screens", type=Path)
+    args = parser.parse_args()
+    static()
+    if args.browser or args.axe:
+        browser(args.screens, args.axe)

@@ -1,0 +1,290 @@
+"""Offline fixtures: synthetic artifacts and an in-memory GitHub API."""
+
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+R = runpy.run_path(str(ROOT / "scripts/release-assets.py"))
+TAG = "v0.0.1"
+SHA = "a" * 40
+CARGO = '[package]\nversion="0.0.1"\n'
+
+
+class NativeTests(unittest.TestCase):
+    def test_local_mac_headers(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        target = "aarch64-apple-darwin"
+        calls = []
+        with patch.dict(os.environ, clear=True), patch.dict(native["main"].__globals__, mac_headers=calls.append), \
+                patch("sys.argv", ["ci-native.py", "mac-headers"]), patch("sys.platform", "darwin"), \
+                patch("sys.version_info", (3, 11)), patch("os.chdir"), \
+                patch("runpy.run_path", return_value={"native_target": lambda: target,
+                                                       "host": lambda: (target,)}) as scripts:
+            native["main"]()
+            self.assertEqual(calls, [target])
+            with self.assertRaisesRegex(ValueError, "Python 3.12"):
+                native["check_host"](target)
+            scripts.return_value["host"] = lambda: ("x86_64-apple-darwin",)
+            with self.assertRaisesRegex(ValueError, "matching hosts"):
+                native["main"]()
+            self.assertEqual(calls, [target])
+
+    @unittest.skipIf(os.name == "nt", "macOS header preparation uses Unix symlinks")
+    def test_mac_header_link_is_reusable_and_preserves_conflicts(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        target = "x86_64-apple-darwin"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CARGO_HOME=tmp), \
+                patch("subprocess.run") as run:
+            source = Path(tmp) / "registry/src/index.crates.io-test/gpui-0.3.0"
+            (source / "src").mkdir(parents=True)
+            (source / "src/gpui.rs").touch()
+            link = source.with_name("gpui")
+            native["mac_headers"](target)
+            run.assert_called_once_with(["cargo", "fetch", "--locked", "--target", target], check=True)
+            native["mac_headers"](target)
+            self.assertTrue(link.is_symlink() and link.samefile(source))
+            link.unlink()
+            link.mkdir()
+            with self.assertRaisesRegex(ValueError, "shader header"):
+                native["mac_headers"](target)
+            self.assertTrue(link.is_dir())
+
+    def test_missing_lock_stops_before_commands(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_bytes((ROOT / "Cargo.toml").read_bytes())
+            with patch.dict(native["crates"].__globals__, ROOT=root):
+                for path in ("Cargo.lock", "crates/backup/Cargo.lock"):
+                    with self.assertRaisesRegex(ValueError, "lockfile") as exc:
+                        native["crates"]()
+                    self.assertIn(str(root / path), str(exc.exception))
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).touch()
+            run.assert_not_called()
+
+    def test_real_core_exact_filter_must_run(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        name = "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure"
+        failure = "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored"
+        retry = "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails"
+        with patch("subprocess.run") as run:
+            run.return_value.stdout = "test result: ok. 0 passed\n"
+            with self.assertRaisesRegex(ValueError, name):
+                native["real_core"]()
+            run.return_value.stdout = f"test {name} ... ok\n"
+            with self.assertRaisesRegex(ValueError, failure):
+                native["real_core"]()
+            run.return_value.stdout += f"test {failure} ... ok\n"
+            with self.assertRaisesRegex(ValueError, retry):
+                native["real_core"]()
+            run.return_value.stdout += f"test {retry} ... ok\n"
+            native["real_core"]()
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index("--exact") + 1], name)
+            self.assertIn(failure, args)
+            self.assertIn(retry, args)
+            for flag in ("--ignored", "--lib", "--locked", "--all-features"):
+                self.assertIn(flag, args)
+            self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_notice_inputs_use_selected_upstream_cache(self):
+        notices = runpy.run_path(str(ROOT / "scripts/dependency-notices.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "upstream"
+            cache.mkdir()
+            (root / "Cargo.lock").write_text('[[package]]\nname="example"\nversion="1"\n'
+                                             'source="registry+test"\nchecksum="expected"\n')
+            (cache / "example-1.crate").touch()
+            vendor = runpy.run_path(str(ROOT / "scripts/engine-sources.py"))["VENDOR_SHA"]
+            def read(path, digest):
+                if path.name.endswith(".crate"):
+                    self.assertEqual((path, digest), (cache / "example-1.crate", "expected"))
+                    return {"Cargo.toml": b'[package]\nname="example"\nversion="1"\nlicense="MIT"'}
+                self.assertEqual((path, digest), (cache / "vendor.tar.gz", vendor))
+                return {"modules.txt": b"# fixture"}
+
+            with patch.dict(notices["generate"].__globals__, ROOT=root, CARGO=root, read_archive=read), \
+                    patch("runpy.run_path", return_value={"VENDOR_SHA": vendor}):
+                self.assertIn("# fixture", list(notices["generate"](cache)))
+
+    def test_independent_packages_share_only_target_directory(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        with patch("subprocess.run") as run:
+            native["crates"]()
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(commands), 24)
+        for action in ("fmt", "test", "clippy"):
+            selected = [args for args in commands if args[1] == action]
+            self.assertEqual({args[args.index("--manifest-path") + 1] for args in selected},
+                             {p.relative_to(ROOT).as_posix() for p in ROOT.glob("crates/*/Cargo.toml")})
+            if action != "fmt":
+                for args in selected:
+                    self.assertIn("--locked", args)
+                    self.assertIn("--all-features", args)
+                    self.assertNotIn("--ignored", args)
+
+    def test_native_overrides_rejected(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        with patch("sys.version_info", (3, 12)), patch.dict(os.environ, CARGO_BUILD_TARGET="other"):
+            with self.assertRaisesRegex(ValueError, "override"):
+                native["check_host"]("other")
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        self.incoming = work / "incoming"
+        self.incoming.mkdir()
+        self.folder = work / "release"
+        dist = work / "dist"
+        dist.mkdir()
+        for target, names in R["GROUPS"].items():
+            for name in names:
+                (dist / name).write_bytes(b"\x00\xff\r\n" + name.encode())
+            R["stage"](dist, self.incoming / ("native-" + target), target)
+        self.calls = []
+        self.history = []
+        self.tag_sha = SHA
+        self.publisher = (ROOT / "scripts/release-assets.py").read_bytes().decode()
+        self.draft = {"draft": True, "tag_name": TAG, "assets": [], "id": 42, "prerelease": False}
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
+                                     GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
+                                     GITHUB_REF="refs/tags/" + TAG))
+        self.enterContext(patch.dict(R["publish"].__globals__, api=self.api,
+                                     text_at=self.text_at))
+
+    def text_at(self, path, sha):
+        self.assertEqual(sha, SHA)
+        return {"Cargo.toml": CARGO, f"docs/releases/{TAG}.md": "版本 + $()",
+                "scripts/release-assets.py": self.publisher}[path]
+
+    def api(self, endpoint, method="GET", *, payload=None, upload=None):
+        self.calls.append((method, endpoint))
+        if endpoint == "releases?per_page=100&page=1":
+            return self.history
+        if endpoint == "git/ref/tags/" + TAG:
+            return {"object": {"type": "tag", "sha": "b" * 40}}
+        if endpoint == "git/tags/" + "b" * 40:
+            return {"object": {"type": "commit", "sha": self.tag_sha}}
+        if endpoint == "releases" and method == "POST":
+            self.assertTrue(payload["draft"])
+            self.assertEqual(payload["body"], "版本 + $()")
+            return self.draft
+        if upload:
+            self.assertEqual(method, "POST")
+            self.assertEqual(endpoint, "releases/42/assets?name=" + upload.name)
+            data = upload.read_bytes()
+            self.draft["assets"].append({"name": upload.name, "size": len(data), "state": "uploaded",
+                                         "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+            return self.draft["assets"][-1]
+        self.assertEqual(endpoint, "releases/42")
+        if method == "PATCH":
+            self.assertEqual(payload, {"draft": False})
+            return dict(self.draft, draft=False)
+        self.assertEqual(method, "GET")
+        return self.draft
+
+    def assemble(self):
+        os.environ["MANIFEST_SHA256"] = R["assemble"](self.incoming, self.folder)
+
+    def test_version(self):
+        self.assertEqual(R["version_tag"](CARGO, "refs/heads/main"), TAG)
+        for bad in ("v0.0.2", TAG + "\n", TAG + "-rc1", "v00.0.1", TAG + "/path"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                R["version_tag"](CARGO, "refs/tags/" + bad)
+        with self.assertRaises(ValueError):
+            R["version_tag"](CARGO.replace("0.0.1", "0.0.1+dev"), "refs/heads/main")
+
+    def test_other_tag_cannot_publish_even_with_matching_manifest(self):
+        self.assemble()
+        os.environ["GITHUB_REF"] = "refs/tags/v0.0.2"
+        with patch.dict(R["publish"].__globals__, text_at=lambda *_: '[package]\nversion="0.0.2"'):
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_publisher_drift_fails_before_draft(self):
+        self.assemble()
+        self.publisher += "\n"
+        with self.assertRaisesRegex(ValueError, "Publisher differs"):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_draft_then_publish(self):
+        self.assemble()
+        self.assertEqual(len(list(self.folder.iterdir())), 8)
+        for path in self.folder.iterdir():
+            if path.name != R["SUMS"]:
+                self.assertEqual(path.read_bytes(), b"\x00\xff\r\n" + path.name.encode())
+        R["publish"](self.folder)
+        self.assertEqual(len(self.draft["assets"]), 8)
+        self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
+
+    def test_corrupt_native_upload(self):
+        next(self.incoming.rglob("*.zip")).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.assemble()
+
+    def test_unexpected_asset(self):
+        (next(self.incoming.iterdir()) / "extra").touch()
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            self.assemble()
+
+    def test_replaced_manifest_and_asset(self):
+        self.assemble()
+        next(self.folder.glob("*.zip")).write_bytes(b"changed")
+        (self.folder / R["SUMS"]).write_bytes(R["sums"](self.folder, R["ASSETS"]))
+        with self.assertRaisesRegex(ValueError, "Manifest"):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_dispatch_cannot_publish(self):
+        self.assemble()
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        with self.assertRaises(ValueError):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_existing_release_or_draft(self):
+        self.assemble()
+        for draft in (False, True):
+            self.history = [{"tag_name": TAG, "draft": draft}]
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_moved_tag(self):
+        self.assemble()
+        self.tag_sha = "c" * 40
+        with self.assertRaisesRegex(ValueError, "Tag moved"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_bad_remote_asset_stays_draft(self):
+        self.assemble()
+        real_api = self.api
+
+        def corrupt(endpoint, *args, **kwargs):
+            response = real_api(endpoint, *args, **kwargs)
+            if endpoint == "releases/42":
+                response["assets"][-1]["digest"] = "sha256:" + "0" * 64
+            return response
+
+        with patch.dict(R["publish"].__globals__, api=corrupt):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                R["publish"](self.folder)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+
+if __name__ == "__main__":
+    unittest.main()

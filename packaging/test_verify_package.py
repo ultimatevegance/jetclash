@@ -1,0 +1,334 @@
+"""Offline package checks with temporary files and simulated platform tools."""
+
+import os
+from pathlib import Path
+import plistlib
+import runpy
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DMG = runpy.run_path(str(ROOT / "scripts/package-dmg.py"))
+V = DMG["VERIFY"]
+PKG = V["PKG"]
+SMOKE = DMG["SMOKE"]
+
+
+def machine_fixture(system, arm=False):
+    header = bytearray(64)
+    if system == "linux":
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[16:18] = b"\x03\x00"
+        header[18:20] = (183 if arm else 62).to_bytes(2, "little")
+    else:
+        header[:2] = b"MZ"
+        header[60:] = (64).to_bytes(4, "little")
+        header.extend(b"PE\0\0")
+        header.extend((0xAA64 if arm else 0x8664).to_bytes(2, "little"))
+        header.extend(bytes(18) + b"\x0b\x02")
+    return header
+
+
+class VerificationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dist = Path(tmp.name)
+        self.app = self.dist / "JetClash.app"
+        self.contents = self.app / "Contents"
+        self.resources = self.contents / "Resources"
+        self.zip = self.dist / "JetClash-macos-arm64.zip"
+        self.output = self.zip.with_suffix(".dmg")
+        self.args = self.dist, "macos", "arm64", "aarch64-apple-darwin"
+        self.core = self.contents / "MacOS/mihomo"
+        self.exe = self.core.with_name("jetclash")
+        self.core.parent.mkdir(parents=True)
+        self.core.write_bytes(b"signed core")
+        upstream = V["ENGINE"]["MIHOMO_SHA"][self.args[-1]][1]
+        self.exe.write_text(f"jetclash-mihomo:{upstream}:{PKG['digest'](self.core)}")
+        for binary in (self.core, self.exe):
+            binary.chmod(0o755)
+        PKG["notices"](self.resources)
+        (self.resources / "JetClash.icns").write_bytes(b"icon")
+        (self.contents / "_CodeSignature").mkdir()
+        (self.contents / "_CodeSignature/CodeResources").write_bytes(b"seal")
+        self.plist = self.contents / "Info.plist"
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
+        self.plist.write_bytes(plistlib.dumps(PKG["info_plist"](version)))
+        engines = self.resources / "engines"
+        engines.mkdir()
+        for name in PKG["ENGINE_LICENSES"]:
+            shutil.copyfile(ROOT / "engines" / name, engines / name)
+        geo = {}
+        for name in PKG["DATA"]:
+            (engines / name).write_text(name)
+            geo[name] = PKG["digest"](engines / name)
+        self.enterContext(patch.dict(V["ENGINE"], GEO_SHA=geo))
+        self.enterContext(patch.dict(V["ENGINE"], native_target=lambda: self.args[-1]))
+        self.archs = self.enterContext(patch("subprocess.check_output", return_value="arm64\n"))
+        self.run = self.enterContext(patch("subprocess.run", side_effect=self.tool))
+        self.calls = []
+
+    def tool(self, cmd, **kwargs):
+        self.assertTrue(kwargs["check"])
+        self.calls.append(cmd)
+        if cmd[1] == "--verify-install":
+            exe = cmd[0]
+            self.assertTrue(exe.is_file())
+            self.assertFalse(exe.is_relative_to(self.dist))
+            self.assertEqual(cmd, [exe, "--verify-install"])
+            home = Path(kwargs["cwd"])
+            self.assertFalse(exe.is_relative_to(home))
+            self.assertEqual(list(home.iterdir()), [])
+            env = kwargs["env"]
+            for key in ("HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"):
+                self.assertEqual(Path(env[key]), home)
+            self.assertEqual(Path(env["JETCLASH_HOME"]), home / "unused")
+            self.assertNotIn("JETCLASH_VERIFY_CHILD", env)
+            self.assertEqual(kwargs["timeout"], 60)
+            self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+            self.smoke_home = home
+            kwargs["stdout"].write(f"JetClash verified Mihomo {V['ENGINE']['STABLE']}\n".encode())
+        elif cmd[0].endswith("iconutil"):
+            cmd[-1].mkdir()
+            (cmd[-1] / "icon_512x512@2x.png").touch()
+        elif cmd[1] == "create":
+            cmd[-1].write_bytes(b"dmg")
+        elif cmd[1] == "attach":
+            self.assertTrue({"-readonly", "-noautoopen", "-nobrowse"} <= set(cmd))
+            shutil.copytree(cmd[-1].parent / "source", cmd[-2], symlinks=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def verify(self):
+        PKG["archive"](self.app, self.zip)
+        V["verify"](*self.args)
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX symlinks and modes")
+    def test_image(self):
+        PKG["archive"](self.app, self.zip)
+        with patch("shutil.copytree", wraps=shutil.copytree) as copytree:
+            DMG["build"](*self.args)
+        self.assertEqual(self.output.read_bytes(), b"dmg")
+        exe, switch = self.calls[-1]
+        self.assertEqual(switch, "--verify-install")
+        mount = next(c[-2] for c in self.calls if c[1] == "attach")
+        copytree.assert_any_call(mount / self.app.name, exe.parents[2], symlinks=True)
+        self.assertEqual([c[-1] for c in self.calls if str(c[0]).endswith("codesign")],
+                         [self.core, self.app, exe.with_name("mihomo"), exe.parents[2]])
+        self.assertFalse(exe.exists())
+        self.assertFalse(self.smoke_home.exists())
+        self.assertEqual([c[1] for c in self.calls if str(c[0]).endswith("hdiutil")],
+                          ["create", "verify", "attach", "detach"])
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX symlinks and modes")
+    def test_failed_install_keeps_old_image(self):
+        def fail(cmd, **kwargs):
+            if cmd[1] == "--verify-install":
+                self.tool(cmd, **kwargs)
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = fail
+        self.output.write_bytes(b"old")
+        PKG["archive"](self.app, self.zip)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            DMG["build"](*self.args)
+        self.assertIn("detach", [cmd[1] for cmd in self.calls])
+        self.assertFalse(self.calls[-1][0].exists())
+        self.assertFalse(self.smoke_home.exists())
+        self.assertEqual(self.output.read_bytes(), b"old")
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX modes")
+    def test_zip_rechecks_installed_signature_before_launch(self):
+        def fail(cmd, **kwargs):
+            if str(cmd[0]).endswith("codesign") and not cmd[-1].is_relative_to(self.dist):
+                self.installed = cmd[-1]
+                raise subprocess.CalledProcessError(1, cmd)
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = fail
+        PKG["archive"](self.app, self.zip)
+        with self.assertRaises(subprocess.CalledProcessError):
+            SMOKE["smoke"](*self.args)
+        self.assertFalse(self.installed.exists())
+        self.assertNotIn("--verify-install", [cmd[1] for cmd in self.calls])
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX modes")
+    def test_zip_smoke_cleanup_on_bad_output(self):
+        def unexpected(cmd, **kwargs):
+            result = self.tool(cmd, **kwargs)
+            if cmd[1] == "--verify-install":
+                kwargs["stdout"].write(b" " * 128 + b"unexpected")
+            return result
+
+        self.run.side_effect = unexpected
+        PKG["archive"](self.app, self.zip)
+        with self.assertRaisesRegex(ValueError, "unexpected installation"):
+            SMOKE["smoke"](*self.args)
+        self.assertFalse(self.calls[-1][0].exists())
+        self.assertFalse(self.smoke_home.exists())
+
+    def test_foreign_target_never_runs(self):
+        with patch.dict(V["ENGINE"], native_target=lambda: "x86_64-apple-darwin"):
+            for task in (SMOKE["smoke"], DMG["build"]):
+                with self.assertRaisesRegex(ValueError, "native architecture"):
+                    task(*self.args)
+        self.run.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX symlinks and modes")
+    def test_bad_image_detached_and_previous_output_preserved(self):
+        def corrupt(cmd, **kwargs):
+            result = self.tool(cmd, **kwargs)
+            if cmd[1] == "attach":
+                (cmd[-2] / "Applications").unlink()
+            return result
+        self.run.side_effect = corrupt
+        self.output.write_bytes(b"old")
+        PKG["archive"](self.app, self.zip)
+        with self.assertRaises(OSError):
+            DMG["build"](*self.args)
+        self.assertEqual(self.calls[-1][1], "detach")
+        self.assertEqual(self.output.read_bytes(), b"old")
+
+    def test_wrong_core_arch(self):
+        self.archs.side_effect = ["arm64", "x86_64"]
+        with self.assertRaisesRegex(ValueError, "mihomo: expected arm64"):
+            self.verify()
+
+    def test_signature_failure(self):
+        def fail(cmd, **kwargs):
+            if cmd[0].endswith("codesign"):
+                raise subprocess.CalledProcessError(1, cmd)
+            return self.tool(cmd, **kwargs)
+        self.run.side_effect = fail
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify()
+
+    def test_wrong_pin(self):
+        self.core.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "pin mismatch"):
+            self.verify()
+
+    def test_wrong_bundle_version(self):
+        info = plistlib.loads(self.plist.read_bytes())
+        info["CFBundleVersion"] = "wrong"
+        self.plist.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            self.verify()
+
+    def test_wrong_resources(self):
+        for name in ("LICENSE", "assets/phosphor/LICENSE", "engines/geoip.dat", "engines/MIHOMO-LICENSE"):
+            path = self.resources / name
+            old = path.read_bytes()
+            path.write_bytes(b"wrong")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.verify()
+            path.write_bytes(old)
+
+    def test_complete_legacy_snapshot_rejected(self):
+        with patch.dict(V["ENGINE"], LEGACY_GEO_SHA=V["ENGINE"]["GEO_SHA"], GEO_SHA={}):
+            with self.assertRaisesRegex(ValueError, "Geo snapshot"):
+                self.verify()
+
+    def test_zip_substitution_and_extra_entry(self):
+        PKG["archive"](self.app, self.zip)
+        self.core.write_bytes(b"Xigned core")
+        with self.assertRaisesRegex(ValueError, "ZIP content"):
+            V["verify"](*self.args)
+        with zipfile.ZipFile(self.zip, "a") as package:
+            package.writestr("../unexpected", b"file")
+        with self.assertRaisesRegex(ValueError, "ZIP file list"):
+            V["verify"](*self.args)
+
+    def test_unsafe_zip_rejected_before_extraction(self):
+        dest = self.dist / "install"
+        dest.mkdir()
+        for name in ("../escape", "/abs", "C:/drive", "a\\..\\escape",
+                     "JetClash.app/Contents/Info.plist"):
+            with self.subTest(name=name):
+                PKG["archive"](self.app, self.zip)
+                with zipfile.ZipFile(self.zip, "a") as archive:
+                    if name.endswith("plist"):
+                        with self.assertWarns(UserWarning):
+                            archive.writestr(name, b"duplicate")
+                    else:
+                        archive.writestr(name, b"extra")
+                with self.assertRaisesRegex(ValueError, "ZIP file list"):
+                    V["check_zip"](self.app, self.zip, extract_to=dest)
+                self.assertEqual(list(dest.iterdir()), [])
+                self.assertFalse((self.dist / "escape").exists())
+
+    def test_zip_link_and_nonempty_destination_rejected(self):
+        app = self.dist / "portable"
+        app.mkdir()
+        (app / "jetclash").write_bytes(b"../other")
+        entry = zipfile.ZipInfo("portable/jetclash")
+        entry.create_system = 3
+        entry.external_attr = 0o120777 << 16
+        with zipfile.ZipFile(self.zip, "w") as archive:
+            archive.writestr(entry, b"../other")
+        dest = self.dist / "install"
+        dest.mkdir()
+        with self.assertRaisesRegex(ValueError, "ZIP mode mismatch"):
+            V["check_zip"](app, self.zip, extract_to=dest)
+        self.assertEqual(list(dest.iterdir()), [])
+        (dest / "existing").write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "empty private directory"):
+            V["check_zip"](app, self.zip, extract_to=dest)
+        self.assertEqual((dest / "existing").read_bytes(), b"keep")
+
+    def test_machine_headers(self):
+        for system in ("windows", "linux"):
+            header = machine_fixture(system, arm=True)
+            self.exe.write_bytes(header)
+            V["check_machine"](self.exe, system, "arm64")
+            for bad in (header[:-1], bytes(len(header)), header[:2]):
+                self.exe.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    V["check_machine"](self.exe, system, "arm64")
+
+    def test_portable_packages(self):
+        for system, suffix, target in (("windows", ".exe", "x86_64-pc-windows-msvc"),
+                                       ("linux", "", "x86_64-unknown-linux-gnu")):
+            if os.name == "nt" and system == "linux":
+                continue
+            with self.subTest(system=system):
+                app = self.dist / f"JetClash-{system}-x86_64"
+                shutil.copytree(self.resources, app)
+                (app / "JetClash.icns").unlink()
+                shutil.copyfile(ROOT / "assets/mark.svg", app / "JetClash.svg")
+                exe = app / ("jetclash" + suffix)
+                core = app / "engines" / ("mihomo" + suffix)
+                for path in (exe, core):
+                    path.write_bytes(machine_fixture(system))
+                    path.chmod(0o755)
+                with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
+                      patch.dict(V["ENGINE"], native_target=lambda: target)):
+                    PKG["archive"](app, app.with_suffix(".zip"))
+                    SMOKE["smoke"](self.dist, system, "x86_64", target)
+                    installed, switch = self.calls[-1]
+                    self.assertEqual(switch, "--verify-install")
+                    self.assertEqual(installed.name, exe.name)
+                    self.assertFalse(installed.exists())
+                    self.assertFalse(self.smoke_home.exists())
+                    for path in (exe, core):
+                        path.write_bytes(machine_fixture(system, arm=True))
+                        PKG["archive"](app, app.with_suffix(".zip"))
+                        with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
+                              self.assertRaisesRegex(ValueError, "expected x86_64")):
+                            V["verify"](self.dist, system, "x86_64", target)
+                        path.write_bytes(machine_fixture(system))
+                    core.write_bytes(b"other")
+                    PKG["archive"](app, app.with_suffix(".zip"))
+                    with self.assertRaisesRegex(ValueError, "Mihomo digest"):
+                        V["verify"](self.dist, system, "x86_64", target)
+
+
+if __name__ == "__main__":
+    unittest.main()

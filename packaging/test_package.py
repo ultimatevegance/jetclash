@@ -1,0 +1,244 @@
+"""Fixture tests: no Cargo, Keychain, signatures, registration or app execution."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package-jetclash.py"
+pkg = runpy.run_path(str(SCRIPT))
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / "stage"
+        self.work.mkdir()
+        self.enterContext(patch.dict(pkg["stage"].__globals__, ROOT=self.root))
+        self.run = self.enterContext(patch("subprocess.run"))
+        self.run.side_effect = self.tool
+        self.binary = self.root / "target/release/jetclash"
+        self.expected = {"mihomo", "Country.mmdb", "geosite.dat", "geoip.dat",
+                         "MIHOMO-LICENSE", "META-RULES-DAT-LICENSE"}
+        for name in ("target/release/jetclash", "LICENSE", "NOTICE.txt",
+                     "assets/mark.svg", "assets/phosphor/LICENSE", "assets/local.yaml",
+                     "packaging/NOTICES.md", "engines/extra", "engines/EXTRA-LICENSE",
+                     "engines/mihomo.exe", *("engines/" + f for f in self.expected)):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("dummy " + name)
+        (self.root / "Cargo.toml").write_text('[package]\nversion="1.2.3"')
+
+    def tool(self, cmd, **kwargs):
+        if cmd[0] == "cargo":
+            pin = kwargs["env"].get(pkg["SERVICE_PIN"], "")
+            self.binary.write_bytes(b"fixture:" + pin.encode())
+            event = {"reason": "compiler-artifact", "executable": str(self.binary), "features": []}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(event).encode())
+        if str(cmd[0]).endswith("iconutil"):
+            cmd[-1].write_bytes(b"icns")
+        if "--sign" in cmd and cmd[-1].is_file():
+            cmd[-1].write_bytes(b"signed")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def mac(self, identity=None):
+        return pkg["stage"](self.work, False, "aarch64-apple-darwin", "macos", "arm64", identity)
+
+    def test_service_upstream_pins_match_offline_verifier(self):
+        verifier = runpy.run_path(str(SCRIPT.with_name("prepare-engines.py")))
+        service = (SCRIPT.parents[1] / "crates/service/src/session.rs").read_text("utf-8")
+        for target, (_, payload) in verifier["MIHOMO_SHA"].items():
+            cpu, _, suffix = target.partition("-")
+            system = pkg["SYSTEMS"][suffix]
+            if system != "windows":
+                self.assertIn(f'("{system}", "{cpu}") => "{payload}"', service)
+
+    def test_mac(self):
+        app = self.mac()
+        contents = app / "Contents"
+        resources = contents / "Resources"
+        engines = resources / "engines"
+        self.assertEqual(app.name, "JetClash.app")
+        self.assertTrue((contents / "MacOS/jetclash").is_file())
+        self.assertTrue((resources / "JetClash.icns").is_file())
+        self.assertEqual({p.name for p in engines.iterdir()}, self.expected - {"mihomo"})
+        self.assertTrue((resources / "assets/phosphor/LICENSE").is_file())
+        self.assertFalse((resources / "NOTICE.txt").exists())
+        self.assertEqual((self.root / "engines/mihomo").read_text(), "dummy engines/mihomo")
+        core = contents / "MacOS/mihomo"
+        self.assertEqual(list(app.rglob("mihomo")), [core])
+        self.assertEqual(core.read_text(), "dummy engines/mihomo")
+        commands = [call.args[0] for call in self.run.call_args_list]
+        self.assertIn("--verify", commands[0])
+        self.assertEqual(commands[0][-1], engines)
+        signing = [cmd for cmd in commands if "--sign" in cmd]
+        self.assertEqual([cmd[-1] for cmd in signing], [app])
+        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", core], commands)
+        for cmd in signing:
+            self.assertIn("--timestamp=none", cmd)
+            self.assertEqual(cmd[cmd.index("--sign") + 1], "-")
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "app.justus.JetClash")
+        self.assertEqual(info["CFBundleVersion"], "1.2.3")
+        self.assertEqual([item["CFBundleURLSchemes"][0] for item in info["CFBundleURLTypes"]],
+                         ["jetclash", "clash-verge", "clash"])
+        doc = info["CFBundleDocumentTypes"][0]
+        self.assertEqual(doc["LSHandlerRank"], "Alternate")
+        self.assertEqual(doc["CFBundleTypeExtensions"], ["yml", "yaml"])
+
+    def test_missing_icon_license_prevents_staging(self):
+        (self.root / "assets/phosphor/LICENSE").unlink()
+        with self.assertRaisesRegex(ValueError, "phosphor"):
+            self.mac()
+        self.run.assert_not_called()
+
+    def test_explicit_identity_signs_inside_out(self):
+        identity = "Developer ID Application: Example (TEST)"
+        with patch.dict(os.environ, {pkg["SERVICE_PIN"]: "untrusted"}):
+            app = self.mac(identity)
+        core = app / "Contents/MacOS/mihomo"
+        commands = [call.args[0] for call in self.run.call_args_list]
+        signing = [cmd for cmd in commands if "--sign" in cmd]
+        self.assertEqual([cmd[-1] for cmd in signing], [core, app])
+        for cmd in signing:
+            self.assertIn(identity, cmd)
+            self.assertIn("runtime", cmd)
+            self.assertIn("--timestamp", cmd)
+            self.assertNotIn("--deep", cmd)
+        cargo = next(i for i, cmd in enumerate(commands) if cmd[0] == "cargo")
+        self.assertLess(commands.index(signing[0]), cargo)
+        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", core], commands[:cargo])
+        self.assertLess(cargo, commands.index(signing[1]))
+        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", app], commands[cargo:])
+        original = hashlib.sha256(b"dummy engines/mihomo").hexdigest()
+        signed = hashlib.sha256(b"signed").hexdigest()
+        self.assertIn(f"jetclash-mihomo:{original}:{signed}".encode(),
+                      core.with_name("jetclash").read_bytes())
+
+    def test_adhoc_fallback_pins_new_bytes(self):
+        def tool(cmd, **kwargs):
+            if kwargs.get("check") is False:
+                return subprocess.CompletedProcess(cmd, 1)
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = tool
+        app = self.mac()
+        self.assertIn(hashlib.sha256(b"signed").hexdigest().encode(),
+                      (app / "Contents/MacOS/jetclash").read_bytes())
+
+    def test_stale_service_binary_is_rejected(self):
+        def tool(cmd, **kwargs):
+            result = self.tool(cmd, **kwargs)
+            if cmd[0] == "cargo":
+                self.binary.write_bytes(b"old pin")
+            return result
+
+        self.run.side_effect = tool
+        with self.assertRaisesRegex(ValueError, "exclusive service pin"):
+            self.mac("Developer ID Application: Example (TEST)")
+
+    def test_nested_verification_failure_prevents_build_and_seal(self):
+        def tool(cmd, **kwargs):
+            if cmd[0] == "/usr/bin/codesign" and "--verify" in cmd:
+                raise subprocess.CalledProcessError(1, cmd)
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = tool
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.mac("Developer ID Application: Example (TEST)")
+        commands = [call.args[0] for call in self.run.call_args_list]
+        self.assertFalse(any(cmd[0] == "cargo" for cmd in commands))
+        self.assertEqual([cmd[-1].name for cmd in commands if "--sign" in cmd], ["mihomo"])
+
+    def assert_sealed_core_unchanged(self, identity):
+        def tool(cmd, **kwargs):
+            if "--sign" in cmd and cmd[-1].is_dir():
+                (cmd[-1] / "Contents/MacOS/mihomo").write_bytes(b"changed")
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = tool
+        with self.assertRaisesRegex(ValueError, "unexpectedly changed"):
+            self.mac(identity)
+
+    def test_valid_core_must_remain_byte_identical(self):
+        self.assert_sealed_core_unchanged(None)
+
+    def test_signed_core_must_remain_byte_identical(self):
+        self.assert_sealed_core_unchanged("Developer ID Application: Example (TEST)")
+
+    def test_failed_publication_restores_prior_outputs(self):
+        dist = self.root / "dist"
+        dist.mkdir()
+        app = self.work / "JetClash.app"
+        app.mkdir()
+        (dist / app.name).mkdir()
+        (dist / app.name / "previous").write_text("previous")
+        missing = self.work / "missing.zip"
+        (dist / missing.name).write_bytes(b"old zip")
+        with self.assertRaises(FileNotFoundError):
+            pkg["publish"](dist, app, missing)
+        self.assertTrue((dist / app.name / "previous").exists())
+        self.assertEqual((dist / missing.name).read_bytes(), b"old zip")
+
+    def test_verification_failure_stops_signing(self):
+        self.run.side_effect = subprocess.CalledProcessError(1, "verify")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.mac()
+        self.run.assert_called_once()
+
+    def test_portable_and_zip(self):
+        for system, target in (("windows", "x86_64-pc-windows-msvc"),
+                               ("linux", "x86_64-unknown-linux-gnu")):
+            if system == "windows":
+                self.binary = self.binary.with_suffix(".exe")
+            else:
+                self.binary = self.binary.with_suffix("")
+            app = pkg["stage"](self.work, False, target, system, "x86_64", None)
+            exe = ".exe" if system == "windows" else ""
+            self.assertEqual({p.name for p in (app / "engines").iterdir()},
+                             (self.expected - {"mihomo"}) | {"mihomo" + exe})
+            for name in ("jetclash" + exe, "LICENSE", "JetClash-NOTICES.md",
+                         "assets/phosphor/LICENSE", "JetClash.svg"):
+                self.assertTrue((app / name).is_file())
+            self.assertFalse((app / "NOTICE.txt").exists())
+            self.assertFalse((app / "assets/local.yaml").exists())
+            a, b = self.work / "a.zip", self.work / "b.zip"
+            pkg["archive"](app, a)
+            pkg["archive"](app, b)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            with zipfile.ZipFile(a) as archive:
+                self.assertEqual(archive.namelist(), sorted(archive.namelist()))
+                self.assertIn(app.name + "/engines/mihomo" + exe, archive.namelist())
+        self.assertEqual(self.run.call_count, 4)
+
+    def test_cargo_profiles_and_driver_guard(self):
+        self.run.side_effect = None
+        self.enterContext(patch.dict(os.environ, {pkg["SERVICE_PIN"]: "untrusted"}))
+        for debug in (False, True):
+            path = self.root / "target" / ("debug" if debug else "release") / "jetclash"
+            event = {"reason": "compiler-artifact", "executable": str(path), "features": []}
+            self.run.return_value.stdout = json.dumps(event).encode()
+            self.assertEqual(pkg["build"](debug, "linux"), path)
+            args = self.run.call_args.args[0]
+            self.assertNotIn(pkg["SERVICE_PIN"], self.run.call_args.kwargs["env"])
+            self.assertEqual(args[:3], ["cargo", "build", "--locked"])
+            self.assertEqual("--release" in args, not debug)
+            self.assertNotIn("--features", args)
+            event["features"] = ["ui-driver"]
+            self.run.return_value.stdout = json.dumps(event).encode()
+            with self.assertRaises(ValueError):
+                pkg["build"](debug, "linux")
+
+
+if __name__ == "__main__":
+    unittest.main()

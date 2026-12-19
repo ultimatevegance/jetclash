@@ -1,0 +1,191 @@
+# JetClash portable builds
+
+Run from the repository root on the target OS and CPU with Python 3.11+,
+Rust/Cargo 1.100+, the project's native build dependencies and `assets/mark.svg`.
+
+**macOS only:** Use native 64-bit Python and Rust for the same architecture,
+Xcode with Metal, the system signing and icon tools, and `rsvg-convert`
+(Homebrew: `librsvg`). Before the first test or build, run:
+
+```sh
+python3 scripts/ci-native.py mac-headers
+```
+
+This runs `cargo fetch --locked` for the detected host and creates a `gpui`
+symlink beside `gpui-0.3.0` in Cargo's registry source cache so Metal can
+find the shader headers. It reuses a matching link and stops on a conflict.
+Repeat after clearing or changing the Cargo cache. No CI variables are needed.
+
+**All platforms:**
+
+```sh
+python3 scripts/prepare-engines.py
+python3 scripts/prepare-engines.py --verify
+python3 scripts/package-jetclash.py
+```
+
+On Windows, `py -3` can replace `python3`. For a faster local debug package:
+
+```sh
+python3 scripts/package-jetclash.py --debug
+```
+
+Both profiles publish to **the same output names**. The script invokes
+`cargo build --locked --release --bin jetclash` (omits `--release` for
+debug), reads Cargo's JSON artifact report, and rejects `ui-driver`. Keep
+Cargo's standard `target/release/jetclash` or `target/debug/jetclash` path
+(`.exe` on Windows). A stale executable alone cannot satisfy this check.
+Packaging requires a prepared engine; it never downloads one. The
+[engine preparation guide](../engines/README.md) covers the pins, target
+triples and cache. The preparation and release checks require the same
+DB-IP derived GeoIP snapshot and pinned GeoSite data on every builder.
+
+## Outputs
+
+`<arch>` is `arm64` or `x86_64`. Each ZIP includes the indicated top-level
+directory. Extract the complete directory, retaining Unix executable modes.
+
+| Host | Directory | Archive |
+| --- | --- | --- |
+| macOS | `dist/JetClash.app` | `dist/JetClash-macos-<arch>.zip` |
+| Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-linux-<arch>.zip` |
+| Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-windows-<arch>.zip` |
+
+macOS places `jetclash` and the single `mihomo` in `Contents/MacOS`.
+`Contents/Resources/engines` holds `Country.mmdb`, `geoip.dat`, `geosite.dat`,
+`MIHOMO-LICENSE` and `META-RULES-DAT-LICENSE`. On Windows and Linux,
+`engines/` next to the main executable contains these files and Mihomo.
+Native system libraries remain prerequisites. The portable directories
+do not provision the privileged service.
+
+The app license and notices are at `Contents/Resources` on macOS or the
+portable directory root elsewhere. Root and asset license/notice text files,
+including `assets/phosphor/LICENSE` when provided, retain their relative
+paths. Before public redistribution, review dependency and data attribution
+requirements and supply corresponding source under the applicable licenses.
+
+Staging occurs in a temporary directory under `dist/`. The script checks the
+six staged engine files against the offline verifier before signing and
+validates the ZIP CRCs before publishing. ZIP entries use sorted paths,
+fixed dates and normalized modes. Identical ZIP bytes require identical
+input bytes, compressor and toolchain; timestamped signatures vary.
+
+## macOS signing and integration
+
+Local builds use ad-hoc signing with no timestamp. If `codesign --verify
+--strict` succeeds for the staged Mihomo, its signature is retained. The
+script checks the core's SHA-256 again after signing JetClash and fails if
+the preserved payload changed. If the nested signature fails verification,
+the script signs the verified staged copy ad hoc. To explicitly use an
+existing Developer ID Application identity instead:
+
+```sh
+python3 scripts/package-jetclash.py --developer-id 'Developer ID Application: Example Name (TEAMID)'
+```
+
+This option uses Keychain credentials, hardened runtime and Apple's secure
+timestamp service. It re-signs the nested executable first. For either
+signing mode, packaging verifies the original upstream payload, verifies
+the nested signature, then builds JetClash with the upstream and final
+Mihomo SHA-256 digests embedded in the service adapter. Packaging fails if
+the sealed executable lacks the matching pin or app signing changes Mihomo.
+Rebuild the package to change the nested signature. Service use also
+requires the fixed trusted installation path and permissions described in
+[the service guide](../crates/service/README.md); building under `dist/`
+does not satisfy those requirements.
+
+`Info.plist` declares `app.justus.JetClash`, URL schemes `jetclash`,
+`clash-verge`, `clash` and alternate viewer support for `.yaml` and `.yml`.
+Handler selection remains with macOS and the user. The script does not
+register handlers, change preferences, install, launch, notarize or upload
+the application.
+
+## Offline package verification
+
+After packaging, keep the output directory and its ZIP together. Run from
+the same checkout on the target OS:
+
+```sh
+python3 scripts/verify-package.py
+```
+
+The verifier defaults to the native Python CPU. Use `--arch arm64` or
+`--arch x86_64` to select an architecture explicitly, and `--dist PATH`
+to check another output directory. It reads the ZIP without extracting
+it, compares entries, bytes and modes with the staged files, and checks
+the expected layout, notices, licenses and complete Geo snapshot.
+Linux and Windows also check the SVG, upstream Mihomo digest and the
+ELF64 or PE32+ machine architecture of both JetClash and Mihomo.
+
+On macOS it checks both Mach-O architectures, the bundle metadata against
+`Cargo.toml` and the packaging script, ICNS decoding, strict core and app
+signatures, and the embedded upstream and signed Mihomo hashes. A re-signed
+core depends on the upstream verification performed before signing.
+This check accepts ad-hoc signatures; it does not establish publisher
+identity, notarization or Gatekeeper approval. No packaged code is run.
+
+For a trusted package, `python3 scripts/smoke-package.py` repeats the
+static verification, extracts the ZIP into a fresh temporary directory,
+and verifies the installed files again before launching that copy with
+`--verify-install`. This offline check runs the native engine on random loopback
+ports in a disposable directory. It checks the version, authentication,
+reject-only rules, shutdown and cleanup. It does not open a GUI, contact
+a subscription, start a service or change system routing.
+
+## macOS installation image
+
+```sh
+python3 scripts/package-dmg.py
+```
+
+Use this command only with a trusted native build. It takes the same
+options and runs the offline checks first.
+Use a native build on `macos-15` for Apple Silicon or `macos-15-intel` for
+Intel. It creates a compressed read-only image, runs `hdiutil verify`,
+mounts it read-only without opening Finder, checks the `/Applications`
+link and compares the mounted app with the ZIP. It copies the mounted app
+to a separate temporary directory, detaches the image, then rechecks the
+copy against the ZIP, verifies signatures and runs `--verify-install` there.
+Only a successful check replaces `dist/JetClash-macos-<arch>.dmg`.
+The check never writes to `/Applications`. No desktop session or
+preference changes are required. The image itself is unsigned.
+
+To install, open the DMG, drag `JetClash.app` onto `Applications`, then
+eject the image. macOS may block downloaded ad-hoc builds.
+
+Run the offline verification and image fixture tests with
+`python3 packaging/test_verify_package.py`.
+
+## Tests
+
+```sh
+python3 scripts/test_prepare_engines.py
+python3 packaging/test_package.py
+```
+
+The packaging tests use dummy inputs and mock external processes, including
+Cargo and signing. They exercise the bundle layout, metadata, signature
+preservation, verified staging, profile selection and deterministic ZIPs
+without touching Keychain.
+
+## First release (maintainers)
+
+1. Verify that `Cargo.toml` specifies `0.0.1` and review
+   [the release notes](../docs/releases/v0.0.1.md) on `main`. Manually run
+   **Native CI and release** on that commit to test packaging and checksum
+   generation. A manual run does not publish.
+2. Push `v0.0.1` pointing to the tested commit in `ultimatevegance/jetclash`.
+   Only that tag push triggers publication. Keep `scripts/release-assets.py`
+   identical on `main` and the tag. Leave release creation to the workflow:
+   an existing release or draft for this tag stops publication.
+3. The workflow creates a draft, uploads and verifies the assets, then
+   publishes it. If an upload fails, inspect any remaining draft before
+   retrying. The publisher cannot resume an existing draft. Confirm that
+   it belongs to the failed run, is still unpublished and contains no
+   independent work. With the maintainer's approval, delete only that
+   draft in GitHub Releases, keeping the tested tag, then rerun the failed
+   publication job. Never delete or overwrite a public release as a retry.
+4. Confirm that the public release has six application downloads,
+   `JetClash-engine-sources.tar.gz` and `SHA256SUMS.txt`. Then manually run
+   **GitHub Pages** on `main` for the first deployment and check the site's
+   download links.
