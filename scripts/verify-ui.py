@@ -738,7 +738,7 @@ def forwarding_lifecycle(language):
         executable = Path(temp) / DEFAULT_BINARY.name
         shutil.copy(BINARY, executable)
         state = home / "state.json"
-        profile = dict(id=str(uuid.uuid4()), name="Loopback", source=None, updated=1,
+        profile = dict(id=str(uuid.uuid4()), name="Loopback", source=None, updated=int(time.time()),
                        yaml=(ROOT / "assets/local.yaml").read_text())
         with socket.socket() as mixed, socket.socket() as first, socket.socket() as second:
             for sock in (mixed, first, second):
@@ -1166,8 +1166,9 @@ def main():
             with socket.socket() as occupied:
                 occupied.bind((LOCAL, 0))
                 occupied.listen()
+                # Exercise a missing modification time beside a freshly downloaded profile.
                 starter = dict(id=str(uuid.uuid4()), name="Local · DIRECT", source=None,
-                               updated=1, yaml=(ROOT / "assets/local.yaml").read_text())
+                               updated=0, yaml=(ROOT / "assets/local.yaml").read_text())
                 seed = dict(format=1, profiles=[starter], active=starter["id"],
                             network=dict(mixed_port=occupied.getsockname()[1], allow_lan=False, tun=False),
                             preferences=dict(design_theme="mouve", accent="8451C9"))

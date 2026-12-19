@@ -20,6 +20,39 @@ fn flow() -> Div {
     row().when(i18n::rtl(), |s| s.flex_row_reverse())
 }
 
+fn local_metadata(kind: &str, updated: u64) -> String {
+    match subscription::date(updated) {
+        Some(modified) => format!("{kind}  ·  {} {modified}", t("修改于", "Modified")),
+        None => kind.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::{local_metadata, t, timestamp};
+
+    #[test]
+    fn missing_or_invalid_modification_omits_label_and_separator() {
+        for at in [0, i64::MAX as u64, u64::MAX] {
+            assert_eq!(local_metadata("Local", at), "Local");
+        }
+    }
+
+    #[test]
+    fn known_modification_uses_local_time() {
+        for at in [1, 1_700_000_000] {
+            assert_eq!(
+                local_metadata("Local", at),
+                format!(
+                    "Local  ·  {} {}",
+                    t("修改于", "Modified"),
+                    timestamp(at, "%Y-%m-%d %H:%M")
+                )
+            );
+        }
+    }
+}
+
 pub(super) fn display_name(profile: &Profile) -> String {
     if profile.name == "Local · DIRECT" && profile.yaml.as_ref() == jetclash::data::STARTER {
         t("本地直连", "Local · DIRECT").into()
@@ -576,18 +609,16 @@ impl JetClash {
         let mut meta = if remote {
             kind.to_owned()
         } else {
-            let modified = subscription::date(profile.updated);
-            format!("{kind}  ·  {} {modified}", t("修改于", "Modified"))
+            local_metadata(kind, profile.updated)
         };
         if remote
             && !busy
             && let Some(at) = failed
         {
-            meta = format!(
-                "{}  ·  {}",
-                t("刷新失败", "Refresh failed"),
-                subscription::date(at)
-            );
+            meta = t("刷新失败", "Refresh failed").to_owned();
+            if let Some(date) = subscription::date(at) {
+                meta.push_str(&format!("  ·  {date}"));
+            }
         } else if let Some(note) = safe_label(&profile.description) {
             meta.push_str(&format!("  ·  {note}"));
         }

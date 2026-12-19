@@ -2,11 +2,10 @@ use super::status::{Quota, Schedule, percent, schedule};
 use super::*;
 use jetclash::data::{Source, now};
 
-pub(super) fn date(at: u64) -> String {
-    if at == 0 {
-        return "—".into();
-    }
-    timestamp(at, "%Y-%m-%d %H:%M")
+pub(super) fn date(at: u64) -> Option<String> {
+    (1..=jiff::Timestamp::MAX.as_second() as u64)
+        .contains(&at)
+        .then(|| timestamp(at, "%Y-%m-%d %H:%M"))
 }
 
 pub(super) fn refresh(
@@ -120,17 +119,18 @@ pub(super) fn details(
     let quota = usage.map_or(Quota::Unknown, |u| {
         Quota::new(u.upload, u.download, u.total)
     });
-    let expiry = usage.and_then(|u| u.expire).filter(|at| *at > 0);
-    let expired = expiry.is_some_and(|at| at <= time);
-    let last = profile
-        .last_refresh()
-        .filter(|at| *at > 0)
-        .map_or_else(|| t("尚未刷新", "Never refreshed").to_owned(), date);
+    let unknown = || t("未知", "Unknown").to_owned();
+    let expiry = usage.and_then(|u| u.expire);
+    let expired = expiry.is_some_and(|at| at > 0 && at <= time);
+    let last = match profile.last_refresh() {
+        None | Some(0) => t("尚未刷新", "Never refreshed").to_owned(),
+        Some(at) => date(at).unwrap_or_else(unknown),
+    };
     let next = match schedule(source.interval, profile.next_refresh(), failed, time) {
         Schedule::Manual if source.paused_interval.is_some() => t("已暂停", "Paused").into(),
         Schedule::Manual => t("手动", "Manual").into(),
         Schedule::Due => t("待刷新", "Due").into(),
-        Schedule::At(at) => date(at),
+        Schedule::At(at) => date(at).unwrap_or_else(unknown),
     };
     let field = |glyph, label: Label, value: String, color| {
         let heading = flow()
@@ -174,7 +174,7 @@ pub(super) fn details(
                 } else {
                     t("到期", "Expires")
                 },
-                expiry.map_or_else(|| t("未知", "Unknown").to_owned(), date),
+                expiry.and_then(date).unwrap_or_else(unknown),
                 if expired { p.red } else { p.dim },
             )),
     )
