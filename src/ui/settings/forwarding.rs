@@ -237,6 +237,12 @@ impl JetClash {
                 "Saving leaves this entry paused. Enable it in the list to start listening.",
             )
         };
+        let udp_hint = cfg!(target_os = "macos").then(|| {
+            t(
+                "macOS 上请指定使用 TCP 传输且支持 UDP 的 VLESS、VMess 或 Trojan 节点，或开启了 UDP over TCP 的 Shadowsocks 节点。直连 UDP 需要原生 IPv6 地址。",
+                "On macOS, choose a UDP-enabled VLESS, VMess or Trojan node over TCP, or Shadowsocks with UDP over TCP. Direct UDP requires a native IPv6 address.",
+            )
+        });
         let form = Form::new(title, Icon::Split)
             .caption(format!("{scope} {}", impact()))
             .field(
@@ -247,13 +253,17 @@ impl JetClash {
                     .unwrap_or_default(),
                 "1–65535",
             )
-            .choice(
+            .choice_with_hints(
                 "forward-protocol",
                 t("协议", "Protocol"),
                 original
                     .map_or(ForwardProtocol::Tcp, |v| v.protocol)
                     .as_str(),
-                vec![("tcp", "TCP"), ("udp", "UDP"), ("tcp/udp", "TCP/UDP")],
+                vec![
+                    ("tcp", "TCP", None),
+                    ("udp", "UDP", udp_hint),
+                    ("tcp/udp", "TCP/UDP", udp_hint),
+                ],
             )
             .field(
                 "target-host",

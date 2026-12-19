@@ -103,6 +103,7 @@ pub(super) fn field_shell(p: Palette) -> Div {
 }
 
 pub(super) type Label = &'static str;
+type ChoiceOption = (Label, Label, Option<Label>);
 type Build = Box<dyn Fn(&JetClash, &Values) -> anyhow::Result<Command>>;
 
 #[derive(Default)]
@@ -142,7 +143,7 @@ enum Spec {
     Area(String, Label),
     Code(String, Label),
     Flag(bool),
-    Select(String, Vec<(Label, Label)>),
+    Select(String, Vec<ChoiceOption>),
 }
 pub(super) struct Form {
     title: String,
@@ -218,11 +219,25 @@ impl Form {
         self
     }
     pub fn choice(
-        mut self,
+        self,
         key: Label,
         label: Label,
         value: impl Into<String>,
         options: Vec<(Label, Label)>,
+    ) -> Self {
+        self.choice_with_hints(
+            key,
+            label,
+            value,
+            options.into_iter().map(|(k, v)| (k, v, None)).collect(),
+        )
+    }
+    pub fn choice_with_hints(
+        mut self,
+        key: Label,
+        label: Label,
+        value: impl Into<String>,
+        options: Vec<ChoiceOption>,
     ) -> Self {
         self.fields
             .push((key, label, Spec::Select(value.into(), options)));
@@ -238,7 +253,7 @@ enum Widget {
     Area(Entity<TextareaState>),
     Code(Entity<EditorState>),
     Flag(bool),
-    Choice(String, Vec<(Label, Label)>),
+    Choice(String, Vec<ChoiceOption>),
 }
 struct Field {
     key: Label,
@@ -1402,36 +1417,54 @@ impl JetClash {
                 );
             }
             Widget::Choice(selected, options) => {
-                return slot
+                let hint = options
+                    .iter()
+                    .find(|(key, ..)| selected == key)
+                    .and_then(|(_, _, hint)| *hint);
+                let buttons = options.iter().enumerate().map(|(n, &(key, name, _))| {
+                    segment((field.key, n), name, selected == key, p)
+                        .bg(if selected == key {
+                            p.tint
+                        } else {
+                            p.surface_alt
+                        })
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(d) = app.active_dialog(id)
+                                && let Some(Field {
+                                    key: field_key,
+                                    widget: Widget::Choice(v, _),
+                                    ..
+                                }) = d.fields.get_mut(idx)
+                            {
+                                if *field_key == "proxy"
+                                    && v != key
+                                    && d.retry_source.take().is_some()
+                                {
+                                    d.error = None;
+                                }
+                                *v = key.into();
+                                cx.notify();
+                            }
+                        }))
+                });
+                let choices = slot
                     .child(caption)
-                    .child(row().flex_wrap().gap(px(8.)).children(
-                        options.iter().enumerate().map(|(n, &(key, name))| {
-                            segment((field.key, n), name, selected == key, p)
-                                .bg(if selected == key {
-                                    p.tint
-                                } else {
-                                    p.surface_alt
-                                })
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    if let Some(d) = app.active_dialog(id)
-                                        && let Some(Field {
-                                            key: field_key,
-                                            widget: Widget::Choice(v, _),
-                                            ..
-                                        }) = d.fields.get_mut(idx)
-                                    {
-                                        if *field_key == "proxy"
-                                            && v != key
-                                            && d.retry_source.take().is_some()
-                                        {
-                                            d.error = None;
-                                        }
-                                        *v = key.into();
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                    ));
+                    .child(row().flex_wrap().gap(px(8.)).children(buttons));
+                return choices.when_some(hint, |choices, hint| {
+                    choices.child(
+                        div()
+                            .id(("choice-hint", idx))
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(hint)
+                            .child(
+                                text(hint, 12., p.dim)
+                                    .line_height(px(16.))
+                                    .whitespace_normal()
+                                    .when(i18n::rtl(), |s| s.text_right()),
+                            ),
+                    )
+                });
             }
         };
         slot.child(caption).child(content)

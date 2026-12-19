@@ -8,6 +8,19 @@ Each forward sends TCP, UDP or both to one fixed host and port. JetClash listens
 
 Saving changes or hot reloading the core may interrupt existing sessions. JetClash pauses forwarding while it saves a routing mode or node change. If saving fails, it discards queued traffic and reopens the listeners only after restoring the previous route. Node choices saved in JetClash belong to one profile, even if other profiles use the same group name.
 
+## UDP on macOS
+
+On macOS, a dual-stack UDP socket can reuse an existing IPv4 port. The OS can then deliver a reply to the wrong local process. For **UDP** and **TCP/UDP**, use one of these routes:
+
+- **Through a proxy:** Select an individual node from the profile's `proxies` list with `udp: true`. Use VLESS, VMess or Trojan over TCP (including WebSocket, gRPC, HTTP or HTTP/2 where supported), or Shadowsocks with `udp-over-tcp: true`. This allows IPv4, IPv6 and hostnames. Check that the server supports the selected transport. Omit `dialer-proxy`, `plugin` and `smux`.
+- **Direct:** Select `DIRECT` and enter a native IPv6 address such as `::1`. Mihomo DNS and sniffing must both be off to prevent destination remapping. This excludes TUN. IPv4-mapped addresses such as `::ffff:127.0.0.1` still use IPv4.
+
+With no proxy nodes or proxy providers in the profile, **Follow rules** and groups containing only built-in policies can also use the direct IPv6 settings. `REJECT` and `REJECT-DROP` can block traffic. JetClash checks the effective configuration again on a profile change. Unsupported combinations can be saved paused. JetClash keeps the previous configuration if activation fails and never switches a rejected route to `DIRECT`.
+
+After a UDP forward has been active, changing the underlying profile or DNS configuration can restart Mihomo on macOS, interrupting other connections. This prevents a delayed packet from using a replacement policy with the same name, even after a pause. Changing only the forwarding entries can still use hot reload.
+
+The app using the forward still connects to `127.0.0.1`. These limits apply to local port forwarding only. TCP-only entries keep their usual routing options.
+
 ## What happens on pause
 
 JetClash closes its local sockets and the streams attached to them. Each stream reaches Mihomo through a private, authenticated loopback listener. These listeners use temporary TLS identities trusted by JetClash alone. The system certificate store stays unchanged.

@@ -596,9 +596,17 @@ def port_forwarding(app, sink):
         app.click("forward-add")
         app.run("wait 320")
         assert app.element("forward-protocol-0")["selected"]
+        app.element("choice-hint-1", False)
         for protocol in (1, 2, 0):
             app.click(f"forward-protocol-{protocol}")
             assert app.element(f"forward-protocol-{protocol}")["selected"]
+            if sys.platform == "darwin" and protocol:
+                hint = app.wait_visible("choice-hint-1")["label"]
+                assert all(label in hint for label in ("VLESS", "Shadowsocks", "IPv6"))
+                if protocol == 1:
+                    app.shot("forward-udp")
+            else:
+                app.element("choice-hint-1", False)
         port, host, target, proxy = app.fields()
         picker = app.element("forward-picker")
         rtl = app.output.name in ("ar", "fa")
@@ -660,6 +668,23 @@ def port_forwarding(app, sink):
         assert read_exact(stream, 12) == bytes(12)
     app.run("resize 820 560")
     app.shot("forward-list-narrow")
+    if sys.platform == "darwin":
+        # Replacing the live TCP listener with direct IPv4 UDP must fail
+        # before disturbing the original listener or committing the edit.
+        app.click("forward-edit-0")
+        app.run("wait 320")
+        app.click("forward-protocol-2")
+        app.wait_visible("choice-hint-1")
+        app.shot("forward-udp-narrow")
+        app.click("submit")
+        message = app.wait_visible("dialog-error")["label"]
+        assert "macOS" in message and "IPv6" in message
+        app.shot("forward-udp-rejected")
+        app.cancel()
+        assert network() == dict(previous, forwards=[dict(draft, enabled=True)])
+        with socket.create_connection((LOCAL, local), timeout=3) as stream:
+            stream.sendall(struct.pack("!II", 4, 12) + b"test")
+            assert read_exact(stream, 12) == bytes(12)
     app.click("forward-edit-0")
     app.run("wait 320")
     app.run("scroll 410 300 0 -380")
