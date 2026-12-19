@@ -4,6 +4,8 @@ JetClash is a Rust desktop application with a native GPUI interface and a stable
 
 **Verified on macOS ARM64:** real Mihomo v1.19.35 startup, reload and rollback on dynamically selected loopback ports; rule-library application and recovery with local data; native UI checks with synthetic inputs. These runs cover the application and its local core. System-wide routing and privileged operations remain unverified.
 
+**Other native runners:** Check the [CI run for the build](https://github.com/ultimatevegance/jetclash/actions/workflows/ci.yml). A passing native job covers compilation, the platform's Rust tests and local Mihomo integration. Manual packaging runs and tag builds also unpack and verify the application and run its installation check. Desktop behavior and system-wide integration need a separate session on each OS.
+
 ## Feature boundaries
 
 ### Core and profiles
@@ -52,9 +54,9 @@ The desktop code handles tray actions, global shortcuts, autostart, single-insta
 
 | Platform | Implemented interfaces | Acceptance boundary |
 | --- | --- | --- |
-| macOS | SystemConfiguration proxy and PAC settings, Keychain, Unix service sessions. Enabling TUN requires a trusted service. | ARM64 local core and synthetic UI evidence only. Intel execution, live proxy/PAC changes, Keychain, TUN and exclusive service operation remain unverified. |
-| Windows | WinINet LAN proxy and PAC settings, current-user autostart, Windows credential storage and service status probe. WinHTTP is outside the adapter. | Native execution remains unverified. Exclusive service sessions are unavailable. Ordinary TUN depends on adapter availability and permissions. |
-| Linux | GNOME proxy and PAC settings through system Python and GIO, Secret Service, StatusNotifierItem tray and Unix service sessions. The tray has no menu-bar speed title. | Native execution remains unverified. Check the desktop session, tray host, shortcut support and TUN permissions separately. GNOME settings cover only that backend. |
+| macOS | SystemConfiguration proxy and PAC settings, Keychain, Unix service sessions. Enabling TUN requires a trusted service. | Native UI checks cover ARM64. Intel desktop behavior, live proxy/PAC changes, Keychain, TUN and exclusive service operation remain unverified. |
+| Windows | WinINet LAN proxy and PAC settings, current-user autostart, Windows credential storage and service status probe. WinHTTP is outside the adapter. | The full desktop session remains unverified. Exclusive service sessions are unavailable. Ordinary TUN depends on adapter availability and permissions. |
+| Linux | GNOME proxy and PAC settings through system Python and GIO, Secret Service, StatusNotifierItem tray and Unix service sessions. The tray has no menu-bar speed title. | Check the desktop session, tray host, shortcut support and TUN permissions separately. GNOME settings cover only that backend. |
 
 Proxy restoration logic tracks the settings JetClash changed. Test ownership, external changes and crash recovery on a disposable system before accepting takeover. A loopback PAC response alone cannot establish that the desktop uses it.
 
@@ -98,6 +100,14 @@ python3 scripts/verify-ui.py --lang en
 This starts the native debug application with a temporary `JETCLASH_HOME`, local subscription and echo servers, and simulated update checks. A disposable socket reserves a random loopback port for the first launch to test conflict handling. The driver reopens the app to check saved preferences. Screenshots remain in `target/ui/en/` after temporary state is removed. Add `--narrow` or `--themes` for extra coverage. `--extended` exercises the offline rule preview, profile selection, quick switching, dashboard cards, settings dialogs and connection overview. The captured surface excludes the desktop compositor and native titlebar controls.
 
 On macOS, `python3 scripts/verify-lite.py --seconds 15` compares the same debug process with 20,000 synthetic domain rules before, during and after an in-process simulation of hidden lightweight mode. It checks that the first and last rules and the active group return. CPU and RSS measurements exclude Mihomo and depend on the allocator and other system activity.
+
+### 4. Connection load and processing time
+
+```sh
+cargo test --locked --offline --release --test loopback_load -- --ignored --exact subscription_and_connection_churn --nocapture --test-threads=1
+```
+
+This runs the release-mode worker with 1,024 synthetic nodes, 4,098 rules and nine waves of 64 local connections. It checks the 500-row closed history, listener shutdown and saved profile. The [connection microbenchmarks](docs/PERF-METRICS.md) time the in-memory processing separately. Neither workload measures desktop frame latency or system-wide routing throughput.
 
 ## Licensing
 
