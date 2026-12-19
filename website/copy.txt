@@ -1,0 +1,155 @@
+en English
+Language|Appearance|System|Light|Dark|Download|Help
+Your traffic, your routes.
+A native desktop proxy client. Import your subscriptions, switch proxies and see which rule each connection follows.
+Download for macOS|All downloads
+Overview|Profiles|Proxies|Connections|Enlarge screenshot|Close
+Downloads|Intel Macs and the Windows and Linux builds require an x86-64-v2 CPU.|The macOS app is ad-hoc signed and has not been notarized by Apple.
+How do I get started?|Import a trusted profile or subscription, start the core if needed, then select a proxy. To route an app through JetClash, point it at the local port or enable the system proxy if the app supports it.
+Are subscriptions included?|JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.
+How does the system proxy differ from TUN?|Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires system privileges on all platforms. macOS also requires a compatible trusted service, installed separately. On Windows, JetClash can check service status only.
+What does this site store?|Your language and appearance choices stay in this browser. This site uses no tracking or analytics.
+
+zh-CN 简体中文
+语言|外观|跟随系统|浅色|深色|下载|帮助
+流量走哪条路，由你决定
+原生桌面代理客户端。导入自己的订阅，切换节点，查看每条连接命中了哪条规则。
+下载 macOS 版|全部下载
+概览|配置|节点|连接|放大截图|关闭
+下载客户端|Intel Mac、Windows 和 Linux 版本需要支持 x86-64-v2 的处理器。|macOS 应用仅使用临时签名（ad-hoc），未经 Apple 公证。
+如何开始使用？|导入可信的配置文件或订阅。如果内核尚未运行，先启动内核，再选择节点。将应用的代理指向本地端口；如果应用遵循系统代理设置，也可以开启系统代理。
+包含订阅吗？|JetClash 管理你自己的配置，不提供订阅或代理节点。
+系统代理和 TUN 有什么区别？|系统代理只影响遵循该设置的应用。TUN 通过虚拟网卡路由流量，各平台均需要系统权限。macOS 还需要另行安装兼容的可信服务。Windows 上，JetClash 对服务的操作仅限于检查状态。
+网站会保存哪些信息？|语言和外观偏好仅保存在当前浏览器中。本站不跟踪访问行为，也不使用统计分析工具。
+
+zh-TW 繁體中文
+語言|外觀|跟隨系統|淺色|深色|下載|說明
+流量走哪條路，由你決定
+原生桌面代理用戶端。匯入自己的訂閱、切換節點，查看每條連線套用了哪項規則。
+下載 macOS 版|所有下載項目
+概覽|設定檔|節點|連線|放大螢幕截圖|關閉
+下載用戶端|Intel Mac、Windows 和 Linux 版本需要支援 x86-64-v2 的處理器。|macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。
+如何開始使用？|匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。將應用程式的代理指向本機連接埠；若應用程式遵循系統代理設定，也可以開啟系統代理。
+包含訂閱嗎？|JetClash 管理你自己的設定檔，不提供訂閱或代理節點。
+系統代理與 TUN 有何不同？|系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面路由流量，在所有平台上都需要系統權限。macOS 另需安裝相容且可信任的服務。在 Windows 上，JetClash 對服務的操作僅限於檢查狀態。
+網站會儲存哪些資訊？|語言與外觀偏好只儲存在目前的瀏覽器中。本站不追蹤瀏覽行為，也不使用流量分析工具。
+
+ja 日本語
+言語|外観|システムに合わせる|ライト|ダーク|ダウンロード|ヘルプ
+通信の経路を、自分で選ぶ
+デスクトップ向けのネイティブプロキシクライアント。サブスクリプションを取り込み、プロキシを切り替え、接続ごとに適用されたルールを確認できます。
+macOS 版をダウンロード|すべてのダウンロード
+概要|プロファイル|プロキシ|接続|画面を拡大|閉じる
+ダウンロード|Intel Mac、Windows、Linux 版には x86-64-v2 対応の CPU が必要です。|macOS アプリはアドホック署名のみで、Apple の公証を受けていません。
+最初に何をすればいいですか？|信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。アプリのプロキシにローカルポートを指定するか、対応アプリの場合はシステムプロキシを有効にします。
+サブスクリプションは付属しますか？|JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。
+システムプロキシと TUN の違いは？|システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送し、どの OS でもシステム権限が必要です。macOS では互換性のある信頼できるサービスを別途インストールする必要があります。Windows で JetClash がサービスに対して行えるのは状態の確認のみです。
+このサイトは何を保存しますか？|言語と外観の設定をこのブラウザにのみ保存します。追跡やアクセス解析は行いません。
+
+ko 한국어
+언어|화면 모드|시스템 설정|라이트|다크|다운로드|도움말
+트래픽 경로를 직접 선택하세요
+데스크톱용 네이티브 프록시 클라이언트입니다. 구독을 가져오고 프록시를 전환하며 각 연결에 적용된 규칙을 확인하세요.
+macOS용 다운로드|전체 다운로드
+개요|프로필|프록시|연결|스크린샷 확대|닫기
+다운로드|Intel Mac, Windows 및 Linux 버전에는 x86-64-v2를 지원하는 CPU가 필요합니다.|macOS 앱은 임시 서명(ad-hoc)만 적용되었으며 Apple의 공증을 받지 않았습니다.
+어떻게 시작하나요?|신뢰할 수 있는 프로필이나 구독을 가져오고 필요하면 코어를 시작한 다음 프록시를 선택하세요. 앱의 프록시를 로컬 포트로 지정하거나 앱이 지원하는 경우 시스템 프록시를 켜세요.
+구독이 포함되나요?|JetClash는 사용자의 설정을 관리합니다. 구독이나 프록시 서버는 제공하지 않습니다.
+시스템 프록시와 TUN은 어떻게 다른가요?|시스템 프록시는 해당 설정을 따르는 앱에만 적용됩니다. TUN은 가상 네트워크 인터페이스를 통해 트래픽을 라우팅하며 모든 플랫폼에서 시스템 권한이 필요합니다. macOS에서는 호환되는 신뢰할 수 있는 서비스를 별도로 설치해야 합니다. Windows에서 JetClash의 서비스 관련 기능은 상태 확인으로 제한됩니다.
+이 사이트는 무엇을 저장하나요?|언어와 화면 모드 설정은 이 브라우저에만 저장됩니다. 추적이나 방문 분석 도구를 사용하지 않습니다.
+
+de Deutsch
+Sprache|Darstellung|System|Hell|Dunkel|Download|Hilfe
+Dein Datenverkehr, deine Routen.
+Ein nativer Proxy-Client für den Desktop. Importiere Abos, wechsle den Proxy und sieh nach, welche Regel für jede Verbindung gilt.
+Für macOS laden|Alle Downloads
+Übersicht|Profile|Proxys|Verbindungen|Bild vergrößern|Schließen
+Downloads|Die Versionen für Intel-Macs, Windows und Linux erfordern eine CPU mit x86-64-v2.|Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert.
+Wie fange ich an?|Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle dann einen Proxy. Stelle in deiner App den lokalen Proxy-Port ein oder aktiviere den Systemproxy, sofern die App ihn unterstützt.
+Ist ein Abo enthalten?|JetClash verwaltet deine eigenen Profile. Abos und Proxyserver musst du selbst mitbringen.
+Was unterscheidet den Systemproxy von TUN?|Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt auf allen Plattformen Systemrechte. Unter macOS musst du zusätzlich einen kompatiblen, vertrauenswürdigen Dienst installieren. Unter Windows kann JetClash nur den Status des Dienstes abfragen.
+Was speichert diese Website?|Deine Sprach- und Anzeigeeinstellungen bleiben in diesem Browser. Diese Website verwendet weder Tracking noch Nutzungsanalysen.
+
+es Español
+Idioma|Apariencia|Sistema|Claro|Oscuro|Descargar|Ayuda
+Tu tráfico, tus rutas.
+Un cliente proxy nativo para escritorio. Importa tus suscripciones, cambia de proxy y consulta qué regla se aplica a cada conexión.
+Descargar para macOS|Todas las descargas
+Resumen|Perfiles|Proxies|Conexiones|Ampliar captura|Cerrar
+Descargas|Las versiones para Mac con Intel, Windows y Linux requieren un procesador compatible con x86-64-v2.|La aplicación para macOS tiene una firma ad hoc y no ha sido notarizada por Apple.
+¿Cómo empiezo?|Importa un perfil o una suscripción de confianza, inicia el núcleo si es necesario y elige un proxy. Configura tu aplicación para usar el puerto local o activa el proxy del sistema si es compatible.
+¿Incluye suscripciones?|JetClash gestiona tus propios perfiles. No ofrece suscripciones ni servidores proxy.
+¿Qué diferencia hay entre el proxy del sistema y TUN?|Solo las aplicaciones que respetan la configuración del sistema usan ese proxy. TUN dirige el tráfico por una interfaz de red virtual y requiere privilegios del sistema en todas las plataformas. En macOS también debes instalar por separado un servicio compatible y de confianza. En Windows, JetClash solo puede consultar el estado del servicio.
+¿Qué guarda este sitio?|Tus preferencias de idioma y apariencia se guardan solo en este navegador. El sitio no utiliza herramientas de seguimiento ni de análisis.
+
+ru Русский
+Язык|Оформление|Как в системе|Светлое|Тёмное|Скачать|Помощь
+Ваш трафик, ваши маршруты.
+Нативный прокси-клиент для компьютера. Импортируйте подписки, меняйте прокси и проверяйте, какое правило сработало для каждого соединения.
+Скачать для macOS|Все загрузки
+Обзор|Профили|Прокси|Соединения|Увеличить снимок экрана|Закрыть
+Загрузки|Версиям для Mac с Intel, Windows и Linux нужен процессор с поддержкой x86-64-v2.|У приложения для macOS подпись ad hoc. Оно не проходило нотариальную проверку Apple.
+С чего начать?|Импортируйте профиль или подписку из надёжного источника, при необходимости запустите ядро и выберите прокси. Укажите локальный порт в настройках прокси вашего приложения или включите системный прокси, если приложение его поддерживает.
+Подписки входят в комплект?|JetClash управляет вашими профилями и не предоставляет подписки или прокси-серверы.
+Чем системный прокси отличается от TUN?|Системный прокси используют лишь приложения, учитывающие настройки системы. TUN направляет трафик через виртуальный сетевой интерфейс и требует системных прав на всех платформах. В macOS нужно отдельно установить совместимую доверенную службу. В Windows JetClash может только проверять состояние службы.
+Что сохраняет этот сайт?|Язык и оформление сохраняются только в этом браузере. Сайт не использует средства отслеживания и аналитики.
+
+id Bahasa Indonesia
+Bahasa|Tampilan|Sistem|Terang|Gelap|Unduh|Bantuan
+Tentukan rute lalu lintas Anda.
+Klien proksi natif untuk desktop. Impor langganan, ganti proksi, dan lihat aturan yang berlaku untuk setiap koneksi.
+Unduh untuk macOS|Semua unduhan
+Ringkasan|Profil|Proksi|Koneksi|Perbesar tangkapan layar|Tutup
+Unduhan|Versi untuk Mac Intel, Windows, dan Linux memerlukan prosesor yang mendukung x86-64-v2.|Aplikasi macOS menggunakan tanda tangan ad hoc dan belum melalui notarisasi Apple.
+Bagaimana cara memulai?|Impor profil atau langganan tepercaya, jalankan inti jika perlu, lalu pilih proksi. Arahkan proksi aplikasi ke porta lokal atau aktifkan proksi sistem jika didukung aplikasi.
+Apakah sudah termasuk langganan?|JetClash mengelola profil milik Anda. JetClash tidak menyediakan langganan atau server proksi.
+Apa perbedaan proksi sistem dan TUN?|Hanya aplikasi yang mengikuti pengaturan proksi sistem yang menggunakan proksi tersebut. TUN mengarahkan lalu lintas melalui antarmuka jaringan virtual dan memerlukan hak akses sistem di semua platform. Di macOS, Anda juga perlu memasang layanan tepercaya yang kompatibel secara terpisah. Di Windows, JetClash hanya dapat memeriksa status layanan.
+Apa yang disimpan situs ini?|Pilihan bahasa dan tampilan hanya disimpan di peramban ini. Situs ini tidak menggunakan pelacakan atau analitik.
+
+tr Türkçe
+Dil|Görünüm|Sistem|Açık|Koyu|İndir|Yardım
+Trafiğinize siz yön verin.
+Masaüstü için yerel bir proxy istemcisi. Aboneliklerinizi içe aktarın, proxy değiştirin ve her bağlantıya hangi kuralın uygulandığını görün.
+macOS için indir|Tüm indirmeler
+Genel bakış|Profiller|Proxy’ler|Bağlantılar|Ekran görüntüsünü büyüt|Kapat
+İndirmeler|Intel işlemcili Mac, Windows ve Linux sürümleri için x86-64-v2 destekli işlemci gerekir.|macOS uygulaması ad hoc imzalıdır ve Apple’ın noter onayından geçmemiştir.
+Nasıl başlarım?|Güvenilir bir profil veya abonelik içe aktarın, gerekirse çekirdeği başlatın ve ardından bir proxy seçin. Uygulamanızın proxy ayarlarında yerel bağlantı noktasını belirtin veya uygulama destekliyorsa sistem proxy’sini açın.
+Abonelik dahil mi?|JetClash kendi profillerinizi yönetir. Abonelik veya proxy sunucusu sağlamaz.
+Sistem proxy’si ile TUN arasındaki fark nedir?|Sistem proxy’sini yalnızca sistem ayarlarına uyan uygulamalar kullanır. TUN, trafiği sanal bir ağ arayüzünden geçirir ve tüm platformlarda sistem yetkileri gerektirir. macOS’te ayrıca uyumlu ve güvenilir bir servis kurmanız gerekir. Windows’ta JetClash yalnızca servisin durumunu kontrol edebilir.
+Bu site ne saklar?|Dil ve görünüm tercihleriniz yalnızca bu tarayıcıda saklanır. Site izleme veya analiz araçları kullanmaz.
+
+ar العربية
+اللغة|المظهر|حسب النظام|فاتح|داكن|تنزيل|المساعدة
+اختر مسار بياناتك
+عميل وكيل أصلي لسطح المكتب. استورد اشتراكاتك وبدّل بين الخوادم وتعرّف على القاعدة المطبّقة على كل اتصال.
+تنزيل لنظام macOS|جميع التنزيلات
+نظرة عامة|الملفات|الوكلاء|الاتصالات|تكبير لقطة الشاشة|إغلاق
+التنزيلات|تتطلب إصدارات أجهزة Mac بمعالجات Intel وإصدارات Windows وLinux معالجًا يدعم x86-64-v2.|يحمل تطبيق macOS توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
+كيف أبدأ؟|استورد ملف إعداد أو اشتراكًا موثوقًا، وشغّل النواة عند الحاجة، ثم اختر وكيلًا. اضبط الوكيل في تطبيقك على المنفذ المحلي أو فعّل وكيل النظام إذا كان التطبيق يدعمه.
+هل يتضمن التطبيق اشتراكات؟|يدير JetClash ملفات الإعداد الخاصة بك ولا يوفّر اشتراكات أو خوادم وكيلة.
+ما الفرق بين وكيل النظام وTUN؟|يقتصر تأثير وكيل النظام على التطبيقات التي تتبع إعداداته. يوجّه TUN البيانات عبر واجهة شبكة افتراضية ويتطلب صلاحيات النظام على جميع المنصات. في macOS يلزم أيضًا تثبيت خدمة موثوقة ومتوافقة بشكل منفصل. في Windows يقتصر تعامل JetClash مع الخدمة على التحقق من حالتها.
+ماذا يخزّن هذا الموقع؟|يُحفظ اختيارك للغة والمظهر في هذا المتصفح فقط. لا يستخدم الموقع أدوات تتبّع أو تحليلات.
+
+fa فارسی
+زبان|ظاهر|مطابق سیستم|روشن|تیره|دانلود|راهنما
+مسیر ترافیکتان را انتخاب کنید
+کلاینت بومی پراکسی برای دسکتاپ. اشتراک‌هایتان را وارد کنید، پراکسی را تغییر دهید و ببینید هر اتصال از کدام قانون پیروی می‌کند.
+دانلود برای macOS|همهٔ دانلودها
+نمای کلی|پروفایل‌ها|پراکسی‌ها|اتصال‌ها|بزرگ‌نمایی تصویر|بستن
+دانلودها|نسخه‌های مخصوص مک با پردازندهٔ Intel و نسخه‌های Windows و Linux به پردازنده‌ای با پشتیبانی از x86-64-v2 نیاز دارند.|برنامهٔ macOS امضای محلی (ad hoc) دارد و فرایند تأیید رسمی اپل را طی نکرده است.
+چطور شروع کنم؟|یک پروفایل یا اشتراک معتبر وارد کنید، در صورت نیاز هسته را اجرا کنید و سپس پراکسی را انتخاب کنید. پراکسی برنامه را روی درگاه محلی تنظیم کنید یا اگر برنامه پشتیبانی می‌کند، پراکسی سیستم را روشن کنید.
+آیا اشتراک هم ارائه می‌شود؟|JetClash پروفایل‌های خودتان را مدیریت می‌کند و اشتراک یا سرور پراکسی ارائه نمی‌دهد.
+تفاوت پراکسی سیستم با TUN چیست؟|فقط برنامه‌هایی که از تنظیمات سیستم پیروی می‌کنند از پراکسی سیستم استفاده می‌کنند. TUN ترافیک را از یک رابط شبکهٔ مجازی عبور می‌دهد و در همهٔ سیستم‌عامل‌ها به مجوزهای سیستمی نیاز دارد. در macOS باید یک سرویس سازگار و قابل اعتماد را نیز جداگانه نصب کنید. در Windows قابلیت JetClash برای کار با سرویس به بررسی وضعیت آن محدود است.
+این سایت چه چیزی ذخیره می‌کند؟|تنظیمات زبان و ظاهر فقط در همین مرورگر ذخیره می‌شوند. این سایت ابزار ردیابی یا تحلیل بازدید ندارد.
+
+tt Татарча
+Тел|Күренеш|Системадагыча|Якты|Караңгы|Йөкләү|Ярдәм
+Трафик юлын үзегез сайлагыз
+Компьютер өчен натив прокси-клиент. Язылуларыгызны өстәгез, проксины алмаштырыгыз һәм һәр тоташуга кайсы кагыйдә кулланылганын карагыз.
+macOS өчен йөкләү|Барлык йөкләүләр
+Күзәтү|Профильләр|Проксилар|Тоташулар|Экран сурәтен зурайту|Ябу
+Йөкләүләр|Intel процессорлы Mac, Windows һәм Linux өчен чыгарылышларга x86-64-v2 технологиясен хуплый торган процессор кирәк.|macOS кушымтасына ad hoc имзасы куелган. Ул Apple тарафыннан нотариаль тикшерү узмаган.
+Ничек башларга?|Ышанычлы профиль яки язылу өстәгез, кирәк булса, төшне эшләтеп җибәрегез, аннары прокси сайлагыз. Кушымтадагы прокси көйләүләрендә җирле портны күрсәтегез яки, кушымта хупласа, система проксиен кабызыгыз.
+Язылу да биреләме?|JetClash үз профильләрегез белән идарә итә. Ул язылулар яки прокси-серверлар бирми.
+Система проксие TUN режимыннан ничек аерыла?|Система проксиен аның көйләүләрен исәпкә алган кушымталар гына куллана. TUN трафикны виртуаль челтәр интерфейсы аша юнәлтә һәм барлык платформаларда да система хокукларын таләп итә. macOS өчен өстәмә рәвештә ярашлы һәм ышанычлы хезмәт урнаштырырга кирәк. Windows системасында JetClash хезмәтнең торышын гына тикшерә ала.
+Бу сайт нәрсә саклый?|Тел һәм күренеш көйләүләре шушы браузерда гына саклана. Сайт күзәтү һәм аналитика коралларын кулланмый.

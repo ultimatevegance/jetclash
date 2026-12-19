@@ -1,0 +1,77 @@
+# <img src="docs/jetclash.png" width="40" alt=""> JetClash
+
+[English](README.md) · 简体中文 · [官网](https://ultimatevegance.github.io/jetclash/) · [发布说明（英文）](docs/releases/v0.0.1.md)
+
+JetClash 是用 Rust 和 GPUI 开发的独立桌面代理客户端。你可以管理 Mihomo 配置、选择代理节点，并查看每条连接命中的规则和经过的代理链。
+
+![JetClash 概览：内核状态与流量图表](site/assets/shots/home-light-zh.webp)
+
+## 下载与安装
+
+从 [JetClash v0.0.1 发布页](https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1) 选择一个适合本机的安装包。各平台均内置 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35)。所有 x86_64 版本均要求处理器支持 **x86-64-v2**。
+
+| 平台 | 发布文件 |
+| --- | --- |
+| macOS · Apple Silicon | `JetClash-macos-arm64.dmg` 或 `JetClash-macos-arm64.zip` |
+| macOS · Intel | `JetClash-macos-x86_64.dmg` 或 `JetClash-macos-x86_64.zip` |
+| Windows · x86_64 | `JetClash-windows-x86_64.zip` |
+| Linux · x86_64 | `JetClash-linux-x86_64.zip` |
+
+**打开前请先校验。** 从同一发布页下载 `SHA256SUMS.txt`。在下载目录中运行对应平台的命令，将示例文件名替换为实际文件名。将输出的 SHA-256 值与清单中同名文件的记录比对，若不一致，请停止安装。
+
+```sh
+# macOS
+shasum -a 256 JetClash-macos-arm64.dmg
+# Windows PowerShell
+Get-FileHash .\JetClash-windows-x86_64.zip -Algorithm SHA256
+# Linux
+sha256sum JetClash-linux-x86_64.zip
+```
+
+- **macOS：** 打开 DMG 或解压 ZIP，将 `JetClash.app` 拖入“应用程序”。两个架构均为原生构建，采用临时签名（ad-hoc），未经 Apple 公证。若 Gatekeeper 阻止打开，请保留系统安全保护，不要绕过检查。
+- **Windows：** 完整解压 ZIP，在解压后的文件夹中运行 `jetclash.exe`。
+- **Linux：** 完整解压 ZIP 并保留可执行权限，在解压后的目录中运行 `./jetclash`。系统需具备相应的原生运行库。
+
+## 首次连接
+
+1. 在 **订阅管理** 中导入可信的订阅地址或本地 Mihomo YAML 文件，选中要使用的配置。
+2. 如果 Mihomo 尚未运行，在 **概览** 中点击 **启动内核**。打开 **代理节点**，在可手动选择的代理组中选一个节点。
+3. 开启系统代理，用遵循系统代理设置的应用访问网站，再到 **连接** 页面查看命中的规则和代理链。
+
+| 订阅管理 | 代理节点 | 连接 |
+| --- | --- | --- |
+| ![管理配置](site/assets/shots/profiles-light-zh.webp) | ![选择代理组与节点](site/assets/shots/proxies-dark-zh.webp) | ![查看活动连接](site/assets/shots/connections-light-zh.webp) |
+
+截图来自原生应用，使用合成数据。
+
+### 规则与诊断
+
+- **规则：** 每份配置可单独使用[规则库](docs/rule-library.md)。规则库收录了来自 MetaCubeX、Loyalsoldier、HaGeZi 和 gaoyifan 的 22 份规则集。手动下载并预览规则，绑定代理组，确认后才生效。后续需手动更新，原始 YAML 保持不变。
+- **连接：** 支持查看连接快照和匿名汇总。短连接可能在两次采样之间结束，一条连接也可能承载多个请求。HAR 导入和请求级调试仍处于[方案阶段](docs/network-debugging.md)。
+- **概览：** 在「设置 → 外观 → 概览卡片与侧栏顺序」中可开启公网 IP、站点延迟和系统信息卡片。三张卡片默认隐藏，显示时不会自动联网。点击卡片后才会执行检测或进入网络检测页确认路径。
+- **TUN：** 各平台均需要系统权限。macOS 还需要另行安装兼容的可信服务。Windows 上，JetClash 对服务的操作仅限于检查状态。详见[服务要求](crates/service/README.md)。
+
+## 从源码构建
+
+请在目标系统和架构上准备 Rust 1.100+、Python 3.11+ 和[原生构建依赖](.github/workflows/ci.yml)。以下命令均在仓库根目录运行。
+
+**仅 macOS：** 使用与本机架构一致的 Python 和 Rust，并准备 Xcode 的 Metal 工具。打包还需要 `librsvg` 提供的 `rsvg-convert`。测试或构建前，先运行 `python3 scripts/ci-native.py mac-headers`，获取依赖并在 Cargo 缓存中为 GPUI 着色器头文件创建符号链接。
+
+**所有平台**（Windows 可将 `python3` 替换为 `py -3`）：
+
+```sh
+python3 scripts/prepare-engines.py
+python3 scripts/prepare-engines.py --verify
+cargo test --locked --all-features
+python3 scripts/package-jetclash.py
+python3 scripts/verify-package.py
+```
+
+准备脚本会下载指定版本的文件。打包结果写入 `dist/`。在 macOS 上，校验后运行 `python3 scripts/package-dmg.py` 即可生成 DMG。详见[内核准备](engines/README.md)和[打包说明](packaging/README.md)。
+
+## 许可与数据来源
+
+JetClash 采用 [GPL-3.0-only](LICENSE) 许可。发布页提供 Mihomo 源码包 `JetClash-engine-sources.tar.gz`。源码获取方式和再分发条款见[第三方声明](packaging/NOTICES.md)。
+
+- **GeoIP：** [IP Geolocation by DB-IP](https://db-ip.com)，Country Lite（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。[v2fly/geoip 202612050636](https://github.com/v2fly/geoip/releases/tag/202612050636) 添加了 PRIVATE 和 TEST 地址段。JetClash 将 `geoip.dat` 转换为 `Country.mmdb`。随包分发的两个文件均采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 许可。
+- **GeoSite：** `geosite.dat` 原样取自 [MetaCubeX/meta-rules-dat，2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8)。生成器采用 GPLv3 许可，各数据源可能另有条款。

@@ -1,0 +1,92 @@
+# JetClash implementation and verification
+
+JetClash is a Rust desktop application with a native GPUI interface and a stable Mihomo core. Use the [acceptance contract](PARITY-CONTRACT.md) to record results for a specific build and platform.
+
+**Verified on macOS ARM64:** real Mihomo v1.19.35 startup, reload and rollback on dynamically selected loopback ports; rule-library application and recovery with local data; native UI checks with synthetic inputs. These runs cover the application and its local core. System-wide routing and privileged operations remain unverified.
+
+## Feature boundaries
+
+### Core and profiles
+
+The ordinary runtime supervises Mihomo, stages GeoData and the effective configuration, and uses an authenticated controller. It supports rule, global and direct modes, group selection, delay checks, provider refresh, DNS cache flushing and log-level changes. The loopback tests check forwarding through the mixed listener, controller authentication, port conflicts, rejected configurations, failed commits and shutdown. They cannot establish reachability through a remote proxy.
+
+Import local YAML, pasted text, supported node URI lists or a remote subscription. Supported examples include Shadowsocks, VMess, VLESS, Trojan, Hysteria 2 and TUIC. The import parser accepts `jetclash://`, `clash://install-config` and `clash-verge://` links with a valid subscription URL. OS registration and delivery require separate testing. Parsing a node does not establish that its server or transport works.
+
+Profiles support preview, validation, activation, editing, duplication, ordering, deletion and manual or scheduled refresh. Downloads can use a direct route, the system proxy or Mihomo. An explicit one-time retry through Mihomo preserves the saved route. Worker tests cover delayed responses, concurrent edits, deletion, restore and route changes during refresh.
+
+Enhancements apply the global merge and JavaScript first, then the profile merge and JavaScript. Merges replace arrays. Separate sequence edits modify rules, proxies and groups; dialer chains link hops. The transform protects runtime controls such as the controller secret, listener ports and TUN. Script tests cover memory limits, interruption and access to host facilities. Validate the resulting configuration with Mihomo before relying on it.
+
+### Rule library
+
+The catalog contains **22 sources** for domains, CIDRs and processes. JetClash ships the index. Manually download a list, review the preview, choose a policy and placement, then confirm. A policy can be `DIRECT`, `REJECT` or an existing group. Enabled entries retain their order at the start of the rules or immediately before the first `MATCH` or `FINAL` (at the end if neither exists).
+
+Validated snapshots stay with the profile across subscription refresh and offline backup. JetClash generates local file providers without rewriting the source YAML. The real-core fixture checks provider counts, rollback after a simulated write failure and removal. It uses synthetic entries and makes no claim about the current availability or contents of all 22 public sources.
+
+### Connections and diagnostics
+
+The connection table shows sampled active connections, including available process and endpoint information, matched rules, chains and byte counters. Individual connections or all connections can be closed. **Connection overview** freezes the full active snapshot when opened, independently of table filters. It groups by app, destination host, rule or chain. The copied report contains totals, fixed protocol and rule categories, and numbered group counts and bytes. Group names, addresses, rule payloads and chain labels stay out of the report. The on-screen details can still be sensitive.
+
+Short connections can fall between polls. HTTP request history, per-request status and timing, HAR import and traffic interception are outside this release. Local system information, public IP lookup and media availability checks are separate diagnostics. Live external responses and media access remain unverified.
+
+### Updates and backups
+
+Application release checks display release information. Launch checks are configurable; checking does not install an application. Ordinary core updates use stable native assets, verify the expected digest, and support switching, rollback and recovery to the bundled core. Offline tests cover selection and rejection paths. A live release download and installation require separate evidence.
+
+Local backups support manual and automatic creation, retention and confirmed restore with a backup of the previous state. Legacy 2.5.3 directory and ZIP imports convert supported profiles and preferences with warnings; conversion itself runs no scripts or downloads. Review skipped settings and paused schedules before activation. Treat archives as sensitive. WebDAV tests use a local server and credential unit tests use a mock. Real WebDAV servers and OS credential stores remain unverified.
+
+## Desktop and system integration
+
+The desktop code handles tray actions, global shortcuts, autostart, single-instance forwarding and deep links. The native UI driver exercises GPUI controls and restart persistence. Tray hosts, login sessions, shortcut conflicts, native window controls and OS URL handlers need their own checks.
+
+| Platform | Implemented interfaces | Acceptance boundary |
+| --- | --- | --- |
+| macOS | SystemConfiguration proxy and PAC settings, Keychain, Unix service sessions. Enabling TUN requires a trusted service. | ARM64 local core and synthetic UI evidence only. Intel execution, live proxy/PAC changes, Keychain, TUN and exclusive service operation remain unverified. |
+| Windows | WinINet LAN proxy and PAC settings, current-user autostart, Windows credential storage and service status probe. WinHTTP is outside the adapter. | Native execution remains unverified. Exclusive service sessions are unavailable. Ordinary TUN depends on adapter availability and permissions. |
+| Linux | GNOME proxy and PAC settings through system Python and GIO, Secret Service, StatusNotifierItem tray and Unix service sessions. The tray has no menu-bar speed title. | Native execution remains unverified. Check the desktop session, tray host, shortcut support and TUN permissions separately. GNOME settings cover only that backend. |
+
+Proxy restoration logic tracks the settings JetClash changed. Test ownership, external changes and crash recovery on a disposable system before accepting takeover. A loopback PAC response alone cannot establish that the desktop uses it.
+
+The service adapter uses `clash_verge_service_ipc` v2.6.1. A successful protocol probe establishes reachability only. Exclusive start on macOS and Linux requires a compatible installed service, a trusted socket, the pinned packaged Mihomo v1.19.35 and fresh confirmation. **Starting can stop another active core, clear its system proxy and interrupt connections even if startup fails.** Ordinary core updates do not replace this privileged payload. TUN activation checks the controller's reported state; missing or conflicting status fails verification. Actual interface creation, routing, DNS behavior and cleanup require live tests.
+
+## Reproduce offline
+
+Run from the project root in a disposable environment with outbound access blocked and loopback enabled. Use Rust 1.100 or a compatible newer toolchain, the platform build dependencies and a populated Cargo cache including pinned dependencies. `--offline` restricts Cargo's dependency access only. Use a clean build directory and no personal profiles or credentials. Stop if dependencies or assets are missing.
+
+### 1. Fixtures without a running core
+
+```sh
+cargo test --locked --offline --test parity --test core_updates
+cargo test --locked --offline --lib rules::tests::
+cargo test --locked --offline --bin jetclash overview::tests::
+```
+
+These select recorded display and ordering cases, core selection safeguards, rule validation and snapshot report tests. Leave ignored tests disabled here. Check that every filter actually ran tests.
+
+### 2. Real core on loopback
+
+Pre-stage the verified native `mihomo` executable (`mihomo.exe` on Windows), `Country.mmdb`, `geoip.dat` and `geosite.dat` in `engines/`. Use v1.19.35 to reproduce the recorded baseline. Run the following targets individually:
+
+```sh
+cargo test --locked --offline --test mihomo -- --ignored --test-threads=1
+cargo test --locked --offline --lib rules::tests::library_real_core_preserves_last_known_good_rules_on_failure -- --ignored --exact
+cargo test --locked --offline --test worker_flow -- --ignored --test-threads=1
+```
+
+These tests launch real child processes with temporary state. Local listeners and synthetic profiles exercise forwarding, reload, rule recovery, subscription responses and restore. The worker's stale exclusive confirmation case must fail before any service call. These commands do not authorize system proxy changes, TUN or service takeover. Avoid a blanket `--ignored` run: other targets include public network checks.
+
+### 3. Native UI with synthetic data
+
+Use a graphical session, Python 3 and the same local engine assets. The driver expects the default debug output directory.
+
+```sh
+cargo build --locked --offline --features ui-driver
+python3 scripts/verify-ui.py --lang en
+```
+
+This starts the native debug application with a temporary `JETCLASH_HOME`, local subscription and echo servers, and simulated update checks. A disposable socket reserves a random loopback port for the first launch to test conflict handling. The driver reopens the app to check saved preferences. Screenshots remain in `target/ui/en/` after temporary state is removed. Add `--narrow` or `--themes` for extra coverage. `--extended` exercises the offline rule preview, profile selection, quick switching, dashboard cards, settings dialogs and connection overview. The captured surface excludes the desktop compositor and native titlebar controls.
+
+On macOS, `python3 scripts/verify-lite.py --seconds 15` compares the same debug process with 20,000 synthetic domain rules before, during and after an in-process simulation of hidden lightweight mode. It checks that the first and last rules and the active group return. CPU and RSS measurements exclude Mihomo and depend on the allocator and other system activity.
+
+## Licensing
+
+JetClash is distributed under [GPL-3.0-only](LICENSE). Preserve existing contributor attributions, copyright notices and license terms in source and distributions. Mihomo, GeoData and third-party rule lists retain their respective licenses. The catalog identifies MetaCubeX, Loyalsoldier, HaGeZi and gaoyifan and links to the publishers' terms. Review those terms before redistributing downloaded data.

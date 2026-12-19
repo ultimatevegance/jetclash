@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="$lang" dir="$dir" data-root="$prefix">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetClash — $title</title>
+<meta name="description" content="$intro">
+<meta property="og:title" content="JetClash — $title">
+<meta property="og:description" content="$intro">
+<meta property="og:image" content="${base}assets/shots/home-light-${shot}.webp">
+<meta property="og:url" content="$canonical">
+<link rel="canonical" href="$canonical">
+<link rel="alternate" hreflang="x-default" href="$base">
+$links
+<link rel="icon" href="${prefix}assets/jetclash.png">
+<script src="${prefix}assets/preferences.js"></script>
+<link rel="stylesheet" href="${prefix}assets/site.css">
+<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<script defer src="${prefix}assets/site.js"></script>
+</head>
+<body id="top">
+<header>
+  <a class="brand" href="#top"><img src="${prefix}assets/jetclash.png" width="36" height="36" alt="">JetClash</a>
+  <nav><a href="#download">$download</a><a href="#help">$help</a><a href="$repo">GitHub ↗</a></nav>
+  <div class="tools">
+    <label class="language">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <span dir="auto"></span>
+      <select id="language" aria-label="$language">$options</select>
+    </label>
+    <label class="theme">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <g class="system"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4 0v-4"/></g>
+        <g class="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+        <path class="dark" d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/>
+      </svg>
+      <select id="theme" aria-label="$theme"><option value="system">$system</option><option value="light">$light</option><option value="dark">$dark</option></select>
+    </label>
+  </div>
+</header>
+<main>
+  <noscript><nav class="fallback" aria-label="$language">$fallback</nav></noscript>
+  <div class="hero">
+    <a class="release" href="$repo/releases/tag/$version" dir="ltr">JetClash $version <span>→</span></a>
+    <h1>$title</h1>
+    <p>$intro</p>
+    <div class="actions">
+      <a class="primary" href="$release/JetClash-macos-arm64.dmg">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
+        <span>$mac<small dir="ltr">Apple Silicon · DMG</small></span>
+      </a>
+      <a class="more" href="#download">$other ↓</a>
+    </div>
+  </div>
+  <div class="preview">
+    <div class="switch">
+      <button data-shot="home" aria-pressed="true">$home</button>
+      <button data-shot="profiles" aria-pressed="false">$profiles</button>
+      <button data-shot="proxies" aria-pressed="false">$proxies</button>
+      <button data-shot="connections" aria-pressed="false">$connections</button>
+    </div>
+    <button disabled class="frame" aria-label="$zoom" aria-haspopup="dialog">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="${prefix}assets/shots/home-dark-${shot}.webp">
+        <img src="${prefix}assets/shots/home-light-${shot}.webp" alt="JetClash · $home" width="2384" height="1542" fetchpriority="high">
+      </picture>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+    </button>
+    <dialog aria-label="$zoom">
+      <form method="dialog"><button aria-label="$close">×</button></form>
+      <div tabindex="0"><img alt=""></div>
+    </dialog>
+    <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
+  </div>
+  <section id="download">
+    <div><h2>$packages</h2><a href="$release/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
+    <div>
+      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="$release/JetClash-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="$release/JetClash-macos-arm64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>macOS <span>Intel</span></strong><a aria-label="macOS Intel DMG" href="$release/JetClash-macos-x86_64.dmg">DMG</a><a aria-label="macOS Intel ZIP" href="$release/JetClash-macos-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span></strong><a aria-label="Windows x86_64 ZIP" href="$release/JetClash-windows-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span></strong><a aria-label="Linux x86_64 ZIP" href="$release/JetClash-linux-x86_64.zip">ZIP</a></div>
+      <p>$requirements</p><p>$signing</p>
+    </div>
+  </section>
+  <section id="help">
+    <h2>$help</h2>
+    <div>
+      <details open><summary>$start</summary><p>$setup</p></details>
+      <details><summary>$service</summary><p>$supply</p></details>
+      <details><summary>$difference</summary><p>$controls</p></details>
+      <details><summary>$privacy</summary><p>$local</p></details>
+    </div>
+  </section>
+</main>
+<footer><a href="#top" dir="ltr">JetClash $version ↑</a><a href="$repo/issues">GitHub Issues ↗</a></footer>
+</body>
+</html>
