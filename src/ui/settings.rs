@@ -1,5 +1,6 @@
 mod appearance;
 mod edit;
+mod forwarding;
 mod storage;
 pub(super) mod updates;
 
@@ -668,14 +669,24 @@ impl JetClash {
                     );
                 }
             }
-            if rows.is_empty() {
+            let forwards = if section == Section::Network {
+                self.forwarding_card(&query, p, cx)
+            } else {
+                None
+            };
+            if rows.is_empty() && forwards.is_none() {
                 continue;
             }
             found = true;
             if !query.is_empty() {
                 body = body.child(headline(section.title(), p));
             }
-            body = body.child(card(p).p(px(4.)).flex_shrink_0().children(rows));
+            if !rows.is_empty() {
+                body = body.child(card(p).p(px(4.)).flex_shrink_0().children(rows));
+            }
+            if let Some(forwards) = forwards {
+                body = body.child(forwards);
+            }
             if section == Section::Core && query.is_empty() {
                 for (index, url) in pref.web_dashboards.iter().enumerate() {
                     let url = url.clone();

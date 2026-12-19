@@ -14,7 +14,7 @@ pub(super) struct ChainEditor {
     error: Option<&'static str>,
 }
 
-enum Catalog {
+pub(super) enum Catalog {
     Loading,
     // Scripts can change the registry. Only the worker runs them.
     Live,
@@ -22,7 +22,7 @@ enum Catalog {
 }
 
 impl Catalog {
-    fn load(state: &State) -> Self {
+    pub(super) fn load(state: &State) -> Self {
         let profile = state.active();
         if !state.global.script.trim().is_empty() || !profile.enhancement.script.trim().is_empty() {
             return Self::Live;
@@ -58,7 +58,7 @@ impl Catalog {
         Self::Inline(names)
     }
 
-    fn nodes<'a>(&self, groups: &'a [Group]) -> Vec<&'a Node> {
+    pub(super) fn nodes<'a>(&self, groups: &'a [Group]) -> Vec<&'a Node> {
         let mut seen: HashSet<_> = groups.iter().map(|g| g.name.as_str()).collect();
         groups
             .iter()

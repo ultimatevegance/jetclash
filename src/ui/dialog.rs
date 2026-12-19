@@ -1,11 +1,12 @@
 use super::*;
 use anyhow::Context as _;
 use gpui_kit::{
-    base::{FocusTrapElement, ScrollBounce},
+    base::{FocusTrapElement, ScrollBounce, TestSupportExt},
     component::input::{Editor, EditorState, Textarea, TextareaState},
 };
 
 mod ordering;
+mod policy;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -137,6 +138,7 @@ enum Spec {
     Shortcut(String),
     Ordering(ordering::List),
     Single(String, Label, bool),
+    Policy(String, Label),
     Area(String, Label),
     Code(String, Label),
     Flag(bool),
@@ -232,6 +234,7 @@ enum Widget {
     Shortcut(shortcuts::Recorder),
     Ordering(ordering::List),
     Input(Entity<InputState>, bool),
+    Policy(Box<policy::Policy>),
     Area(Entity<TextareaState>),
     Code(Entity<EditorState>),
     Flag(bool),
@@ -371,6 +374,9 @@ impl Confirmation {
         match self.command.as_ref() {
             #[cfg(unix)]
             Command::ExclusiveConfirmed(..) => true,
+            Command::Forwards(snapshot, forwards) => {
+                forwards.len() < snapshot.network.forwards.len()
+            }
             Command::Delete(_)
             | Command::DeleteSelected(..)
             | Command::Tun { enabled: true, .. }
@@ -390,6 +396,7 @@ fn confirmation_current(command: &Command, opened: &Arc<State>, current: &Arc<St
         #[cfg(unix)]
         Command::ExclusiveConfirmed(snapshot, _) if !Arc::ptr_eq(snapshot, current) => false,
         Command::Tun { snapshot, .. } if !Arc::ptr_eq(snapshot, current) => false,
+        Command::Forwards(snapshot, _) if !Arc::ptr_eq(snapshot, current) => false,
         Command::ApplyRules(snapshot, ..) => {
             Arc::ptr_eq(snapshot, opened) && jetclash::rules::same_context(snapshot, current)
         }
@@ -414,6 +421,13 @@ enum Purpose {
         candidate: Option<jetclash::runtime::startup::Candidate>,
         cancel: FocusHandle,
     },
+    #[cfg_attr(
+        not(any(unix, test)),
+        expect(
+            dead_code,
+            reason = "Only Unix has an exclusive service; the consent state is tested everywhere"
+        )
+    )]
     ApplyingExclusive,
     Inspect(Entity<EditorState>),
     Quick(Box<Quick>),
@@ -507,6 +521,7 @@ impl Dialog {
                     continue;
                 }
                 Widget::Input(s, _) => s.read(cx).value().to_string(),
+                Widget::Policy(policy) => policy.input.read(cx).value().to_string(),
                 Widget::Code(s) => s.read(cx).value().to_string(),
                 Widget::Area(s) => s.read(cx).value().to_string(),
                 Widget::Flag(b) => {
@@ -601,6 +616,9 @@ impl JetClash {
                         }
                     }
             }
+            Purpose::Edit(_) => d.fields.iter().any(|f| {
+                matches!(&f.widget, Widget::Policy(policy) if !Arc::ptr_eq(&policy.state, &self.state))
+            }),
             _ => false,
         };
         if stale {
@@ -679,6 +697,14 @@ impl JetClash {
             let widget = match spec {
                 Spec::Shortcut(value) => Widget::Shortcut(shortcuts::Recorder::new(value, cx)),
                 Spec::Ordering(list) => Widget::Ordering(list),
+                Spec::Policy(value, hint) => Widget::Policy(policy::Policy::new(
+                    d.id,
+                    self.state.clone(),
+                    value,
+                    hint,
+                    w,
+                    cx,
+                )),
                 Spec::Single(val, hint, secret) => Widget::Input(
                     cx.new(|cx| {
                         InputState::new(w, cx)
@@ -769,6 +795,20 @@ impl JetClash {
                 t("独占启动", "Start exclusively")
             }
             Command::Probe(Probe::Service) => t("检查系统服务", "Check system service"),
+            Command::Forwards(snapshot, forwards) => {
+                let before = &snapshot.network.forwards;
+                if forwards.len() < before.len() {
+                    t("删除", "Delete")
+                } else if forwards
+                    .iter()
+                    .zip(before)
+                    .any(|(new, old)| new.enabled && !old.enabled)
+                {
+                    t("启用", "Enable")
+                } else {
+                    t("暂停", "Pause")
+                }
+            }
             Command::Delete(_)
             | Command::DeleteSelected(..)
             | Command::Backup {
@@ -1310,6 +1350,7 @@ impl JetClash {
         let content = match &field.widget {
             Widget::Shortcut(recorder) => recorder.render(d, idx, p, cx),
             Widget::Ordering(_) => unreachable!("list rows render directly in the scroll area"),
+            Widget::Policy(policy) => self.policy_field(d, idx, policy, p, cx),
             Widget::Input(input, masked) => field_shell(p).child(
                 Input::new(input)
                     .readonly(busy)
@@ -1834,6 +1875,9 @@ impl JetClash {
                 s.child(
                     div()
                         .id("dialog-error")
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(msg.clone())
                         .max_h(px((height * 0.15).min(76.)))
                         .flex_shrink_0()
                         .overflow_y_scroll()

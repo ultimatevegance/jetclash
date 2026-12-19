@@ -348,6 +348,7 @@ impl JetClash {
                 | Command::System(_)
                 | Command::Tun { .. }
                 | Command::Network(_)
+                | Command::Forwards(..)
                 | Command::Activate(_)
                 | Command::ApplyRules(..)
                 | Command::Restore(_)
@@ -719,7 +720,7 @@ impl JetClash {
                         "替换当前设置和订阅前，将自动创建一份本地备份。请仅恢复可信来源的备份。",
                         "Your current profiles and settings will be backed up locally before replacement. Only restore trusted backups."
                     ),
-                    warnings.join("\n")
+                    localized(&warnings.join("\n"))
                 );
                 self.confirm(
                     t("恢复备份？", "Restore backup?").into(),

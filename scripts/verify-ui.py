@@ -578,6 +578,264 @@ def cancel_settings(app):
         assert json.loads(app.state.read_text())["network"] == network
 
 
+def port_forwarding(app, sink):
+    """Exercise the forwarding editor and reach only the disposable echo server."""
+    def network():
+        return json.loads(app.state.read_text())["network"]
+
+    previous = network()
+    assert not previous.get("forwards") and not previous["allow_lan"] and not previous["tun"]
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run("type port forwarding")
+    app.wait_visible("forward-add")
+    with socket.socket() as reserved:
+        reserved.bind((LOCAL, 0))
+        reserved.listen()
+        local = reserved.getsockname()[1]
+        dest = sink.server_address[1]
+        app.click("forward-add")
+        app.run("wait 320")
+        assert app.element("forward-protocol-0")["selected"]
+        for protocol in (1, 2, 0):
+            app.click(f"forward-protocol-{protocol}")
+            assert app.element(f"forward-protocol-{protocol}")["selected"]
+        port, host, target, proxy = app.fields()
+        picker = app.element("forward-picker")
+        rtl = app.output.name in ("ar", "fa")
+        assert (picker["bounds"]["x"] < proxy["bounds"]["x"]) == rtl
+        for field, value in zip((port, host, target, proxy), (local, "bad/host", dest, "Manual")):
+            app.replace(field, str(value))
+        app.click("forward-picker")
+        app.run("type missing-policy")
+        app.run("key enter")
+        assert len(app.fields()) == 5
+        app.run("key escape")
+        assert app.fields()[3]["value"] == "Manual"
+        app.click("forward-picker")
+        app.run("type lAb")
+        app.shot("forward-policy-search")
+        assert app.element("forward-option-0")["label"] == "Lab"
+        app.click("forward-option-0")
+        assert app.fields()[3]["value"] == "Lab"
+        app.click("forward-picker")
+        app.click("forward-option-0")
+        assert not app.fields()[3]["value"]
+        app.click("forward-picker")
+        app.run("key down")
+        app.run("key enter")
+        assert [f["value"] for f in app.fields()] == [str(local), "bad/host", str(dest), "DIRECT"]
+        assert network() == previous
+        app.click("submit")
+        app.wait_visible("dialog-error")
+        assert network() == previous
+        app.replace(host, LOCAL)
+        app.shot("forward-edit")
+        app.save()
+        draft = dict(enabled=False, protocol="tcp", local_port=local, target_host=LOCAL,
+                     target_port=dest, proxy="DIRECT")
+        assert network() == dict(previous, forwards=[draft])
+        assert not app.element("forward-toggle-0")["checked"]
+        app.click("forward-toggle-0")
+        app.run("wait 320")
+        app.click("submit")
+        app.wait_visible("dialog-error")
+        app.shot("forward-conflict")
+        app.cancel()
+        assert network() == dict(previous, forwards=[draft])
+    app.click("forward-edit-0")
+    app.run("wait 320")
+    assert [f["value"] for f in app.fields()] == [str(local), LOCAL, str(dest), "DIRECT"]
+    app.cancel()
+    app.click("forward-toggle-0")
+    app.shot("forward-enable")
+    app.cancel()
+    assert not app.element("forward-toggle-0")["checked"]
+    app.click("forward-toggle-0")
+    app.run("wait 320")
+    app.save()
+    assert app.element("forward-toggle-0")["checked"]
+    assert network() == dict(previous, forwards=[dict(draft, enabled=True)])
+    with socket.create_connection((LOCAL, local), timeout=3) as stream:
+        stream.sendall(struct.pack("!II", 4, 12) + b"test")
+        assert read_exact(stream, 12) == bytes(12)
+    app.run("resize 820 560")
+    app.shot("forward-list-narrow")
+    app.click("forward-edit-0")
+    app.run("wait 320")
+    app.run("scroll 410 300 0 -380")
+    app.wait_visible("forward-picker")
+    app.click("forward-picker")
+    app.shot("forward-policy-narrow")
+    assert app.element("forward-option-1")["selected"]
+    assert app.element("forward-option-2")["label"] == "REJECT"
+    app.click("forward-option-2")
+    assert app.fields()[3]["value"] == "REJECT"
+    app.cancel()
+    assert network() == dict(previous, forwards=[dict(draft, enabled=True)])
+    app.click("forward-toggle-0")
+    app.shot("forward-pause-narrow")
+    app.save()
+    assert not app.element("forward-toggle-0")["checked"]
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        assert probe.connect_ex((LOCAL, local)) != 0
+    app.click("forward-delete-0")
+    app.run("wait 320")
+    app.cancel()
+    assert network() == dict(previous, forwards=[draft])
+    app.click("forward-delete-0")
+    app.run("wait 320")
+    app.save()
+    assert network() == previous
+    app.element("forward-edit-0", False)
+    app.click("clear-query")
+    app.run("resize 1192 770")
+    app.run("wait 320")
+
+
+def forwarding_lifecycle(language):
+    """Run only synthetic loopback forwarding checks across two native launches."""
+    parent = ROOT / "target" / "ui"
+    parent.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix=f"forwarding-{language}-", dir=parent))
+    print(f"Forwarding screenshots: {output.relative_to(ROOT)}", flush=True)
+
+    def search(app, query):
+        mod = "cmd" if sys.platform == "darwin" else "ctrl"
+        app.run(f"key {mod}-f")
+        app.run(f"key {mod}-a")
+        app.run(f"type {query}")
+        app.run("wait 200")
+
+    def core(app, running):
+        deadline = time.monotonic() + 12
+        while app.element("run")["checked"] != running:
+            assert time.monotonic() < deadline, f"Expected core running={running}"
+            app.run("wait 150")
+        app.dismiss()
+
+    def closed(port):
+        # Binding proves the port is free without sending data to an unknown listener.
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((LOCAL, port))
+            probe.listen()
+
+    def echo(port):
+        with socket.create_connection((LOCAL, port), timeout=3) as stream:
+            stream.sendall(struct.pack("!II", 4, 12) + b"test")
+            assert read_exact(stream, 12) == bytes(12)
+
+    def confirm(app, key):
+        app.click(key)
+        app.run("wait 320")
+        app.save()
+
+    with (tempfile.TemporaryDirectory(dir=output) as temp,
+          socketserver.ThreadingTCPServer((LOCAL, 0), Echo) as sink):
+        home = Path(temp) / "home"
+        home.mkdir(mode=0o700)
+        executable = Path(temp) / DEFAULT_BINARY.name
+        shutil.copy(BINARY, executable)
+        state = home / "state.json"
+        profile = dict(id=str(uuid.uuid4()), name="Loopback", source=None, updated=1,
+                       yaml=(ROOT / "assets/local.yaml").read_text())
+        with socket.socket() as mixed, socket.socket() as first, socket.socket() as second:
+            for sock in (mixed, first, second):
+                sock.bind((LOCAL, 0))
+                sock.listen()
+            mixed_port, a, b = (sock.getsockname()[1] for sock in (mixed, first, second))
+        state.write_text(json.dumps(dict(
+            format=1, profiles=[profile], active=profile["id"],
+            network=dict(mixed_port=mixed_port, allow_lan=False, tun=False),
+            preferences=dict(start_core=True, check_app_on_launch=False, auto_check_update=False))))
+        dest = sink.server_address[1]
+        draft = dict(enabled=False, protocol="tcp", local_port=a, target_host=LOCAL,
+                     target_port=dest, proxy="DIRECT")
+        other = dict(draft, local_port=b, proxy="Route")
+
+        def check(*expected):
+            network = json.loads(state.read_text())["network"]
+            assert network["forwards"] == list(expected), network["forwards"]
+            assert not network["tun"] and not network["allow_lan"]
+
+        sink.daemon_threads = True
+        threading.Thread(target=sink.serve_forever, daemon=True).start()
+        try:
+            with Driver(home, language, output, executable) as app:
+                app.click("settings")
+                app.click("section-2")
+                core(app, True)
+                app.click("run")
+                core(app, False)
+                search(app, "port forwarding")
+                for item in (draft, other):
+                    app.click("forward-add")
+                    app.run("wait 320")
+                    port, host, target, proxy = app.fields()
+                    app.replace(port, str(item["local_port"]))
+                    app.replace(host, LOCAL)
+                    app.replace(target, str(dest))
+                    app.click("forward-picker")
+                    assert app.element("forward-option-1")["label"] == "DIRECT"
+                    assert app.element("forward-option-2")["label"] == "REJECT"
+                    app.element("forward-option-3", False)
+                    app.run("type Route")
+                    app.element("forward-option-0", False)
+                    app.run("key escape")
+                    app.replace(proxy, item["proxy"])
+                    assert app.fields()[3]["value"] == item["proxy"]
+                    if item is other:
+                        app.shot("manual-stopped")
+                    app.save()
+                check(draft, other)
+                app.click("clear-query")
+                app.click("section-2")
+                core(app, False)
+                app.click("run")
+                core(app, True)
+                search(app, "port forwarding")
+                check(draft, other)
+                for i, port in enumerate((a, b)):
+                    assert not app.element(f"forward-toggle-{i}")["checked"]
+                    closed(port)
+                confirm(app, "forward-toggle-0")
+                confirm(app, "forward-toggle-1")
+                active = dict(draft, enabled=True)
+                check(active, dict(other, enabled=True))
+                echo(a)
+                echo(b)
+                app.shot("both-active")
+                search(app, f"{LOCAL}:{b}")
+                app.element("forward-delete-0", False)
+                assert f"{LOCAL}:{b}" in app.element("forward-delete-1")["label"]
+                app.shot("filtered-second")
+                confirm(app, "forward-delete-1")
+                check(active)
+                closed(b)
+                echo(a)
+                search(app, "port forwarding")
+                app.element("forward-toggle-1", False)
+                assert app.element("forward-toggle-0")["checked"]
+                confirm(app, "forward-toggle-0")
+                check(draft)
+                closed(a)
+            with Driver(home, language, output, executable) as app:
+                app.click("settings")
+                app.click("section-2")
+                core(app, True)
+                search(app, "port forwarding")
+                check(draft)
+                assert not app.element("forward-toggle-0")["checked"]
+                app.element("forward-toggle-1", False)
+                closed(a)
+                closed(b)
+                app.shot("paused-after-relaunch")
+        finally:
+            sink.shutdown()
+    print("Native forwarding lifecycle passed.")
+
+
 def batch_profiles(app):
     before = json.loads(app.state.read_text())
     assert len(before["profiles"]) == 2 and before["profiles"][1]["id"] == before["active"]
@@ -758,6 +1016,7 @@ def smoke(app, server, sink, seconds, themes, narrow, extended=False):
     if extended:
         batch_profiles(app)
         cancel_settings(app)
+        port_forwarding(app, sink)
         rule_library(app, server)
     sites(app, source["url"])
     app.appearance()
@@ -858,11 +1117,16 @@ def main():
     parser.add_argument("--seconds", type=int, default=6, help="Loopback history to collect, 1–70 seconds")
     parser.add_argument("--themes", action="store_true", help="Exercise all nine presets")
     parser.add_argument("--narrow", action="store_true", help="Also inspect pages at 820x560")
+    parser.add_argument("--forwarding-only", action="store_true",
+                        help="Only test two loopback forwards, core stop/start and app relaunch")
     parser.add_argument("--extended", action="store_true",
-                        help="Also exercise dashboard, overview, forms, batch selection and offline rules")
+                        help="Also exercise dashboard, overview, forms, local forwarding, batch selection and offline rules")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Verification needs Python assertions; disable -O and PYTHONOPTIMIZE")
+    if args.forwarding_only:
+        forwarding_lifecycle(args.lang)
+        return
     if not 1 <= args.seconds <= 70:
         parser.error("Use --seconds 1 to 70")
     output = ROOT / "target" / "ui" / args.lang

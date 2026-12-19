@@ -757,7 +757,7 @@ impl Render for JetClash {
                     cx.stop_propagation();
                     return;
                 }
-                if app.quick_key(&key.key, w, cx) {
+                if app.quick_key(&key.key, w, cx) || app.policy_key(&key.key, w, cx) {
                     cx.stop_propagation();
                     return;
                 }
