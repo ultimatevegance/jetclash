@@ -1131,17 +1131,38 @@ impl Mihomo {
         check_tun_permission(service, state.network.tun)?;
         let plan = Plan::build(&self.root, state, state.active(), None, service, None, None)?;
         plan.validate()?;
-        let mut live = Live::launch(plan)?;
-        let ready = live.wait_ready();
-        #[cfg(unix)]
-        if service && let Err(error) = ready {
-            self.live = Some(live);
-            return Err(self.failed_service(error));
+        self.launch(plan)?;
+        if let Some(live) = &mut self.live {
+            live.activate();
         }
-        ready?;
-        live.activate();
-        self.live = Some(live);
         Ok(())
+    }
+    fn launch(&mut self, plan: Plan) -> Result<()> {
+        // Own the runtime before readiness. Neither a failed startup nor a
+        // replacement rollback may reuse it until process exit is confirmed.
+        ensure!(self.live.is_none(), "Previous core has not stopped");
+        let live = self.live.insert(Live::launch(plan)?);
+        if let Err(error) = live.wait_ready() {
+            #[cfg(unix)]
+            if live.plan.service {
+                return Err(self.failed_service(error));
+            }
+            // A replacement may still need the existing proxy lease for rollback.
+            return Err(self.failed_start(error, Process::stop));
+        }
+        Ok(())
+    }
+    fn failed_start(
+        &mut self,
+        error: anyhow::Error,
+        stop: impl FnOnce(&mut Process) -> Result<()>,
+    ) -> anyhow::Error {
+        match self.finish_stop(Ok(()), stop) {
+            Ok(()) => error,
+            Err(cleanup) => error.context(format!(
+                "请手动停止内核 · Stop the core manually: {cleanup:#}"
+            )),
+        }
     }
     fn check_lease(&self) -> Result<()> {
         ensure!(
@@ -1202,6 +1223,17 @@ impl Mihomo {
             return Ok(());
         };
         let observed = live.process.health();
+        #[cfg(windows)]
+        if let Err(error) = observed {
+            // The supervisor may already be gone while the job is still
+            // releasing the engine. Keep the runtime and wait handle for Stop.
+            if live.control != Control::StopOnly {
+                live.control.quarantine(&mut live.tun);
+                live.forwards = None;
+                self.restore_lease()?;
+            }
+            return Err(error);
+        }
         #[cfg(unix)]
         let observed = if live.plan.service {
             live.check_service(observed, _allow_recovery)
@@ -1392,9 +1424,7 @@ impl Mihomo {
             live.process.stop()?;
         }
         self.live = None;
-        let mut live = Live::launch(plan)?;
-        live.wait_ready()?;
-        self.live = Some(live);
+        self.launch(plan)?;
         if rebind {
             self.set_proxy(true)?;
         }
@@ -1538,6 +1568,25 @@ mod tests {
         assert!(core.finish_stop(proxy(), Process::stop).is_err());
         assert!(!core.status().running);
         assert!(TcpStream::connect((LOCAL, before.mixed)).is_err());
+
+        // The same ownership rule applies to a process that never became
+        // ready, including the replacement used during rollback.
+        core.start(&state)?;
+        let pid = core.status().pid;
+        let live = core.live.as_mut().unwrap();
+        live.control = Control::Recheck;
+        let plan = live.plan.clone();
+        let error = core.failed_start(anyhow::anyhow!("synthetic startup failure"), |_| {
+            bail!("synthetic wait timeout")
+        });
+        let reason = format!("{error:#}");
+        assert!(reason.contains("synthetic startup") && reason.contains("synthetic wait"));
+        assert!(core.api().is_err() && core.check_alive().is_err());
+        assert!(core.start(&state).is_err() && core.launch(plan).is_err());
+        assert!(core.status().control_unavailable);
+        assert_eq!(core.status().pid, pid);
+        core.stop()?;
+        assert!(!core.status().running);
         Ok(())
     }
 

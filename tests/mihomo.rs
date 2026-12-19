@@ -175,6 +175,42 @@ fn actual_proxy_controller_selection_and_shutdown() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the verified native Mihomo executable"]
+fn stop_waits_for_the_engine_before_reusing_the_runtime() -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    let root = tempfile::tempdir()?;
+    let mut s = state()?;
+    s.network.builtins = false;
+    s.profile_mut(s.active)?.yaml = "rules: ['MATCH,REJECT']\n".into();
+    let mut core = Mihomo::new(root.path());
+    for _ in 0..3 {
+        core.start(&s)?;
+        let pid = core.status().pid.expect("running engine");
+        // SAFETY: independently hold the running engine for a nonblocking
+        // exit check. Never obtain termination rights or reuse the PID.
+        let engine = unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            ensure!(!handle.is_null());
+            OwnedHandle::from_raw_handle(handle)
+        };
+        core.stop()?;
+        // SAFETY: the owned handle is live for the entire wait.
+        let state = unsafe { WaitForSingleObject(engine.as_raw_handle(), 0) };
+        assert_eq!(state, WAIT_OBJECT_0, "stop returned before engine exit");
+        assert!(!root.path().join("runtime/config.yaml").try_exists()?);
+        core.stop()?;
+    }
+    root.close()?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the verified native Mihomo executable"]
 fn local_tcp_udp_forwarding_rolls_back_and_releases_both_sockets() -> Result<()> {

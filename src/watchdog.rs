@@ -17,10 +17,12 @@ use std::{
 const SWITCH: &str = "--jetclash-core-supervisor";
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Only the supervisor can signal the engine. Its ID here is for display.
+/// Stop through the private lifetime channel or job, never by process ID.
 pub struct Managed {
     supervisor: Child,
     lifetime: Option<platform::Lifetime>,
+    #[cfg(windows)]
+    engine: Option<std::os::windows::io::OwnedHandle>,
     engine_id: u32,
 }
 
@@ -34,7 +36,17 @@ impl Managed {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.supervisor.try_wait()
+        let status = self.supervisor.try_wait()?;
+        #[cfg(windows)]
+        if status.is_some()
+            && let Some(engine) = &self.engine
+        {
+            // A crashed supervisor also ends the job. Report exit only after
+            // the engine is gone, including after a previous Stop timed out.
+            drop(self.lifetime.take());
+            platform::wait_engine(engine, 0)?;
+        }
+        Ok(status)
     }
 
     #[cfg(unix)]
@@ -55,6 +67,13 @@ impl Managed {
     pub fn stop(&mut self) -> Result<()> {
         drop(self.lifetime.take());
         self.supervisor.wait()?;
+        // Job closure can terminate the supervisor before Mihomo releases its
+        // listeners. Keep the wait handle on failure so Stop can be retried.
+        #[cfg(windows)]
+        if let Some(engine) = &self.engine {
+            platform::wait_engine(engine, 5000)?;
+            self.engine = None;
+        }
         Ok(())
     }
 }
@@ -696,10 +715,16 @@ mod platform {
         },
         ptr::{null, null_mut},
     };
-    use windows_sys::Win32::System::{
-        JobObjects::*,
-        Pipes::GetNamedPipeServerProcessId,
-        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    use windows_sys::Win32::{
+        Foundation::{WAIT_FAILED, WAIT_OBJECT_0},
+        System::{
+            JobObjects::*,
+            Pipes::GetNamedPipeServerProcessId,
+            Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                QueryFullProcessImageNameW, WaitForSingleObject,
+            },
+        },
     };
 
     pub(super) type Lifetime = OwnedHandle;
@@ -732,6 +757,38 @@ mod platform {
         Ok(job)
     }
 
+    fn engine_handle(job: &Lifetime, pid: u32) -> Result<OwnedHandle> {
+        // SAFETY: the process handle is non-inheritable, has no termination
+        // rights, and is adopted once. Check membership on the opened object
+        // in case the PID was recycled since QueryInformationJobObject.
+        unsafe {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+            let raw = OpenProcess(access, 0, pid);
+            if raw.is_null() {
+                return Err(io::Error::last_os_error().into());
+            }
+            let engine = OwnedHandle::from_raw_handle(raw);
+            let mut member = 0;
+            if IsProcessInJob(engine.as_raw_handle(), job.as_raw_handle(), &mut member) == 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            ensure!(member != 0, "Engine left its private job");
+            Ok(engine)
+        }
+    }
+
+    pub(super) fn wait_engine(engine: &OwnedHandle, timeout_ms: u32) -> io::Result<()> {
+        // SAFETY: the borrowed handle has SYNCHRONIZE rights and stays open.
+        match unsafe { WaitForSingleObject(engine.as_raw_handle(), timeout_ms) } {
+            WAIT_OBJECT_0 => Ok(()),
+            WAIT_FAILED => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Engine exit not yet confirmed",
+            )),
+        }
+    }
+
     pub(super) fn start(mut cmd: Command) -> Result<Managed> {
         let job = job()?;
         let mut child = cmd
@@ -750,6 +807,7 @@ mod platform {
         let mut managed = Managed {
             supervisor: child,
             lifetime: Some(job),
+            engine: None,
             engine_id: 0,
         };
         managed
@@ -761,7 +819,7 @@ mod platform {
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
             // Variable-length JOBOBJECT_BASIC_PROCESS_ID_LIST, with room for
-            // the two processes in this private job. IDs are display only.
+            // the two processes in this private job.
             #[repr(C)]
             #[derive(Default)]
             struct Members {
@@ -770,15 +828,11 @@ mod platform {
                 ids: [usize; 2],
             }
             let mut list = Members::default();
-            let handle = managed
-                .lifetime
-                .as_ref()
-                .context("Missing job")?
-                .as_raw_handle();
+            let job = managed.lifetime.as_ref().context("Missing job")?;
             // SAFETY: the job remains open and list is sized for two entries.
             if unsafe {
                 QueryInformationJobObject(
-                    handle,
+                    job.as_raw_handle(),
                     JobObjectBasicProcessIdList,
                     (&mut list as *mut Members).cast(),
                     size_of_val(&list) as u32,
@@ -795,6 +849,7 @@ mod platform {
                     .find(|id| *id != managed.supervisor.id() as usize)
             {
                 managed.engine_id = pid.try_into()?;
+                managed.engine = Some(engine_handle(job, managed.engine_id)?);
                 return Ok(managed);
             }
             ensure!(
@@ -841,6 +896,55 @@ mod platform {
             .creation_flags(NO_WINDOW)
             .spawn()?
             .wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn wait_handle_rejects_a_process_outside_the_private_job() -> Result<()> {
+        assert!(engine_handle(&job()?, std::process::id()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn supervisor_exit_alone_cannot_release_an_unconfirmed_engine() -> Result<()> {
+        const CHILD: &str = "JETCLASH_WAIT_TEST_CHILD";
+        if env::var_os(CHILD).is_some() {
+            io::stdin().read_exact(&mut [0])?;
+            return Ok(());
+        }
+        let exe = env::current_exe()?;
+        let mut supervisor = Command::new(&exe)
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()?;
+        supervisor.wait()?;
+        // Model the interval after closing the job with an independent child
+        // that cannot exit until the test releases its input gate.
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "watchdog::platform::supervisor_exit_alone_cannot_release_an_unconfirmed_engine",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let mut gate = child.stdin.take().unwrap();
+        let mut managed = Managed {
+            supervisor,
+            lifetime: None,
+            engine_id: child.id(),
+            engine: Some(child.into()),
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                managed.try_wait().unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+        }
+        gate.write_all(&[1])?;
+        managed.stop()?;
+        assert!(managed.try_wait()?.is_some());
         Ok(())
     }
 }
