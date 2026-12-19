@@ -155,7 +155,7 @@ class VerificationTests(unittest.TestCase):
         self.run.side_effect = fail
         self.output.write_bytes(b"old")
         PKG["archive"](self.app, self.zip)
-        with self.assertRaises(subprocess.TimeoutExpired):
+        with self.assertRaisesRegex(ValueError, "^Installation check timed out$"):
             DMG["build"](*self.args)
         self.assertIn("detach", [cmd[1] for cmd in self.calls])
         self.assertFalse(self.calls[-1][0].exists())
@@ -191,6 +191,58 @@ class VerificationTests(unittest.TestCase):
             SMOKE["smoke"](*self.args)
         self.assertFalse(self.calls[-1][0].exists())
         self.assertFalse(self.smoke_home.exists())
+
+    def test_smoke_only_reports_known_failure_stages_and_numeric_os_errors(self):
+        def fail(cmd, **kwargs):
+            self.tool(cmd, **kwargs)
+            kwargs["stderr"].write(diagnostics)
+            raise subprocess.CalledProcessError(1, cmd)
+
+        self.run.side_effect = fail
+        generic = "Installation check exited with status 1"
+        for diagnostics, expected in (
+            (b"Error: JetClash verification: start (OS error 5)\r\n"
+             b"Error: JetClash verification: worker\r\n", "Installation check failed: start (OS error 5)"),
+            (b"private\nError: JetClash verification: cleanup\n", "Installation check failed: cleanup"),
+            (b"Error: JetClash verification: private\n", generic),
+            (b"Error: JetClash verification: profile private\n", generic),
+            (b"Error: JetClash verification: start (OS error private)\n", generic),
+            (b"x" * 1024 + b"\nError: JetClash verification: scratch\n", generic),
+            (b"", generic),
+        ):
+            with self.subTest(expected=expected), self.assertRaises(ValueError) as caught:
+                SMOKE["check_install"](Path(__file__).absolute())
+            self.assertEqual(str(caught.exception), expected)
+            self.assertFalse(self.smoke_home.exists())
+
+    def test_smoke_does_not_print_command_paths_on_launch_failure_or_timeout(self):
+        for cause, expected in (
+            (subprocess.TimeoutExpired(["private-directory"], 60), "Installation check timed out"),
+            (PermissionError(13, "denied", "private-directory"), "Could not launch installation check"),
+        ):
+            self.run.side_effect = cause
+            with self.subTest(expected=expected), self.assertRaises(ValueError) as caught:
+                SMOKE["check_install"](Path("private-directory"))
+            self.assertEqual(str(caught.exception), expected)
+            self.assertFalse(Path(self.run.call_args.kwargs["cwd"]).exists())
+
+    def test_windows_smoke_exercises_alias_and_resolved_installation(self):
+        target = "x86_64-pc-windows-msvc"
+        original = self.dist / "SHORT~1/JetClash-windows-x86_64"
+        resolved = self.dist / "Long Directory/JetClash-windows-x86_64/jetclash.exe"
+        args = self.dist, "windows", "x86_64", target, self.zip
+        calls = []
+        with patch.dict(V["ENGINE"], native_target=lambda: target), \
+                patch.dict(V, verify=lambda *args, **kwargs: original), \
+                patch.object(Path, "resolve", return_value=resolved), \
+                patch.dict(SMOKE["check_copy"].__globals__, check_install=calls.append):
+            SMOKE["check_copy"](*args)
+            self.assertEqual(calls, [original / "jetclash.exe", resolved])
+            with patch.dict(SMOKE["check_copy"].__globals__, check_install=self.run):
+                self.run.side_effect = ValueError("failed alias")
+                with self.assertRaisesRegex(ValueError, "failed alias"):
+                    SMOKE["check_copy"](*args)
+                self.run.assert_called_once_with(original / "jetclash.exe")
 
     def test_foreign_target_never_runs(self):
         with patch.dict(V["ENGINE"], native_target=lambda: "x86_64-apple-darwin"):

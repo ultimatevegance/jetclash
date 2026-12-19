@@ -8,9 +8,12 @@ fn check(base: &Path) -> Command {
 
 fn check_binary(base: &Path, binary: &Path) -> Command {
     let mut cmd = Command::new(binary);
+    // Match the extracted-package runner's minimal environment.
+    cmd.env_clear();
+    #[cfg(windows)]
+    cmd.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
     cmd.arg("--verify-install")
         .current_dir(base)
-        .env_remove("JETCLASH_VERIFY_CHILD")
         .env("JETCLASH_HOME", base.join("home"))
         .env("HOME", base)
         .env("USERPROFILE", base)
@@ -55,7 +58,60 @@ fn rejects_arguments_and_preexisting_worker_home() -> Result<()> {
     fs::create_dir(base.join("home"))?;
     let forged = check(&base).env("JETCLASH_VERIFY_CHILD", "1").output()?;
     assert!(!forged.status.success() && forged.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(forged.stderr)?.trim(),
+        "Error: JetClash verification: isolation"
+    );
     assert!(base.join("home").read_dir()?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn rejects_each_mismatched_worker_directory_without_disclosing_it() -> Result<()> {
+    let tmp = tempfile::Builder::new()
+        .prefix("jetclash-verify-")
+        .tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "JETCLASH_HOME",
+    ] {
+        let output = check(&base)
+            .env("JETCLASH_VERIFY_CHILD", "1")
+            .env(key, base.join("private-directory"))
+            .output()?;
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{key}"
+        );
+        assert_eq!(
+            String::from_utf8(output.stderr)?.trim(),
+            "Error: JetClash verification: isolation"
+        );
+        assert!(base.read_dir()?.next().is_none());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the verified native Mihomo executable"]
+fn accepts_a_verbatim_worker_home_with_a_normalized_working_directory() -> Result<()> {
+    let tmp = tempfile::Builder::new()
+        .prefix("jetclash-verify-")
+        .tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let output = check(&base)
+        .current_dir(tmp.path())
+        .env("JETCLASH_VERIFY_CHILD", "1")
+        .output()?;
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    assert!(base.read_dir()?.next().is_none());
     Ok(())
 }
 

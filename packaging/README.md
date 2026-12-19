@@ -148,6 +148,10 @@ and verifies the installed files again before launching that copy with
 ports in a disposable directory. It checks the version, authentication,
 reject-only rules, shutdown and cleanup. It does not open a GUI, contact
 a subscription, start a service or change system routing.
+When Windows extracts to an 8.3 alias, the check covers both that alias
+and the resolved path. On failure the runner reports the verification
+stage and any numeric OS error it can identify, or the exit status.
+It discards raw child diagnostics.
 
 ## macOS installation image
 

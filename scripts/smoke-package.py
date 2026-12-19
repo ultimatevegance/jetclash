@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import plistlib
+import re
 import runpy
 import subprocess
 import sys
@@ -12,6 +13,10 @@ import zipfile
 
 
 VERIFY = runpy.run_path(str(Path(__file__).with_name("verify-package.py")))
+FAILURE = re.compile(
+    rb"Error: JetClash verification: ((?:isolation|launch|worker|scratch|home|profile|start|status|"
+    rb"authentication|controller|stop|configuration|listeners|cleanup)(?: \(OS error -?[0-9]{1,10}\))?)"
+)
 
 
 def smoke(dist, system, arch, target):
@@ -35,6 +40,12 @@ def check_copy(installed, system, arch, target, archive):
         "windows": "jetclash.exe",
     }[system]
     check_install(executable)
+    # The Windows runner can unpack into an 8.3 alias. Also exercise the
+    # long path used by Explorer, without masking a failed alias launch.
+    if system == "windows":
+        resolved = executable.resolve(strict=True)
+        if resolved != executable:
+            check_install(resolved)
 
 
 def check_install(executable):
@@ -45,10 +56,24 @@ def check_install(executable):
         env["JETCLASH_HOME"] = str(Path(tmp) / "unused")
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]
-        with tempfile.TemporaryFile() as output:
-            subprocess.run([executable, "--verify-install"], cwd=tmp, env=env,
-                           stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
-                           check=True, timeout=60)
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            try:
+                subprocess.run([executable, "--verify-install"], cwd=tmp, env=env,
+                               stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
+                               check=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                raise ValueError("Installation check timed out") from None
+            except OSError:
+                raise ValueError("Could not launch installation check") from None
+            except subprocess.CalledProcessError as error:
+                # The worker reports its stage before the parent's generic
+                # failure. Never relay arbitrary stderr or installation paths.
+                errors.seek(0)
+                for line in errors.read(1024).split(b"\n")[:-1]:
+                    if match := FAILURE.fullmatch(line.removesuffix(b"\r")):
+                        phase = match[1].decode("ascii")
+                        raise ValueError(f"Installation check failed: {phase}") from None
+                raise ValueError(f"Installation check exited with status {error.returncode}") from None
             output.seek(0)
             if output.read(128).strip() != expected.encode("ascii") or output.read(1):
                 raise ValueError("Missing or unexpected installation check result")
