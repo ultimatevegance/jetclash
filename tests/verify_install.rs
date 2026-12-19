@@ -34,13 +34,15 @@ fn supervisor_accepts_launch_through_directory_alias() -> Result<()> {
     let alternate = alias.join(bin.file_name().unwrap());
     assert_ne!(alternate, bin);
     assert_eq!(alternate.canonicalize()?, bin.canonicalize()?);
-    for path in [alternate.as_path(), &bin.canonicalize()?] {
+    let link = tmp.path().join("jetclash");
+    std::os::unix::fs::symlink(bin, &link)?;
+    // The debug fallback can hide a lookup relative to the alias. A partial
+    // engines directory beside the link must never override the real install.
+    fs::create_dir(tmp.path().join("engines"))?;
+    fs::write(tmp.path().join("engines/mihomo"), b"")?;
+    for path in [alternate.as_path(), &link, &bin.canonicalize()?] {
         let output = check_binary(tmp.path(), path).output()?;
-        assert!(
-            output.status.success(),
-            "verification via {}",
-            path.display()
-        );
+        assert!(output.status.success(), "verification via executable alias");
         assert!(output.stderr.is_empty());
     }
     Ok(())

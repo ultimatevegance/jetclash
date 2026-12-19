@@ -43,6 +43,10 @@ pub(crate) fn resources(root: &Path) -> Result<(PathBuf, PathBuf)> {
 
 fn bundled_resources() -> Result<(PathBuf, PathBuf)> {
     let exe = env::current_exe()?;
+    // macOS may return the path used to launch a symlink. Look up Mihomo
+    // and GeoData in the real installation, never beside the alias.
+    #[cfg(target_os = "macos")]
+    let exe = exe.canonicalize()?;
     let bin = exe.parent().context("Missing application directory")?;
     let name = format!("mihomo{}", env::consts::EXE_SUFFIX);
     #[cfg(target_os = "macos")]
