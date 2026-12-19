@@ -39,11 +39,14 @@ def check_copy(installed, system, arch, target, archive):
         "linux": "jetclash",
         "windows": "jetclash.exe",
     }[system]
-    check_install(executable)
-    # The Windows runner can unpack into an 8.3 alias. Also exercise the
-    # long path used by Explorer, without masking a failed alias launch.
-    if system == "windows":
-        resolved = executable.resolve(strict=True)
+    if system != "windows":
+        check_install(executable)
+        return
+    # A later launch exposed the Windows job membership race. Require every
+    # round to pass on the extracted path and any distinct long path.
+    resolved = executable.resolve(strict=True)
+    for _ in range(3):
+        check_install(executable)
         if resolved != executable:
             check_install(resolved)
 

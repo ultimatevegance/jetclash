@@ -237,12 +237,22 @@ class VerificationTests(unittest.TestCase):
                 patch.object(Path, "resolve", return_value=resolved), \
                 patch.dict(SMOKE["check_copy"].__globals__, check_install=calls.append):
             SMOKE["check_copy"](*args)
-            self.assertEqual(calls, [original / "jetclash.exe", resolved])
+            self.assertEqual(calls, [original / "jetclash.exe", resolved] * 3)
             with patch.dict(SMOKE["check_copy"].__globals__, check_install=self.run):
                 self.run.side_effect = ValueError("failed alias")
                 with self.assertRaisesRegex(ValueError, "failed alias"):
                     SMOKE["check_copy"](*args)
                 self.run.assert_called_once_with(original / "jetclash.exe")
+                self.run.reset_mock()
+                self.run.side_effect = [None, None, None, ValueError("failed later launch")]
+                with self.assertRaisesRegex(ValueError, "failed later launch"):
+                    SMOKE["check_copy"](*args)
+                self.assertEqual(self.run.call_count, 4)
+                self.run.assert_called_with(resolved)
+            calls.clear()
+            with patch.object(Path, "resolve", return_value=original / "jetclash.exe"):
+                SMOKE["check_copy"](*args)
+            self.assertEqual(calls, [original / "jetclash.exe"] * 3)
 
     def test_foreign_target_never_runs(self):
         with patch.dict(V["ENGINE"], native_target=lambda: "x86_64-apple-darwin"):

@@ -711,7 +711,7 @@ mod platform {
         os::windows::{
             ffi::OsStringExt,
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
-            process::CommandExt,
+            process::{ChildExt, CommandExt},
         },
         ptr::{null, null_mut},
     };
@@ -719,17 +719,18 @@ mod platform {
         Foundation::{WAIT_FAILED, WAIT_OBJECT_0},
         System::{
             JobObjects::*,
-            Pipes::GetNamedPipeServerProcessId,
+            Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe},
             Threading::{
-                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-                QueryFullProcessImageNameW, WaitForSingleObject,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, ResumeThread, WaitForSingleObject,
             },
         },
     };
 
     pub(super) type Lifetime = OwnedHandle;
-    const NO_WINDOW: u32 = 0x08000000;
     const GATE: &[u8; 8] = b"JCLSTART";
+    const RECEIPT: &[u8; 8] = b"JCLCHILD";
+    const RESUME: &[u8; 8] = b"JCLREADY";
 
     fn job() -> Result<OwnedHandle> {
         // SAFETY: anonymous non-inheritable job, handle adopted exactly once.
@@ -759,8 +760,8 @@ mod platform {
 
     fn engine_handle(job: &Lifetime, pid: u32) -> Result<OwnedHandle> {
         // SAFETY: the process handle is non-inheritable, has no termination
-        // rights, and is adopted once. Check membership on the opened object
-        // in case the PID was recycled since QueryInformationJobObject.
+        // rights, and is adopted once. The supervisor holds the child suspended
+        // until we verify membership on this exact object and retain the handle.
         unsafe {
             let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
             let raw = OpenProcess(access, 0, pid);
@@ -789,10 +790,45 @@ mod platform {
         }
     }
 
+    // Until RESUME, the supervisor alone can write to this pipe. Read exactly
+    // the fixed header, leaving both engine log streams intact for log::pipes.
+    fn receive<const N: usize>(supervisor: &mut Child) -> Result<[u8; N]> {
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            ensure!(
+                supervisor.try_wait()?.is_none() && Instant::now() < deadline,
+                "Core supervisor failed to start"
+            );
+            let pipe = supervisor.stderr.as_mut().context("Missing reply pipe")?;
+            let mut available = 0;
+            // SAFETY: this is a live, exclusively borrowed read end. Peek
+            // requests only the byte count and has no concurrent reader.
+            if unsafe {
+                PeekNamedPipe(
+                    pipe.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut available,
+                    null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error().into());
+            }
+            if available as usize >= N {
+                let mut bytes = [0; N];
+                pipe.read_exact(&mut bytes)?;
+                return Ok(bytes);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub(super) fn start(mut cmd: Command) -> Result<Managed> {
         let job = job()?;
         let mut child = cmd
-            .creation_flags(NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .spawn()?;
         // Until assignment succeeds the wrapper only waits for the gate. If
@@ -810,54 +846,51 @@ mod platform {
             engine: None,
             engine_id: 0,
         };
-        managed
+        let mut gate = managed
             .supervisor
             .stdin
             .take()
-            .context("Missing launch gate")?
-            .write_all(GATE)?;
-        let deadline = Instant::now() + START_TIMEOUT;
-        loop {
-            // Variable-length JOBOBJECT_BASIC_PROCESS_ID_LIST, with room for
-            // the two processes in this private job.
-            #[repr(C)]
-            #[derive(Default)]
-            struct Members {
-                assigned: u32,
-                count: u32,
-                ids: [usize; 2],
-            }
-            let mut list = Members::default();
-            let job = managed.lifetime.as_ref().context("Missing job")?;
-            // SAFETY: the job remains open and list is sized for two entries.
-            if unsafe {
-                QueryInformationJobObject(
-                    job.as_raw_handle(),
-                    JobObjectBasicProcessIdList,
-                    (&mut list as *mut Members).cast(),
-                    size_of_val(&list) as u32,
-                    null_mut(),
-                )
-            } == 0
-            {
+            .context("Missing launch gate")?;
+        gate.write_all(GATE)?;
+        // A job can contain additional processes, even transiently. A snapshot
+        // of its first two members cannot identify the supervisor's child.
+        let reply = receive::<12>(&mut managed.supervisor)?;
+        ensure!(reply.starts_with(RECEIPT), "Invalid supervisor receipt");
+        let pid = u32::from_le_bytes(reply[8..].try_into()?);
+        ensure!(pid != 0 && pid != managed.supervisor.id(), "Invalid child");
+        let job = managed.lifetime.as_ref().context("Missing job")?;
+        managed.engine = Some(engine_handle(job, pid)?);
+        managed.engine_id = pid;
+        gate.write_all(RESUME)?;
+        Ok(managed)
+    }
+
+    fn supervise(cmd: &mut Command, mut gate: impl Read, mut reply: impl Write) -> Result<()> {
+        let mut child = cmd
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .spawn()?;
+        let handshake = (|| -> Result<()> {
+            reply.write_all(RECEIPT)?;
+            reply.write_all(&child.id().to_le_bytes())?;
+            reply.flush()?;
+            let mut ack = [0; 8];
+            gate.read_exact(&mut ack)?;
+            ensure!(&ack == RESUME, "Invalid launch acknowledgement");
+            // SAFETY: the borrowed main thread belongs to the child we just
+            // created suspended inside the private kill-on-close job.
+            let count = unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) };
+            if count == u32::MAX {
                 return Err(io::Error::last_os_error().into());
             }
-            if list.count == 2
-                && let Some(pid) = list
-                    .ids
-                    .into_iter()
-                    .find(|id| *id != managed.supervisor.id() as usize)
-            {
-                managed.engine_id = pid.try_into()?;
-                managed.engine = Some(engine_handle(job, managed.engine_id)?);
-                return Ok(managed);
-            }
-            ensure!(
-                managed.try_wait()?.is_none() && Instant::now() < deadline,
-                "Core supervisor failed to start"
-            );
-            thread::sleep(Duration::from_millis(10));
+            ensure!(count == 1, "Unexpected child suspension count");
+            Ok(())
+        })();
+        if handshake.is_err() {
+            // Child::kill uses the owned process handle. Never signal a PID.
+            let _ = child.kill();
         }
+        child.wait()?;
+        handshake
     }
 
     pub(super) fn dispatch() -> Result<()> {
@@ -891,17 +924,119 @@ mod platform {
         let mut gate = [0; 8];
         stdin.read_exact(&mut gate)?;
         ensure!(&gate == GATE, "Invalid supervisor gate");
-        engine_command()?
-            .0
-            .creation_flags(NO_WINDOW)
-            .spawn()?
-            .wait()?;
-        Ok(())
+        supervise(&mut engine_command()?.0, stdin, io::stderr())
     }
 
     #[test]
     fn wait_handle_rejects_a_process_outside_the_private_job() -> Result<()> {
         assert!(engine_handle(&job()?, std::process::id()).is_err());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn fixture(role: &str) -> Result<Command> {
+        let mut command = Command::new(env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "watchdog::platform::synthetic_job_member",
+                "--nocapture",
+            ])
+            .env("JETCLASH_JOB_TEST_ROLE", role)
+            .stdout(Stdio::null());
+        Ok(command)
+    }
+
+    #[test]
+    fn synthetic_job_member() -> Result<()> {
+        match env::var("JETCLASH_JOB_TEST_ROLE").as_deref() {
+            Ok("supervisor") => {
+                let mut gate = io::stdin();
+                let mut bytes = [0; 8];
+                gate.read_exact(&mut bytes)?;
+                assert_eq!(&bytes, GATE);
+                // Deliberately create an unrelated job member first. All three
+                // processes even use the same executable, like a test harness.
+                let (reader, _hold) = io::pipe()?;
+                let mut engine = fixture("engine")?;
+                engine.stdin(reader);
+                let mut extra = fixture("extra")?
+                    .stdin(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                let result = supervise(&mut engine, gate, io::stderr());
+                extra.wait()?;
+                result
+            }
+            Ok(role @ ("extra" | "engine")) => {
+                if role == "engine" {
+                    // The first engine log bytes follow the consumed receipt.
+                    io::stderr().write_all(&std::process::id().to_le_bytes())?;
+                }
+                let _ = io::stdin().read(&mut [0])?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    #[test]
+    fn launch_tracks_the_reported_child_with_extra_job_members() -> Result<()> {
+        let mut cmd = fixture("supervisor")?;
+        cmd.stderr(Stdio::piped());
+        let mut managed = start(cmd)?;
+        let engine = u32::from_le_bytes(receive(&mut managed.supervisor)?);
+        assert_eq!(managed.id(), engine);
+        let handle = managed.engine.as_ref().unwrap();
+        assert_eq!(
+            wait_engine(handle, 0).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        // Reproduce the insufficient two-PID buffer from the packaged build.
+        // Some versions return a partial list, others ERROR_MORE_DATA.
+        #[repr(C)]
+        #[derive(Default)]
+        struct Pair {
+            assigned: u32,
+            count: u32,
+            ids: [usize; 2],
+        }
+        let mut pair = Pair::default();
+        // SAFETY: the test job and the two-entry buffer remain live.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                managed.lifetime.as_ref().unwrap().as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                (&mut pair as *mut Pair).cast(),
+                size_of_val(&pair) as u32,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(windows_sys::Win32::Foundation::ERROR_MORE_DATA as i32)
+            );
+        } else {
+            assert!(pair.assigned > pair.count && pair.count <= 2);
+        }
+        managed.stop()?;
+        assert!(managed.try_wait()?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_invalid_acknowledgement_never_runs_the_engine() -> Result<()> {
+        for ack in [b"".as_slice(), b"JCL", b"JCLWRONG"] {
+            let (mut output, writer) = io::pipe()?;
+            let mut reply = Vec::new();
+            let mut cmd = fixture("engine")?;
+            cmd.stdin(Stdio::null()).stderr(writer);
+            assert!(supervise(&mut cmd, ack, &mut reply).is_err());
+            drop(cmd);
+            assert!(reply.starts_with(RECEIPT) && reply.len() == 12);
+            assert_eq!(output.read(&mut [0])?, 0, "unconfirmed child ran");
+        }
         Ok(())
     }
 
