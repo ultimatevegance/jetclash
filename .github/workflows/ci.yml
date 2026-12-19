@@ -87,7 +87,7 @@ jobs:
             libxcb-xinput-dev libxcb-xinerama0-dev libxcb-util-dev libxkbcommon0 \
             libxcb-randr0-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
-      - name: Select an Xcode with Metal and install packaging tools
+      - name: Select an Xcode with Metal
         if: runner.os == 'macOS'
         run: |
           export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
@@ -96,10 +96,6 @@ jobs:
           xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
           xcrun -sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          if [[ "$PACKAGE" == true ]]; then
-            brew install librsvg
-            rsvg-convert --version
-          fi
       - name: Configure x64 Windows SDK shader compiler, libclang and NASM
         if: runner.os == 'Windows'
         shell: pwsh

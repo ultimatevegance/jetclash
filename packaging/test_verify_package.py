@@ -55,7 +55,7 @@ class VerificationTests(unittest.TestCase):
         for binary in (self.core, self.exe):
             binary.chmod(0o755)
         PKG["notices"](self.resources)
-        (self.resources / "JetClash.icns").write_bytes(b"icon")
+        shutil.copyfile(ROOT / "packaging/JetClash.icns", self.resources / "JetClash.icns")
         (self.contents / "_CodeSignature").mkdir()
         (self.contents / "_CodeSignature/CodeResources").write_bytes(b"seal")
         self.plist = self.contents / "Info.plist"
@@ -97,7 +97,9 @@ class VerificationTests(unittest.TestCase):
             kwargs["stdout"].write(f"JetClash verified Mihomo {V['ENGINE']['STABLE']}\n".encode())
         elif cmd[0].endswith("iconutil"):
             cmd[-1].mkdir()
-            (cmd[-1] / "icon_512x512@2x.png").touch()
+            for size in (16, 32, 128, 256, 512):
+                for suffix in (".png", "@2x.png"):
+                    (cmd[-1] / f"icon_{size}x{size}{suffix}").touch()
         elif cmd[1] == "create":
             cmd[-1].write_bytes(b"dmg")
         elif cmd[1] == "attach":
@@ -108,6 +110,22 @@ class VerificationTests(unittest.TestCase):
     def verify(self):
         PKG["archive"](self.app, self.zip)
         V["verify"](*self.args)
+
+    def test_replaced_icon_rejected_even_with_matching_zip(self):
+        (self.resources / "JetClash.icns").write_bytes(b"other icon")
+        with self.assertRaisesRegex(ValueError, "JetClash.icns mismatch"):
+            self.verify()
+
+    def test_missing_small_icon_rejected(self):
+        def incomplete(cmd, **kwargs):
+            result = self.tool(cmd, **kwargs)
+            if str(cmd[0]).endswith("iconutil"):
+                (cmd[-1] / "icon_16x16@2x.png").unlink()
+            return result
+
+        self.run.side_effect = incomplete
+        with self.assertRaisesRegex(ValueError, "Missing icon_16x16@2x.png"):
+            self.verify()
 
     @unittest.skipIf(os.name == "nt", "requires POSIX symlinks and modes")
     def test_image(self):

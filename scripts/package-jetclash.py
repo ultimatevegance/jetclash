@@ -28,6 +28,8 @@ NOTICES = {
 }
 SYSTEMS = {"apple-darwin": "macos", "unknown-linux-gnu": "linux", "pc-windows-msvc": "windows"}
 SERVICE_PIN = "JETCLASH_PACKAGED_MIHOMO"
+ICON_SIZES = (16, 32, 128, 256, 512)
+ICON_SHA256 = "b780ce40101089644cb12cf5141a515041c89af94af93033aebf7052fb69be70"
 
 
 def host():
@@ -112,7 +114,7 @@ def info_plist(version):
 def make_icon(work, output):
     iconset = work / "JetClash.iconset"
     iconset.mkdir()
-    for size in (16, 32, 128, 256, 512):
+    for size in ICON_SIZES:
         for scale in (1, 2):
             pixels = str(size * scale)
             name = f"icon_{size}x{size}" + ("@2x.png" if scale == 2 else ".png")
@@ -125,6 +127,19 @@ def make_icon(work, output):
                             "--left", str(offset), "--top", str(offset), "-o",
                             iconset / name, ROOT / "assets/mark.svg"], check=True)
     subprocess.run(["/usr/bin/iconutil", "-c", "icns", iconset, "-o", output], check=True)
+
+
+def icon_digest(icon):
+    # Bind the rendered bytes to the master across LF and CRLF checkouts.
+    svg = (ROOT / "assets/mark.svg").read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(svg + b"\0" + icon.read_bytes()).hexdigest()
+
+
+def mac_icon():
+    icon = ROOT / "packaging/JetClash.icns"
+    if icon.is_symlink() or not icon.is_file() or icon_digest(icon) != ICON_SHA256:
+        raise ValueError("Missing or stale JetClash.icns; run package-jetclash.py --regenerate-icon")
+    return icon
 
 
 def digest(path):
@@ -180,6 +195,7 @@ def stage(work, debug, target, system, arch, identity):
         copy(ROOT / "engines" / name, engines / name)
     notices(resources)
     if mac:
+        copy(mac_icon(), resources / "JetClash.icns")
         upstream = digest(core)
     subprocess.run([sys.executable, ROOT / "scripts/prepare-engines.py", "--verify",
                     "--target", target, "--output", engines], check=True)
@@ -190,7 +206,6 @@ def stage(work, debug, target, system, arch, identity):
         plist = app / "Contents/Info.plist"
         plist.write_bytes(plistlib.dumps(info_plist(version)))
         subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
-        make_icon(work, resources / "JetClash.icns")
         sign(app, core, identity, debug, upstream)
     else:
         copy(build(debug, system), executable_dir / ("jetclash" + suffix), True)
@@ -244,13 +259,25 @@ def main():
     parser.add_argument("--debug", action="store_true", help="build a local debug package")
     parser.add_argument("--developer-id", metavar="IDENTITY",
                         help="explicit Developer ID Application identity (macOS only)")
+    parser.add_argument("--regenerate-icon", action="store_true",
+                        help="only regenerate packaging/JetClash.icns and print its source binding")
     args = parser.parse_args()
+    if args.regenerate_icon:
+        if args.debug or args.developer_id is not None:
+            parser.error("--regenerate-icon cannot be combined with packaging options")
+        if sys.platform != "darwin" or not shutil.which("rsvg-convert"):
+            parser.error("--regenerate-icon requires macOS and rsvg-convert (librsvg)")
+        output = ROOT / "packaging/JetClash.icns"
+        with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+            icon = Path(tmp) / "JetClash.icns"
+            make_icon(Path(tmp), icon)
+            icon.replace(output)
+        print(f'ICON_SHA256 = "{icon_digest(output)}"')
+        return
     target, system, arch = host()
     if args.developer_id is not None and (
             system != "macos" or not args.developer_id.startswith("Developer ID Application: ")):
         parser.error("--developer-id requires macOS and a full Developer ID Application: … name")
-    if system == "macos" and not shutil.which("rsvg-convert"):
-        parser.error("rsvg-convert is required for the icon (brew install librsvg)")
     if not (ROOT / "assets/mark.svg").is_file():
         parser.error("missing assets/mark.svg")
     dist = ROOT / "dist"

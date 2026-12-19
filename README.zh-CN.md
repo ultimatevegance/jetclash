@@ -57,7 +57,7 @@ sha256sum JetClash-linux-x86_64.zip
 
 请在目标系统和架构上准备 Rust 1.100+、Python 3.11+ 和[原生构建依赖](.github/workflows/ci.yml)。以下命令均在仓库根目录运行。
 
-**仅 macOS：** 使用与本机架构一致的 Python 和 Rust，并准备 Xcode 的 Metal 工具。打包还需要 `librsvg` 提供的 `rsvg-convert`。测试或构建前，先运行 `python3 scripts/ci-native.py mac-headers`，获取依赖并在 Cargo 缓存中为 GPUI 着色器头文件创建符号链接。
+**仅 macOS：** 使用与本机架构一致的 Python 和 Rust，并准备 Xcode 的 Metal 工具。打包直接使用仓库中的 JetClash 图标。测试或构建前，先运行 `python3 scripts/ci-native.py mac-headers`，获取依赖并在 Cargo 缓存中为 GPUI 着色器头文件创建符号链接。
 
 **所有平台**（Windows 可将 `python3` 替换为 `py -3`）：
 

@@ -106,10 +106,14 @@ def check_macos(app, arch, upstream):
     require(plistlib.loads(plist.read_bytes()) == PKG["info_plist"](version),
             f"Unexpected bundle metadata (expected JetClash {version})")
     icon = contents / "Resources/JetClash.icns"
+    require(icon.read_bytes() == PKG["mac_icon"]().read_bytes(), "JetClash.icns mismatch")
     with tempfile.TemporaryDirectory() as tmp:
         iconset = Path(tmp) / "JetClash.iconset"
         subprocess.run(["/usr/bin/iconutil", "-c", "iconset", icon, "-o", iconset], check=True)
-        require((iconset / "icon_512x512@2x.png").is_file(), "Missing 1024px icon")
+        for size in PKG["ICON_SIZES"]:
+            for suffix in (".png", "@2x.png"):
+                name = f"icon_{size}x{size}{suffix}"
+                require((iconset / name).is_file(), f"Missing {name}")
     executable = contents / "MacOS/jetclash"
     core = contents / "MacOS/mihomo"
     for path in (executable, core):

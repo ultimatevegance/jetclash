@@ -4,8 +4,8 @@ Run from the repository root on the target OS and CPU with Python 3.11+,
 Rust/Cargo 1.100+, the project's native build dependencies and `assets/mark.svg`.
 
 **macOS only:** Use native 64-bit Python and Rust for the same architecture,
-Xcode with Metal, the system signing and icon tools, and `rsvg-convert`
-(Homebrew: `librsvg`). Before the first test or build, run:
+Xcode with Metal, and the system signing and icon tools. Before the first
+test or build, run:
 
 ```sh
 python3 scripts/ci-native.py mac-headers
@@ -69,6 +69,23 @@ six staged engine files against the offline verifier before signing and
 validates the ZIP CRCs before publishing. ZIP entries use sorted paths,
 fixed dates and normalized modes. Identical ZIP bytes require identical
 input bytes, compressor and toolchain; timestamped signatures vary.
+
+## macOS icon
+
+Both architectures copy `packaging/JetClash.icns` offline. Packaging checks
+a combined SHA-256 digest of `assets/mark.svg` and the icon. Verification
+compares the bundled bytes and uses `iconutil` to unpack all ten variants
+(16, 32, 128, 256 and 512 points at 1× and 2×).
+
+Only maintainers changing the artwork need `rsvg-convert` from `librsvg`.
+On macOS, regenerate the icon with its Dock margins using:
+
+```sh
+python3 scripts/package-jetclash.py --regenerate-icon
+```
+
+Review the icon and replace the `ICON_SHA256` line in `scripts/package-jetclash.py`
+with the printed line. Include the updated icon and digest with the SVG change.
 
 ## macOS signing and integration
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,22 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package-jetclash.py"
 pkg = runpy.run_path(str(SCRIPT))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires macOS iconutil")
+class IconTests(unittest.TestCase):
+    def test_checked_in_icon_dimensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            iconset = Path(tmp) / "JetClash.iconset"
+            subprocess.run(["/usr/bin/iconutil", "-c", "iconset", pkg["mac_icon"](),
+                            "-o", iconset], check=True)
+            for size in (16, 32, 128, 256, 512):
+                for scale, suffix in ((1, ".png"), (2, "@2x.png")):
+                    png = iconset / f"icon_{size}x{size}{suffix}"
+                    with png.open("rb") as src:
+                        header = src.read(24)
+                    self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+                    self.assertEqual(header[16:24], (size * scale).to_bytes(4, "big") * 2)
 
 
 class PackageTests(unittest.TestCase):
@@ -31,12 +48,14 @@ class PackageTests(unittest.TestCase):
         self.expected = {"mihomo", "Country.mmdb", "geosite.dat", "geoip.dat",
                          "MIHOMO-LICENSE", "META-RULES-DAT-LICENSE"}
         for name in ("target/release/jetclash", "LICENSE", "NOTICE.txt",
-                     "assets/mark.svg", "assets/phosphor/LICENSE", "assets/local.yaml",
+                     "assets/phosphor/LICENSE", "assets/local.yaml",
                      "packaging/NOTICES.md", "engines/extra", "engines/EXTRA-LICENSE",
                      "engines/mihomo.exe", *("engines/" + f for f in self.expected)):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("dummy " + name)
+        for name in ("assets/mark.svg", "packaging/JetClash.icns"):
+            pkg["copy"](SCRIPT.parents[1] / name, self.root / name)
         (self.root / "Cargo.toml").write_text('[package]\nversion="1.2.3"')
 
     def tool(self, cmd, **kwargs):
@@ -45,8 +64,7 @@ class PackageTests(unittest.TestCase):
             self.binary.write_bytes(b"fixture:" + pin.encode())
             event = {"reason": "compiler-artifact", "executable": str(self.binary), "features": []}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(event).encode())
-        if str(cmd[0]).endswith("iconutil"):
-            cmd[-1].write_bytes(b"icns")
+        self.assertNotIn(Path(cmd[0]).name, {"brew", "iconutil", "rsvg-convert"})
         if "--sign" in cmd and cmd[-1].is_file():
             cmd[-1].write_bytes(b"signed")
         return subprocess.CompletedProcess(cmd, 0)
@@ -70,7 +88,8 @@ class PackageTests(unittest.TestCase):
         engines = resources / "engines"
         self.assertEqual(app.name, "JetClash.app")
         self.assertTrue((contents / "MacOS/jetclash").is_file())
-        self.assertTrue((resources / "JetClash.icns").is_file())
+        self.assertEqual((resources / "JetClash.icns").read_bytes(),
+                         (self.root / "packaging/JetClash.icns").read_bytes())
         self.assertEqual({p.name for p in engines.iterdir()}, self.expected - {"mihomo"})
         self.assertTrue((resources / "assets/phosphor/LICENSE").is_file())
         self.assertFalse((resources / "NOTICE.txt").exists())
@@ -95,6 +114,17 @@ class PackageTests(unittest.TestCase):
         doc = info["CFBundleDocumentTypes"][0]
         self.assertEqual(doc["LSHandlerRank"], "Alternate")
         self.assertEqual(doc["CFBundleTypeExtensions"], ["yml", "yaml"])
+
+    def test_mac_icon_requires_matching_master_and_render(self):
+        for name in ("assets/mark.svg", "packaging/JetClash.icns"):
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b"changed")
+                with self.assertRaisesRegex(ValueError, "--regenerate-icon"):
+                    self.mac()
+                path.write_bytes(original)
+                self.run.assert_not_called()
 
     def test_missing_icon_license_prevents_staging(self):
         (self.root / "assets/phosphor/LICENSE").unlink()

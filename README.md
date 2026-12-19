@@ -57,7 +57,7 @@ Screenshots show the native app with synthetic data.
 
 Use Rust 1.100+, Python 3.11+, and the [native dependencies](.github/workflows/ci.yml) for the target OS and CPU. Run the commands from the repository root.
 
-**macOS only:** Use native Python and Rust with Xcode’s Metal tools. Packaging also requires `rsvg-convert` from `librsvg`. Before testing or building, run `python3 scripts/ci-native.py mac-headers` to fetch dependencies and link the GPUI shader headers in Cargo’s cache.
+**macOS only:** Use native Python and Rust with Xcode’s Metal tools. Packaging uses the checked-in JetClash icon. Before testing or building, run `python3 scripts/ci-native.py mac-headers` to fetch dependencies and link the GPUI shader headers in Cargo’s cache.
 
 **All platforms** (on Windows, use `py -3` for `python3`):
 
