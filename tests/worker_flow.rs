@@ -872,8 +872,39 @@ fn subscription_import_refresh_and_concurrent_edit() -> Result<()> {
 
 #[test]
 #[ignore = "requires bundled stable Mihomo"]
+fn active_edit_backs_up_previous_state_until_disabled() -> Result<()> {
+    let mut w = Session::start(vec![])?;
+    assert!(w.state.preferences.backup_on_change);
+    assert_eq!(w.state.preferences.auto_backup_hours, 0);
+    let original = w.state.encode()?;
+    w.run(edit(w.state.active(), "Protected"))?;
+    assert_eq!(w.live("Protected")?, "DIRECT");
+    w.backup(Backup::List)?;
+    assert_eq!(w.backups.len(), 1);
+    let snapshots = w.backups.clone();
+    let local = vault::local(w.root.path());
+    assert!(local.restore(&snapshots[0])? == original);
+
+    let mut prefs = w.state.preferences.clone();
+    prefs.backup_on_change = false;
+    w.run(Command::Preferences(Box::new(prefs)))?;
+    w.run(edit(w.state.active(), "Unprotected"))?;
+    assert_eq!(w.live("Unprotected")?, "DIRECT");
+    w.backup(Backup::List)?;
+    assert_eq!(w.backups, snapshots);
+    assert!(local.restore(&snapshots[0])? == original);
+    assert!(!w.reopen()?.preferences.backup_on_change);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
 fn local_restore_requires_confirmation_and_backs_up_previous_state() -> Result<()> {
     let mut w = Session::start(vec![])?;
+    // Restore must still force a backup when ordinary edits are unprotected.
+    let mut prefs = w.state.preferences.clone();
+    prefs.backup_on_change = false;
+    w.run(Command::Preferences(Box::new(prefs)))?;
     w.backup(Backup::Create)?;
     let name = w.backups[0].clone();
     let saved = w.state.encode()?;

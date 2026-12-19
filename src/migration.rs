@@ -634,6 +634,11 @@ fn layout(v: &Value, p: &mut Preferences, report: &mut Report) {
             .min(5000)
     };
     let cards = &v["home_cards"];
+    // Visibility is separate from consent to contact a diagnostic endpoint.
+    // Missing values keep the private, hidden defaults of a new installation.
+    p.home_ip = cards["ip"] == true;
+    p.home_sites = cards["test"] == true;
+    p.home_system = cards["systeminfo"] == true;
     for (key, id) in [
         ("proxy", "proxy"),
         ("profile", "profiles"),
@@ -1242,6 +1247,29 @@ mod tests {
         assert!(!p.auto_restart && !p.auto_check_update && !p.start_core);
         assert!(!state.network.tun);
         assert_eq!(state.network.tun_stack, "gvisor");
+        Ok(())
+    }
+
+    #[test]
+    fn imported_diagnostic_cards_follow_only_explicit_boolean_choices() -> Result<()> {
+        for (cards, expected) in [
+            (json!({}), (false, false, false)),
+            (
+                json!({"ip":true, "test":false, "systeminfo":true}),
+                (true, false, true),
+            ),
+            (
+                json!({"ip":"true", "test":true, "systeminfo":1}),
+                (false, true, false),
+            ),
+        ] {
+            let mut input = fixture();
+            input.verge = json!({"home_cards":cards});
+            let (state, _) = convert(input)?;
+            let p = &state.preferences;
+            assert_eq!((p.home_ip, p.home_sites, p.home_system), expected);
+            assert!(!p.start_core && !p.auto_check_update && p.auto_delay_minutes == 0);
+        }
         Ok(())
     }
 

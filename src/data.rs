@@ -816,7 +816,11 @@ impl Default for State {
         Self {
             format: 1,
             snapshot: Uuid::nil(),
-            preferences: Preferences::default(),
+            // Keep the serde fallback off for existing states without this field.
+            preferences: Preferences {
+                backup_on_change: true,
+                ..Preferences::default()
+            },
             network: Network::default(),
             active: starter.id,
             profiles: vec![starter],
@@ -1100,6 +1104,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_backup_defaults_on_only_for_new_state() -> Result<()> {
+        let fresh = State::default();
+        assert!(fresh.preferences.backup_on_change);
+        assert_eq!(fresh.preferences.auto_backup_hours, 0);
+
+        let mut saved = serde_json::to_value(fresh)?;
+        let prefs = &mut saved["preferences"];
+        prefs["auto_backup_hours"] = 24.into();
+        prefs.as_object_mut().unwrap().remove("backup_on_change");
+        for choice in [None, Some(false), Some(true)] {
+            if let Some(enabled) = choice {
+                saved["preferences"]["backup_on_change"] = enabled.into();
+            }
+            let restored = State::decode(&serde_json::to_vec(&saved)?)?;
+            assert_eq!(restored.preferences.backup_on_change, choice.unwrap_or(false));
+            assert_eq!(restored.preferences.auto_backup_hours, 24);
+        }
+        Ok(())
+    }
+
     #[test]
     fn routing_reserves_snapshot_space_and_ignores_oversized_legacy_overlay() -> Result<()> {
         let dir = tempfile::tempdir()?;
