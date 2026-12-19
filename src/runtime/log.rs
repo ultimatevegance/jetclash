@@ -53,15 +53,35 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(authorization|bearer|token|api[_-]?key|password|secret|uuid|private[-_]?key|passwd|psk|cookie)\b["']?\s*[:=\s]"#).expect("static credential regex")
 });
 
-pub fn scrub(line: &str) -> String {
+const REDACTED: &str = "已隐藏含敏感字段的日志 · Credential fields redacted";
+static PEM: LazyLock<Regex> = LazyLock::new(|| {
+    // Accept clipped delimiters, including a partial PRIVATE label.
+    Regex::new(concat!(
+        r"(?im)-{2,}(BEGIN|END)(?:[ \t]+(?:[a-z0-9-]+[ \t]+){0,3}PRIV",
+        r#"|(?:[ \t]+(?:RSA|EC|DSA|OPENSSH|ENCRYPTED))?(?:[ \t]+PRI?)?[- \t"'\r]*$)"#,
+    ))
+    .expect("PEM boundary")
+});
+
+fn clean(line: &str) -> String {
     let text = ANSI.replace_all(line, "");
-    let text: String = text
-        .chars()
+    text.chars()
         .filter(|c| !c.is_control() || c.is_whitespace())
-        .collect();
-    let text = LINK.replace_all(&text, "[URL]");
+        .collect()
+}
+
+pub fn scrub(line: &str) -> String {
+    let text = clean(line);
+    if PEM.is_match(&text) {
+        return REDACTED.to_owned();
+    }
+    scrub_fields(&text)
+}
+
+fn scrub_fields(text: &str) -> String {
+    let text = LINK.replace_all(text, "[URL]");
     if PRIVATE.is_match(&text) {
-        return "已隐藏含敏感字段的日志 · Credential fields redacted".to_owned();
+        return REDACTED.to_owned();
     }
     text.trim()
         .chars()
@@ -78,8 +98,7 @@ impl Record {
             message: scrub(message),
         }
     }
-    fn parse(raw: &str) -> Self {
-        let message = scrub(raw);
+    fn from_scrubbed(message: String) -> Self {
         let lower = message.to_ascii_lowercase();
         let level = if ["error", "fatal", "panic"]
             .iter()
@@ -125,22 +144,66 @@ pub fn timestamp(seconds: u64, format: &str) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
+// A missing footer must not silence the pipe. Recognize continuation lines
+// after stripping common logrus, timestamp and bracketed level prefixes.
+fn pem_continuation(line: &str) -> bool {
+    static BODY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:(?:erro|info|debu|warn|fata)?\[[^\]]*\]\s*",
+            r"|[0-9][0-9:T.Z+-]*\s+|(?:info|debug|warn|error|fatal):?\s+)*",
+            r#"[\s"']*(?:[a-z0-9+/_=-]+|(?:Proc-Type|DEK-Info):.*|-----END .*)?["']?$"#,
+        ))
+        .expect("PEM continuation")
+    });
+    let payload = line.rsplit_once("msg=").map_or(line, |(_, msg)| {
+        msg.strip_prefix('"')
+            .and_then(|s| s.split_once('"'))
+            .map_or(msg, |(quoted, _)| quoted)
+    });
+    BODY.is_match(payload.trim())
+}
+
 /// Never block the core's stdout on a busy window or retain unbounded lines.
 fn pump(reader: impl Read + Send + 'static, sender: SyncSender<Record>) {
     thread::spawn(move || {
         let mut stream = BufReader::new(reader);
-        let mut bytes = Vec::with_capacity(1024);
+        const LIMIT: usize = 8192;
+        const OVERLAP: usize = 128;
+        let mut bytes = Vec::with_capacity(LIMIT + OVERLAP);
+        let mut in_key = false;
         loop {
-            bytes.clear();
-            match stream.by_ref().take(8192).read_until(b'\n', &mut bytes) {
+            let oversized = !bytes.is_empty();
+            let read = match stream
+                .by_ref()
+                .take(LIMIT as u64)
+                .read_until(b'\n', &mut bytes)
+            {
                 Err(_) | Ok(0) => break,
-                _ => {}
+                Ok(n) => n,
+            };
+            let line = clean(&String::from_utf8_lossy(&bytes));
+            let boundary = PEM.captures_iter(&line).last();
+            if let Some(marker) = &boundary {
+                in_key = marker[1].eq_ignore_ascii_case("begin");
             }
-            if bytes.len() == 8192 && !bytes.ends_with(b"\n") {
-                let _ = stream.skip_until(b'\n');
+            if read == LIMIT && !bytes.ends_with(b"\n") {
+                // Discard the long line, but scan even delimiters split across reads.
+                bytes.drain(..bytes.len() - OVERLAP);
                 continue;
             }
-            let record = Record::parse(&String::from_utf8_lossy(&bytes));
+            bytes.clear();
+            if oversized {
+                continue;
+            }
+            let message = if boundary.is_some() {
+                REDACTED.to_owned()
+            } else if in_key && pem_continuation(&line) {
+                continue;
+            } else {
+                in_key = false;
+                scrub_fields(&line)
+            };
+            let record = Record::from_scrubbed(message);
             if !record.message.is_empty() {
                 let _ = sender.try_send(record);
             }
@@ -480,6 +543,92 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pumped(input: &str) -> Vec<String> {
+        let (tx, rx) = sync_channel(1024);
+        pump(io::Cursor::new(input.as_bytes().to_vec()), tx);
+        rx.into_iter().map(|row| row.message).collect()
+    }
+
+    #[test]
+    fn pem_pipe_blocks_and_prefixes() {
+        for prefix in ["", "[ERROR] ", "time=\"12:00\" level=error msg="] {
+            let rows = pumped(&format!(
+                "before\n{prefix}\"-----BEGIN RSA PRIVATE KEY-----\"\r\n\
+                 {prefix}Proc-Type: 4,ENCRYPTED\n{prefix}DEK-Info: AES,Canary\n\n\
+                 {prefix}\"CanaryOne+/==\"\n{prefix}CanaryTwo\n\
+                 {prefix}-----END RSA PRIVATE KEY-----\nafter\n"
+            ));
+            assert_eq!(rows.first().unwrap(), "before");
+            assert_eq!(rows.last().unwrap(), "after");
+            assert!(rows.iter().all(|s| !s.contains("Canary")));
+        }
+    }
+
+    #[test]
+    fn pem_pipe_recovers_from_broken_boundaries() {
+        for end in ["-----END EC PRIVATE KEY-----\n", "-----END PRIV\n", ""] {
+            let rows = pumped(&format!(
+                "-----END PRIVATE KEY-----\nnormal log\n-----BEGIN PRIVATE KE\n\
+                 CanaryOne\n-----BEGIN OPENSSH PRIVATE KEY-----\nCanaryTwo\n\
+                 {end}level=info msg=\"listener started\"\nnormal log\n"
+            ));
+            assert!(rows.iter().all(|s| !s.contains("Canary")));
+            assert_eq!(rows.iter().filter(|s| *s == "normal log").count(), 2);
+            assert!(rows.iter().any(|s| s.contains("listener started")));
+        }
+        assert!(
+            pumped("-----BEGIN PRIVATE KEY-----\nCanaryEOF")
+                .iter()
+                .all(|s| !s.contains("Canary"))
+        );
+    }
+
+    #[test]
+    fn pem_pipe_oversized_lines() {
+        let big = "X".repeat(32760);
+        let rows = pumped(&format!(
+            "{big}-----BEGIN PRIVATE KEY-----\nCanaryStart\n{big}\nCanaryEnd\n\
+             {big}-----END PRIVATE KEY-----\nafter\n"
+        ));
+        assert!(rows.iter().all(|s| !s.contains("Canary")));
+        assert_eq!(rows.last().unwrap(), "after");
+    }
+
+    #[test]
+    fn pem_embedded_error() {
+        for error in [
+            "failed: -----BEGIN EC PRIVATE KEY-----\nCanary\n-----END EC PRIVATE KEY-----",
+            "parse: -----BEGIN ENCRYPTED PRIVATE KEY-----\\nCanary",
+            "failed: -----BEGIN PRI\x1b[31mVATE KEY----- Canary",
+            "Canary -----END PRIVATE KEY-----",
+        ] {
+            assert!(!Record::new(Level::Error, error).message.contains("Canary"));
+        }
+    }
+
+    #[test]
+    fn pem_clipped_markers_and_logrus_fields() {
+        let rows = pumped(
+            "-----BEGIN RSA\nERRO[0001] CanaryOne\n\
+             level=error msg=\"CanaryTwo\" component=tls\n-----END\nready\n\
+             -----BEGIN PRIVATE KEY-----CanaryThree-----END PRIVATE KEY-----\n\
+             -----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----\n",
+        );
+        assert!(rows.iter().all(|s| !s.contains("Canary")));
+        assert!(rows.iter().any(|s| s == "ready"));
+        assert!(rows.iter().any(|s| s == "public"));
+    }
+
+    #[test]
+    fn pem_unrelated_footer_does_not_expose_remaining_body() {
+        let rows = pumped(
+            "-----BEGIN EC PRIVATE KEY-----\nCanaryOne\n-----END CERTIFICATE-----\n\
+             CanaryTwo\n-----END EC PRIVATE KEY-----\nready\n",
+        );
+        assert!(rows.iter().all(|s| !s.contains("Canary")));
+        assert_eq!(rows.last().unwrap(), "ready");
+    }
 
     fn limits() -> Limits {
         Limits {
