@@ -1120,7 +1120,10 @@ mod tests {
                 saved["preferences"]["backup_on_change"] = enabled.into();
             }
             let restored = State::decode(&serde_json::to_vec(&saved)?)?;
-            assert_eq!(restored.preferences.backup_on_change, choice.unwrap_or(false));
+            assert_eq!(
+                restored.preferences.backup_on_change,
+                choice.unwrap_or(false)
+            );
             assert_eq!(restored.preferences.auto_backup_hours, 24);
         }
         Ok(())
