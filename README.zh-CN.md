@@ -29,8 +29,8 @@ sha256sum JetClash-linux-x86_64.zip
 ```
 
 - **macOS：** 打开 DMG 或解压 ZIP，将 `JetClash.app` 拖入“应用程序”。两个架构均为原生构建，采用临时签名（ad-hoc），未经 Apple 公证。若 Gatekeeper 阻止打开，请保留系统安全保护，不要绕过检查。
-- **Windows：** 完整解压 ZIP，在解压后的文件夹中运行 `jetclash.exe`。
-- **Linux：** 完整解压 ZIP 并保留可执行权限，在解压后的目录中运行 `./jetclash`。系统需具备相应的原生运行库。
+- **Windows：** JetClash 需要 Microsoft Visual C++ v14 可再发行程序包（x64）。若未安装或版本过旧，请[从微软官网下载并安装最新的 x64 版本](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。完整解压 ZIP，在解压后的文件夹中运行 `jetclash.exe`。
+- **Linux：** ZIP 版需要 glibc 2.38 或更高版本（可运行 `getconf GNU_LIBC_VERSION` 查看版本）。在 Ubuntu 上，所需的 XCB 和 XKB 运行库包括 `libxcb1`、`libxkbcommon0` 和 `libxkbcommon-x11-0`。完整解压 ZIP 并保留可执行权限，在解压后的目录中运行 `./jetclash`。
 
 ## 首次连接
 

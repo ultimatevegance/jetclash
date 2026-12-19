@@ -29,8 +29,8 @@ sha256sum JetClash-linux-x86_64.zip
 ```
 
 - **macOS:** Open the DMG or extract the ZIP, then drag `JetClash.app` to Applications. Both native builds are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks the app, leave security protections in place.
-- **Windows:** Extract the entire ZIP and run `jetclash.exe` inside the extracted folder.
-- **Linux:** Extract the entire ZIP with executable permissions intact and run `./jetclash` inside the extracted folder. Native system libraries are required.
+- **Windows:** JetClash requires the Microsoft Visual C++ v14 Redistributable (x64). If it’s missing or outdated, [install the latest x64 version from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Extract the entire ZIP and run `jetclash.exe` inside the extracted folder.
+- **Linux:** The ZIP requires glibc 2.38 or later (check with `getconf GNU_LIBC_VERSION`). On Ubuntu, the XCB and XKB runtime packages include `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. Extract the entire ZIP with executable permissions intact and run `./jetclash` inside the extracted folder.
 
 ## First connection
 

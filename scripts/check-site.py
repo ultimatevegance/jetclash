@@ -76,7 +76,8 @@ def static():
     for path, html in pages.items():
         assert path.read_text(encoding="utf8") == html, f"Run scripts/build-site.py: {path}"
         Page(path).check(path.parent.name if path.parent != SITE else "en")
-        for text in ("v0.0.1", "Mihomo v1.19.35", "x86-64-v2", "TUN", "Rust", "GPUI"):
+        for text in ("v0.0.1", "Mihomo v1.19.35", "x86-64-v2", "Visual C++ v14", "x64",
+                     "glibc 2.38", "TUN", "Rust", "GPUI"):
             assert text in html
     for view in SHOTS:
         for mode in ("dark", "light"):
@@ -153,7 +154,7 @@ def browser(screens, axe):
                   return img.currentSrc.endsWith(suffix) && img.complete && img.naturalWidth;
                 }""", arg=f"home-{mode}-{shot}.webp")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (lang, width)
-                assert page.evaluate("""[...document.querySelectorAll('h1,h2,a,button,summary,p,label')].
+                assert page.evaluate("""[...document.querySelectorAll('h1,h2,a,button,summary,p,label,.row small')].
                     every(e => e.getBoundingClientRect().left >= -1 && e.getBoundingClientRect().right <= innerWidth+1)"""), (lang, width)
                 if screens and lang in ("en", "zh-CN", "fa", "de", "tt"):
                     page.screenshot(path=screens / f"{lang}-{width}.png", full_page=True)
