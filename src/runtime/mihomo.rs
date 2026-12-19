@@ -961,14 +961,13 @@ impl Mihomo {
         let plan = Plan::build(&self.root, state, state.active(), None, service, None, None)?;
         plan.validate()?;
         let mut live = Live::launch(plan)?;
-        if let Err(error) = live.wait_ready() {
-            #[cfg(unix)]
-            if service {
-                self.live = Some(live);
-                return Err(self.failed_service(error));
-            }
-            return Err(error);
+        let ready = live.wait_ready();
+        #[cfg(unix)]
+        if service && let Err(error) = ready {
+            self.live = Some(live);
+            return Err(self.failed_service(error));
         }
+        ready?;
         self.live = Some(live);
         Ok(())
     }

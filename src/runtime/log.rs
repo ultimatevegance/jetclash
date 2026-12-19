@@ -230,13 +230,14 @@ fn check_dir(dir: &Path) -> io::Result<()> {
     if !plain(&root) || !root.is_dir() {
         return Err(unsafe_log());
     }
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    if let Err(e) = builder.create(dir)
+        fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(dir);
+    if let Err(e) = created
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(e);
