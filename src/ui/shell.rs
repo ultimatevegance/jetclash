@@ -528,7 +528,13 @@ impl JetClash {
                 },
             )
     }
-    fn toast(&mut self, p: Palette, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn toast(
+        &mut self,
+        side: f32,
+        p: Palette,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let opened = self.notice.as_ref().and_then(|n| n.opened);
         let Some(animation) = motion::Toast::sample(opened.is_some(), p, w, cx) else {
             self.notice = None;
@@ -543,12 +549,19 @@ impl JetClash {
         } else {
             anchor.bottom(px(50. - animation.offset))
         };
+        // Keep the whole navigation rail operable while a notification is up,
+        // including during collapse and when the sidebar is on the right.
+        let (left, right) = if i18n::rtl() { (0., side) } else { (side, 0.) };
         anchor = if pos.ends_with("left") {
-            anchor.left(px(25.))
+            anchor.left(px(left + 25.))
         } else if pos.ends_with("center") {
-            anchor.left_0().right_0().flex().justify_center()
+            anchor
+                .left(px(left))
+                .right(px(right))
+                .flex()
+                .justify_center()
         } else {
-            anchor.right(px(26.))
+            anchor.right(px(right + 26.))
         };
         Some(
             anchor.child(
@@ -673,7 +686,7 @@ impl Render for JetClash {
             None
         };
         let overlay = self.modal_layer.render(dialog, p, w, cx);
-        let toast = self.toast(p, w, cx);
+        let toast = self.toast(side, p, w, cx);
         row()
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .track_focus(&self.focus)
