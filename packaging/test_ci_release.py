@@ -74,6 +74,7 @@ class NativeTests(unittest.TestCase):
         name = "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure"
         failure = "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored"
         retry = "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails"
+        forwarding = "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits"
         with patch("subprocess.run") as run:
             run.return_value.stdout = "test result: ok. 0 passed\n"
             with self.assertRaisesRegex(ValueError, name):
@@ -85,11 +86,15 @@ class NativeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, retry):
                 native["real_core"]()
             run.return_value.stdout += f"test {retry} ... ok\n"
+            with self.assertRaisesRegex(ValueError, forwarding):
+                native["real_core"]()
+            run.return_value.stdout += f"test {forwarding} ... ok\n"
             native["real_core"]()
             args = run.call_args.args[0]
             self.assertEqual(args[args.index("--exact") + 1], name)
             self.assertIn(failure, args)
             self.assertIn(retry, args)
+            self.assertIn(forwarding, args)
             for flag in ("--ignored", "--lib", "--locked", "--all-features"):
                 self.assertIn(flag, args)
             self.assertTrue(run.call_args.kwargs["check"])

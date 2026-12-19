@@ -72,6 +72,7 @@ def real_core():
         "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure",
         "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored",
         "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails",
+        "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits",
     ]
     # libtest exits successfully even when an exact filter selects zero tests.
     command = ["cargo", "test", "--locked", "--all-features", "--lib", "--",

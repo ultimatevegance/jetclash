@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::path::{Component, Path};
 
+mod forward_hosts;
+
 #[derive(Clone)]
 pub struct Endpoints {
     pub mixed: u16,
@@ -99,13 +101,13 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
         jetclash_enhance::apply_proxy_chain(&mut config, hops)?;
     }
     let map = config.as_object_mut().context("Invalid profile")?;
-    // Keep inbound declarations only in the explicitly edited, local advanced
-    // settings. The original data remains available when exporting a profile.
+    // Keep inbound declarations only in explicitly edited local settings.
+    // The original data remains available when exporting a profile.
+    map.retain(|key, _| !key.eq_ignore_ascii_case("tunnels"));
     for key in [
         "listeners",
         "inbounds",
         "inbound-providers",
-        "tunnels",
         "ss-config",
         "vmess-config",
         "authentication",
@@ -185,7 +187,10 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
         format!("127.0.0.1:{}", ep.controller).into(),
     );
     map.insert("secret".into(), ep.secret.clone().into());
-    map.insert("profile".into(), json!({"store-selected":true}));
+    // The core's on-disk cache is keyed only by group name. It would carry
+    // pins between profiles and even across a rejected configuration change.
+    // JetClash persists choices per profile and reapplies them after loading.
+    map.insert("profile".into(), json!({"store-selected":false}));
     if !n.interface.trim().is_empty() {
         map.insert("interface-name".into(), n.interface.clone().into());
     }
@@ -238,9 +243,109 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
     if n.tun {
         apply_tun_dns(map, n)?;
     }
+    // An inactive profile can still be imported, edited or refreshed while a
+    // forward uses a policy from the current profile. Activation checks again.
+    if profile.id == state.active && n.active_forwards().next().is_some() {
+        check_forwards(map, n, ep)?;
+    }
     check_providers(map)?;
     crate::rules::inject(map, &profile.rule_library)?;
     Ok(config)
+}
+
+pub(super) fn dns_port(map: &SettingsMap) -> Result<Option<u16>> {
+    let Some(listen) = map.get("dns").and_then(|dns| dns.get("listen")) else {
+        return Ok(None);
+    };
+    if listen.is_null() || listen == "" {
+        return Ok(None);
+    }
+    let port = listen
+        .as_str()
+        .and_then(|address| address.rsplit_once(':'))
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .context("端口无效或重复。 · Invalid or duplicate port.")?;
+    Ok(Some(port))
+}
+
+fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> {
+    // Local advanced inbounds can expand into ranges and providers. Do not
+    // overwrite them, or let one silently win a bind race with the editor.
+    ensure!(
+        !map.keys().any(|key| key.eq_ignore_ascii_case("tunnels")),
+        "请先从高级 YAML 中移除 tunnels，再启用端口转发。 · Remove tunnels from advanced YAML before enabling port forwarding."
+    );
+    ensure!(
+        !map.keys().any(|key| matches!(
+            key.to_ascii_lowercase().as_str(),
+            "listeners"
+                | "inbounds"
+                | "inbound-providers"
+                | "ss-config"
+                | "vmess-config"
+                | "tuic-server"
+        )),
+        "请先移除高级配置中的入站监听，再启用端口转发。 · Remove advanced inbound listeners before enabling port forwarding."
+    );
+    // Sniffing precedes policy selection in Mihomo. With destination
+    // replacement enabled an application could redirect a fixed forward via
+    // its HTTP Host or TLS server name, even with an explicit proxy.
+    if let Some(sniffer) = map.get("sniffer")
+        && sniffer
+            .get("enable")
+            .is_some_and(|enabled| enabled != false)
+    {
+        let default = sniffer
+            .get("override-destination")
+            .is_none_or(|value| value != false);
+        let overrides = match sniffer.get("sniff").and_then(Value::as_object) {
+            Some(protocols) if !protocols.is_empty() => protocols.values().any(|settings| {
+                settings
+                    .get("override-destination")
+                    .filter(|value| !value.is_null())
+                    .map_or(default, |value| value != false)
+            }),
+            _ => {
+                default
+                    && sniffer
+                        .get("sniffing")
+                        .is_some_and(|v| v.as_array().is_none_or(|protocols| !protocols.is_empty()))
+            }
+        };
+        ensure!(
+            !overrides,
+            "启用端口转发前，请关闭嗅探器的目标地址覆盖（override-destination）。 · Disable sniffer override-destination before enabling port forwarding."
+        );
+    }
+    let occupied = [ep.mixed, ep.controller, dns_port(map)?.unwrap_or(0)];
+    if let Some(hosts) = map.get("hosts").and_then(Value::as_object) {
+        let index = std::cell::LazyCell::new(|| forward_hosts::Hosts::new(hosts));
+        n.check_forward_targets_with_hosts(&occupied, |host| {
+            index.as_ref().is_none_or(|hosts| hosts.unsafe_target(host))
+        })?;
+    } else {
+        n.check_forward_targets(&occupied)?;
+    }
+    for item in n.active_forwards() {
+        ensure!(
+            !occupied.contains(&item.local_port),
+            "端口已被占用。 · Port already in use."
+        );
+        ensure!(
+            matches!(
+                item.proxy.as_str(),
+                "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "GLOBAL"
+            ) || ["proxy-groups", "proxies"].iter().any(|key| {
+                map.get(*key).and_then(Value::as_array).is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["name"].as_str() == Some(&item.proxy))
+                })
+            }),
+            "转发代理名称无效。 · Invalid forwarding proxy name."
+        );
+    }
+    Ok(())
 }
 
 fn apply_tun_dns(config: &mut Map<String, Value>, n: &Network) -> Result<()> {
@@ -332,6 +437,162 @@ mod tests {
                 secret: "test-only".into(),
             },
         )
+    }
+    #[test]
+    fn local_forwards_never_inherit_a_subscription_inbound_or_override_local_listeners()
+    -> Result<()> {
+        use crate::data::{ForwardProtocol, PortForward};
+        let mut s = State::default();
+        s.profiles[0].yaml =
+            "tunnels: ['tcp,0.0.0.0:80,untrusted.invalid:80']\nrules: ['MATCH,DIRECT']".into();
+        assert!(compile_test(&s)?.get("tunnels").is_none());
+        let mut item = PortForward {
+            enabled: false,
+            protocol: ForwardProtocol::Both,
+            local_port: 37123,
+            target_host: "2001:db8::2".into(),
+            target_port: 8080,
+            proxy: "DIRECT".into(),
+        };
+        s.network.forwards.push(item.clone());
+        assert!(compile_test(&s)?.get("tunnels").is_none());
+        item.enabled = true;
+        s.network.forwards.push(item);
+        // Managed sockets belong to JetClash. Native Mihomo tunnels would
+        // share a UDP mapping across listeners for the same source port.
+        assert!(compile_test(&s)?.get("tunnels").is_none());
+        assert_eq!(s.network.forwards[1].destination()?, "[2001:db8::2]:8080");
+        s.network.forwards[1].proxy = "unknown".into();
+        assert!(compile_test(&s).is_err());
+        let item = &mut s.network.forwards[1];
+        item.protocol = ForwardProtocol::Udp;
+        item.proxy.clear();
+        item.target_host = "service.invalid".into();
+        assert!(compile_test(&s).is_ok());
+        s.network.extra_yaml = "listeners: [{name: test, type: http, port: 37123}]".into();
+        assert!(compile_test(&s).is_err());
+        s.network.extra_yaml = "dns: {enable: true, listen: '127.0.0.1:37123'}".into();
+        assert!(compile_test(&s).is_err());
+        s.network.extra_yaml.clear();
+        s.network.dns_enabled = true;
+        s.network.dns_yaml = "listen: ':37123'".into();
+        assert!(compile_test(&s).is_err());
+        s.network.dns_yaml = "listen: '[::1]:37124'".into();
+        assert!(compile_test(&s).is_ok());
+        s.network.extra_yaml = "tunnels: ['tcp,127.0.0.1:9999,example.invalid:80']".into();
+        assert!(
+            compile_test(&s).is_err(),
+            "silently overrode advanced tunnels"
+        );
+        assert!(s.active().yaml.contains("untrusted.invalid"));
+        Ok(())
+    }
+
+    #[test]
+    fn forwarding_checks_effective_hosts_only_on_listener_ports() -> Result<()> {
+        use crate::data::{ForwardProtocol, PortForward};
+        let mut s = State::default();
+        s.profiles[0].yaml =
+            "rules: ['MATCH,DIRECT']\nhosts: {api.example.invalid: 127.0.0.2}".into();
+        s.network.dns_enabled = true;
+        s.network.dns_yaml = "listen: ':37124'".into();
+        let item = PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Both,
+            local_port: 37122,
+            target_host: "Api.Example.Invalid.".into(),
+            target_port: 443,
+            proxy: String::new(),
+        };
+        s.network.forwards.push(item.clone());
+        s.network.forwards.push(PortForward {
+            local_port: 37123,
+            ..item
+        });
+        compile_test(&s)?;
+        for port in [8787, 12345, 37122, 37123, 37124] {
+            s.network.forwards[0].target_port = port;
+            let error = compile_test(&s)
+                .expect_err("allowed a local hosts mapping")
+                .to_string();
+            assert!(error.contains("local JetClash listener"), "{port}: {error}");
+            assert!(!error.contains("invalid"));
+        }
+        for hosts in [
+            "'*.EXAMPLE.invalid': [192.0.2.1, '::ffff:127.0.0.3']",
+            "'api.*.invalid': '::'",
+            "'.invalid': 0.0.0.0",
+            "'+.api.example.invalid': '::1'",
+            "'+.invalid': 127.0.0.1",
+            "'*.example.invalid': '::1', other.example.invalid: 192.0.2.1",
+            "'+.api.example.invalid': '::1', api.example.invalid: 192.0.2.1",
+            "api.example.invalid: '::1%lo0'",
+            "api.example.invalid: [B.invalid.], b.INVALID: c.invalid, c.invalid: '::1'",
+            "api.example.invalid: b.invalid, b.invalid: API.example.invalid",
+            "api.example.invalid: localhost",
+            "API.example.invalid: 127.0.0.1, api.example.invalid: 192.0.2.1",
+            "APİ.example.invalid: 127.0.0.1",
+            "'*.example.invalid': next.example.invalid",
+            "'*.example.invalid': 127.0.0.1, other.api.example.invalid: 192.0.2.1",
+        ] {
+            s.network.extra_yaml = format!("hosts: {{{hosts}}}");
+            assert!(
+                compile_test(&s)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("local JetClash listener"),
+                "{hosts}"
+            );
+        }
+        for hosts in [
+            "'*.invalid': 127.0.0.1, '.api.example.invalid': '::1'",
+            "'+.invalid': '::1', api.example.invalid: [192.0.2.1, '2001:db8::1']",
+            "'.example.invalid': 127.0.0.1, '*.example.invalid': remote.test",
+            "'api.*.invalid': 127.0.0.1, '.example.invalid': 192.0.2.2",
+            "api.example.invalid: b.test, b.test: 192.0.2.1",
+            "'*.example.invalid': 192.0.2.1, other.api.example.invalid: 127.0.0.1",
+        ] {
+            s.network.extra_yaml = format!("hosts: {{{hosts}}}");
+            compile_test(&s)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forwarding_requires_fixed_destinations_when_sniffing_is_enabled() -> Result<()> {
+        use crate::data::{ForwardProtocol, PortForward};
+        let mut s = State::default();
+        s.network.forwards.push(PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Tcp,
+            local_port: 37221,
+            target_host: "example.invalid".into(),
+            target_port: 443,
+            proxy: String::new(),
+        });
+        for sniff in [
+            "{enable: true, sniffing: [tls]}",
+            "{enable: true, sniff: {HTTP: {ports: [80, 443]}}}",
+            "{enable: true, override-destination: false, sniff: {TLS: {override-destination: true}}}",
+        ] {
+            s.network.extra_yaml = format!("sniffer: {sniff}");
+            assert!(
+                compile_test(&s).is_err(),
+                "allowed target override: {sniff}"
+            );
+        }
+        for sniff in [
+            "{enable: false, sniffing: [tls]}",
+            "{enable: true, override-destination: false, sniffing: [tls]}",
+            "{enable: true, sniff: {TLS: {override-destination: false}}}",
+        ] {
+            s.network.extra_yaml = format!("sniffer: {sniff}");
+            assert!(compile_test(&s).is_ok(), "rejected safe sniffer: {sniff}");
+        }
+        s.network.forwards[0].enabled = false;
+        s.network.extra_yaml = "sniffer: {enable: true, sniffing: [tls]}".into();
+        assert!(compile_test(&s).is_ok());
+        Ok(())
     }
     #[test]
     fn subscriptions_do_not_control_listeners_or_app_credentials() {

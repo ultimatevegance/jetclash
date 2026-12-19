@@ -149,6 +149,7 @@ pub enum Command {
         expected: Box<CoreStatus>,
     },
     Network(Box<Network>),
+    Forwards(Arc<State>, Vec<crate::data::PortForward>),
     Preferences(Box<Preferences>),
     Select {
         group: String,
@@ -309,6 +310,7 @@ impl Kind {
 enum Message {
     Run(u64, Command),
     Cleanup(u64, Result<VecDeque<String>>),
+    ForwardCleanup(Uuid, Result<Vec<String>>),
     Finish {
         ticket: u64,
         generation: u64,
@@ -420,6 +422,7 @@ pub struct Worker {
     batch: Option<profiles::Batch>,
     provider_tickets: HashMap<bool, u64>,
     cleanup: Option<cleanup::Batch>,
+    forward_cleanup: Option<(Uuid, cleanup::Batch)>,
     route: Arc<AtomicBool>,
     transfers: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
@@ -444,8 +447,22 @@ pub struct Worker {
     failures: usize,
     cooldown: HashMap<Uuid, Instant>,
     remote: Option<Arc<WebDav>>,
-    backups_busy: bool,
+    backup_activity: BackupActivity,
     groups: Arc<Vec<Group>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupActivity {
+    Idle,
+    DeletingLocal,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Edit,
+    Protected,
+    Restore,
 }
 
 impl Worker {
@@ -513,6 +530,7 @@ impl Worker {
             batch: None,
             provider_tickets: HashMap::new(),
             cleanup: None,
+            forward_cleanup: None,
             route: Arc::new(AtomicBool::new(false)),
             transfers: Arc::new(AtomicBool::new(false)),
             stopped: client.stopped.clone(),
@@ -536,7 +554,7 @@ impl Worker {
             failures: 0,
             cooldown: HashMap::new(),
             remote: None,
-            backups_busy: false,
+            backup_activity: BackupActivity::Idle,
             groups: Arc::new(vec![]),
         }
     }
@@ -590,6 +608,9 @@ impl Worker {
         self.emit_status(current);
     }
     fn emit_status(&mut self, current: CoreStatus) {
+        if current.control_unavailable || current.instance != self.last_status.instance {
+            self.forward_cleanup = None;
+        }
         if self.last_status != current {
             self.last_status = current.clone();
             self.emit(Event::Core(current));
@@ -622,7 +643,12 @@ impl Worker {
             let wait = self.sample_deadline(period.saturating_sub(tick.elapsed()));
             // Never queue a long run of DELETEs ahead of a route change.
             let message = rx.recv_timeout(
-                if self.cleanup.as_ref().is_some_and(cleanup::Batch::ready) {
+                if self.cleanup.as_ref().is_some_and(cleanup::Batch::ready)
+                    || self
+                        .forward_cleanup
+                        .as_ref()
+                        .is_some_and(|(_, batch)| batch.ready())
+                {
                     Duration::ZERO
                 } else {
                     wait
@@ -634,6 +660,9 @@ impl Worker {
             match message {
                 Ok(Message::Cleanup(generation, result)) => {
                     self.cleanup_snapshot(generation, result)
+                }
+                Ok(Message::ForwardCleanup(instance, result)) => {
+                    self.forward_snapshot(instance, result)
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => self.cleanup_step(),
                 Ok(Message::Run(ticket, cmd)) => {
@@ -753,9 +782,30 @@ impl Worker {
                 snapshot,
                 expected,
             } => self.set_tun(enabled, &snapshot, &expected)?,
+            Forwards(snapshot, forwards) => {
+                ensure!(
+                    Arc::ptr_eq(&snapshot, &self.state),
+                    "网络设置已更改，请重新打开。 · Network settings changed. Reopen this form."
+                );
+                let mut next = (*self.state).clone();
+                next.network.forwards = forwards;
+                // A stopped core, a damaged update slot or an occupied port on
+                // another entry must not prevent revoking an existing request.
+                let changed = next
+                    .network
+                    .active_forwards()
+                    .ne(self.state.network.active_forwards());
+                let reload = changed
+                    && (self.runtime.status().running
+                        || next.network.active_forwards().any(|entry| {
+                            !self.state.network.active_forwards().any(|old| old == entry)
+                        }));
+                self.commit(next, reload, false)?;
+            }
             Network(mut network) => {
                 ensure!(
-                    network.tun == self.state.network.tun,
+                    network.tun == self.state.network.tun
+                        && network.forwards == self.state.network.forwards,
                     "设置已更改，请重新确认 · State changed; confirm again"
                 );
                 let old = &self.state.network;
@@ -839,7 +889,7 @@ impl Worker {
                 );
                 let mut next = (*self.state).clone();
                 next.profile_mut(next.active)?.rule_library = bindings;
-                self.commit_checked(next, true, true, approval.as_ref(), || Ok(()))?;
+                self.commit_checked(next, true, Change::Protected, approval.as_ref(), || Ok(()))?;
                 self.emit(Event::Notice(
                     "已保存规则库设置 · Rule library saved".into(),
                 ));
@@ -892,7 +942,12 @@ impl Worker {
     }
 
     fn commit(&mut self, next: State, reload: bool, force_backup: bool) -> Result<()> {
-        self.commit_checked(next, reload, force_backup, None, || Ok(()))
+        let change = if force_backup {
+            Change::Protected
+        } else {
+            Change::Edit
+        };
+        self.commit_checked(next, reload, change, None, || Ok(()))
     }
 
     fn set_tun(
@@ -944,7 +999,7 @@ impl Worker {
         &mut self,
         next: State,
         reload: bool,
-        force_backup: bool,
+        change: Change,
         approval: Option<&crate::rules::Approval>,
         verify: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -956,29 +1011,54 @@ impl Worker {
         {
             crate::rules::check_inactive(&next)?;
         }
-        if force_backup || (reload && self.state.preferences.backup_on_change) {
-            let snapshot = vault::local(&self.store.root)
-                .create_automatic(&self.state.encode()?, Automatic::PreChange)
-                .context("无法备份原配置，未做更改 · Backup failed")?;
+        // Preflight (including the real core's validator) must succeed before
+        // an edit consumes a recovery point. No runtime change precedes it.
+        let mut snapshot = None;
+        let mut started = false;
+        let mut before_change = || -> Result<()> {
+            if change != Change::Edit || (reload && self.state.preferences.backup_on_change) {
+                // A queued delete could remove the very snapshot we would reuse.
+                ensure!(
+                    self.backup_activity != BackupActivity::DeletingLocal,
+                    "正在处理备份 · Backup operation in progress"
+                );
+                snapshot = Some(
+                    vault::local(&self.store.root)
+                        .create_automatic(&vault::snapshot(&self.state)?, Automatic::PreChange)
+                        .context("无法备份原配置，未做更改 · Backup failed")?,
+                );
+            }
+            // Revoke only after preflight and backup, before the first mutation.
+            // A restore supersedes even transfers with identical source IDs.
+            if change == Change::Restore {
+                self.transfers.store(true, Ordering::Release);
+            }
+            Self::cancel_changed_refreshes(&self.refresh_cancel, &self.state, &next, change);
+            started = true;
+            Ok(())
+        };
+        let result = if reload {
+            self.runtime
+                .apply_reviewed(&next, false, approval, before_change, || {
+                    verify()?;
+                    self.store.save(&next)
+                })
+        } else {
+            before_change()?;
+            self.store.save(&next)
+        };
+        if let Some(snapshot) = snapshot {
             self.snapshot_created(snapshot);
         }
-        // Revoke old requests before the store or core can commit an edit.
-        // On rollback the cancelled request can be retried safely.
-        self.cancel_changed_refreshes(&next);
-        if reload {
-            let result = self.runtime.apply_reviewed(&next, false, approval, || {
-                verify()?;
-                self.store.save(&next)
-            });
-            // Even a rollback can change process identity or clear connections.
-            if result.is_err() {
-                self.reloaded();
-            }
-            result?;
-        } else {
-            self.store.save(&next)?;
+        if started && change == Change::Restore {
+            self.cancel_transfers();
         }
-        if self.state.active != next.active {
+        // Even a rollback can change process identity or clear connections.
+        if reload && started && result.is_err() {
+            self.reloaded();
+        }
+        result?;
+        if change != Change::Restore && self.state.active != next.active {
             self.cancel_transfers();
         }
         self.publish(next);
@@ -987,9 +1067,14 @@ impl Worker {
         }
         Ok(())
     }
-    fn cancel_changed_refreshes(&self, next: &State) {
-        for (&id, cancel) in &self.refresh_cancel {
-            if !same_subscription(&self.state, next, id) {
+    fn cancel_changed_refreshes(
+        pending: &HashMap<Uuid, Arc<AtomicBool>>,
+        current: &State,
+        next: &State,
+        change: Change,
+    ) {
+        for (&id, cancel) in pending {
+            if change == Change::Restore || !same_subscription(current, next, id) {
                 cancel.store(true, Ordering::Release);
             }
         }
@@ -1004,7 +1089,7 @@ impl Worker {
         }
         // Also cover publications outside commit_checked. Never un-cancel a
         // job if a later edit restores its original source before Finish.
-        self.cancel_changed_refreshes(&next);
+        Self::cancel_changed_refreshes(&self.refresh_cancel, &self.state, &next, Change::Edit);
         if self.state.preferences.log_paused && !next.preferences.log_paused {
             // The core pipe holds 1024 records; runtime.logs() takes up to
             // 512 per call. Drain both halves under the old delivery policy

@@ -358,6 +358,175 @@ fn select(group: &str, node: &str) -> Command {
     }
 }
 
+// Hold the final SOCKS reply so the core registers its tracker only after a
+// reload. All datagrams and handshakes stay on owned loopback sockets.
+fn pending_socks(proxy: &TcpListener, command: u8) -> Result<TcpStream> {
+    proxy.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut handshake = loop {
+        match proxy.accept() {
+            Ok((client, _)) => break client,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    };
+    handshake.set_nonblocking(false)?;
+    handshake.set_read_timeout(Some(Duration::from_secs(4)))?;
+    handshake.set_write_timeout(Some(Duration::from_secs(4)))?;
+    let mut greeting = [0; 3];
+    handshake.read_exact(&mut greeting)?;
+    assert_eq!(greeting, [5, 1, 0]);
+    handshake.write_all(&[5, 0])?;
+    let mut request = [0; 10];
+    handshake.read_exact(&mut request)?;
+    assert_eq!(&request[..4], &[5, command, 0, 1]);
+    Ok(handshake)
+}
+
+fn late_udp_tracker(pause: bool) -> Result<()> {
+    use jetclash::data::{ForwardProtocol, PortForward};
+    use std::net::UdpSocket;
+
+    let proxy = TcpListener::bind((HOST, 0))?;
+    let target = UdpSocket::bind((HOST, 0))?;
+    let local = UdpSocket::bind((HOST, 0))?;
+    let sender = UdpSocket::bind((HOST, 0))?;
+    let mut worker = Session::start(vec![Profile::local(
+        "Loopback",
+        format!(
+            "proxies:\n  - {{name: Delayed, type: socks5, server: {HOST}, port: {}, udp: true}}\nrules: ['MATCH,REJECT']",
+            proxy.local_addr()?.port()
+        ),
+    )])?;
+    let mut entry = PortForward {
+        enabled: true,
+        protocol: ForwardProtocol::Udp,
+        local_port: local.local_addr()?.port(),
+        target_host: HOST.to_string(),
+        target_port: target.local_addr()?.port(),
+        proxy: "Delayed".into(),
+    };
+    drop(local);
+    worker.run(Command::Forwards(worker.state.clone(), vec![entry.clone()]))?;
+    let before = worker.core.clone();
+    sender.send_to(b"already accepted", (HOST, entry.local_port))?;
+    let mut handshake = pending_socks(&proxy, 3)?;
+    // Mihomo has not created a tracker at the time of the first cleanup.
+    assert!(worker.api().connections()?.items.is_empty());
+    worker.client.send(Command::Watch(Watch::Hidden, false))?;
+    let mut response = vec![5, 0, 0, 1, 127, 0, 0, 1];
+    response.extend(entry.target_port.to_be_bytes());
+    let mut keep_alive = None;
+    let mut survivors = Vec::new();
+    if pause {
+        entry.enabled = false;
+        worker.run(Command::Forwards(worker.state.clone(), vec![entry.clone()]))?;
+        UdpSocket::bind((HOST, entry.local_port))?;
+    } else {
+        worker.run(Command::Reactivate)?;
+        sender.send_to(b"new", (HOST, entry.local_port))?;
+        let mut new = pending_socks(&proxy, 3)?;
+        new.write_all(&response)?;
+        target.set_read_timeout(Some(Duration::from_secs(4)))?;
+        let mut packet = [0; 64];
+        let size = target.recv(&mut packet)?;
+        assert!(packet[..size].ends_with(b"new"));
+        keep_alive = Some(new);
+        let active = worker.api().connections()?.items;
+        assert_eq!(active.len(), 1);
+        survivors.push(active[0].id.clone());
+    }
+    handshake.write_all(&response)?;
+    // Closing this UDP tracker must also close its SOCKS control channel.
+    assert!(
+        matches!(handshake.read(&mut [0]), Ok(0))
+            || worker
+                .api()
+                .connections()?
+                .items
+                .iter()
+                .all(|row| survivors.contains(&row.id)),
+        "a late UDP tracker survived reload"
+    );
+    assert_eq!(before, worker.core);
+    let live = worker.api().connections()?.items;
+    assert_eq!(live.len(), survivors.len());
+    assert!(live.iter().all(|row| survivors.contains(&row.id)));
+    drop(keep_alive);
+    worker.reopen()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
+fn paused_forward_reaps_a_tracker_that_finishes_dialing_after_reload() -> Result<()> {
+    late_udp_tracker(true)
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
+fn late_forward_cleanup_preserves_a_new_flow_on_the_same_policy_and_port() -> Result<()> {
+    late_udp_tracker(false)
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
+fn paused_forward_reaps_a_late_half_closed_tcp_connection() -> Result<()> {
+    use jetclash::data::{ForwardProtocol, PortForward};
+    let proxy = TcpListener::bind((HOST, 0))?;
+    let target = TcpListener::bind((HOST, 0))?;
+    let local = TcpListener::bind((HOST, 0))?;
+    let mut worker = Session::start(vec![Profile::local(
+        "Loopback",
+        format!(
+            "proxies:\n  - {{name: Delayed, type: socks5, server: {HOST}, port: {}}}\nrules: ['MATCH,REJECT']",
+            proxy.local_addr()?.port()
+        ),
+    )])?;
+    let mut entry = PortForward {
+        enabled: true,
+        protocol: ForwardProtocol::Tcp,
+        local_port: local.local_addr()?.port(),
+        target_host: HOST.to_string(),
+        target_port: target.local_addr()?.port(),
+        proxy: "Delayed".into(),
+    };
+    drop(local);
+    worker.run(Command::Forwards(worker.state.clone(), vec![entry.clone()]))?;
+    let before = worker.core.clone();
+    let mut client = TcpStream::connect((HOST, entry.local_port))?;
+    client.write_all(b"pending")?;
+    client.shutdown(std::net::Shutdown::Write)?;
+    let mut handshake = pending_socks(&proxy, 1)?;
+    assert!(worker.api().connections()?.items.is_empty());
+    entry.enabled = false;
+    worker.run(Command::Forwards(worker.state.clone(), vec![entry.clone()]))?;
+    let mut response = vec![5, 0, 0, 1, 127, 0, 0, 1];
+    response.extend(entry.target_port.to_be_bytes());
+    handshake.write_all(&response)?;
+    let mut bytes = [0; 7];
+    handshake.read_exact(&mut bytes)?;
+    assert_eq!(bytes, *b"pending");
+    // The remote side keeps its half open, just like an origin that is slow
+    // to reply. A local EOF alone does not prove tracker removal.
+    let api = worker.api();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !api.connections()?.items.is_empty() {
+        ensure!(
+            Instant::now() < deadline,
+            "a late TCP tracker survived pause"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(worker.core, before);
+    worker.reopen()?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires bundled stable Mihomo"]
 fn home_memory_fills_later_traffic_and_respects_preferences() -> Result<()> {
@@ -872,11 +1041,140 @@ fn subscription_import_refresh_and_concurrent_edit() -> Result<()> {
 
 #[test]
 #[ignore = "requires bundled stable Mihomo"]
+fn forwarding_drafts_require_current_consent_and_restore_paused() -> Result<()> {
+    use jetclash::data::{ForwardProtocol, PortForward};
+    let mut w = Session::start(vec![])?;
+    let before = w.state.clone();
+    let pid = w.core.pid;
+    let target = TcpListener::bind((HOST, 0))?;
+    let held = TcpListener::bind((HOST, 0))?;
+    let port = held.local_addr()?.port();
+    let mut item = PortForward {
+        enabled: false,
+        protocol: ForwardProtocol::Tcp,
+        local_port: port,
+        target_host: HOST.to_string(),
+        target_port: target.local_addr()?.port(),
+        proxy: String::new(),
+    };
+    w.run(Command::Forwards(before.clone(), vec![item.clone()]))?;
+    assert_eq!(w.state.network.forwards, [item.clone()]);
+    w.backup(Backup::List)?;
+    assert!(w.backups.is_empty(), "a draft should not reload the core");
+    item.enabled = true;
+    w.rejected(Command::Forwards(w.state.clone(), vec![item.clone()]))?;
+    w.backup(Backup::List)?;
+    assert!(w.backups.is_empty(), "a preflight failure rotated backups");
+    drop(held);
+    w.rejected(Command::Forwards(before, vec![item.clone()]))?;
+    let mut n = w.state.network.clone();
+    n.forwards[0].enabled = true;
+    w.rejected(Command::Network(Box::new(n)))?;
+    assert!(TcpListener::bind((HOST, port)).is_ok());
+    let approved = w.state.clone();
+    w.run(Command::Forwards(approved.clone(), vec![item.clone()]))?;
+    w.rejected(Command::Forwards(approved, Vec::new()))?;
+    w.rejected(Command::Restore(Box::new((*w.state).clone())))?;
+    assert_eq!(w.state.network.forwards, [item.clone()]);
+    assert!(TcpListener::bind((HOST, port)).is_err());
+    w.backup(Backup::Create)?;
+    let name = w
+        .backups
+        .iter()
+        .find(|name| !name.contains("auto-"))
+        .context("manual backup")?
+        .clone();
+    w.backup(Backup::Restore(name))?;
+    let restored = w.restored.take().context("missing preview")?;
+    assert!(!restored.network.forwards[0].enabled);
+    w.run(Command::Restore(restored))?;
+    assert_eq!(w.core.pid, pid);
+    assert!(TcpListener::bind((HOST, port)).is_ok());
+    item.enabled = false;
+    assert_eq!(w.reopen()?.network.forwards, [item]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
+fn forwarding_requests_can_be_revoked_while_the_core_is_unavailable() -> Result<()> {
+    use jetclash::data::{ForwardProtocol, PortForward};
+    let mut w = Session::start(vec![])?;
+    let target = TcpListener::bind((HOST, 0))?;
+    let first = TcpListener::bind((HOST, 0))?;
+    let second = TcpListener::bind((HOST, 0))?;
+    let mut entries = Vec::new();
+    for socket in [&first, &second] {
+        entries.push(PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Tcp,
+            local_port: socket.local_addr()?.port(),
+            target_host: HOST.to_string(),
+            target_port: target.local_addr()?.port(),
+            proxy: "DIRECT".into(),
+        });
+    }
+    drop((first, second));
+    w.run(Command::Forwards(w.state.clone(), entries.clone()))?;
+    w.run(Command::Stop)?;
+    let _held = TcpListener::bind((HOST, entries[0].local_port))?;
+    entries[1].enabled = false;
+    w.run(Command::Forwards(w.state.clone(), entries.clone()))?;
+    let updates = w.root.path().join("core-updates");
+    fs::create_dir_all(&updates)?;
+    fs::write(updates.join("selection.json"), b"invalid")?;
+    entries.remove(0);
+    w.run(Command::Forwards(w.state.clone(), entries.clone()))?;
+    assert!(!w.core.running);
+    assert_eq!(w.reopen()?.network.forwards, entries);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
+fn rejected_changes_preserve_in_flight_refresh() -> Result<()> {
+    let feed = Feed::bind()?;
+    let mut w = Session::start(vec![feed.remote("Original")?])?;
+    let pid = w.core.pid;
+    let ticket = w.client.send(Command::Update(Some(w.state.active)))?;
+    let pending = feed.request()?;
+    let original = w.state.clone();
+    let mut invalid = original.active().clone();
+    invalid.yaml = INVALID.into();
+    w.rejected(Command::Edit {
+        previous: Box::new(original.active().clone()),
+        profile: Box::new(invalid),
+    })?;
+    let blocked = w.root.path().join("backups");
+    fs::write(&blocked, b"blocked")?;
+    w.rejected(edit(original.active(), "Blocked"))?;
+    w.rejected(Command::Restore(Box::new((*original).clone())))?;
+    fs::remove_file(blocked)?;
+    assert_eq!(w.core.pid, pid);
+    assert_eq!(w.live("Original")?, "DIRECT");
+    respond(pending, 200, &yaml("Fresh"), 2)?;
+    w.finish(ticket)?.map_err(anyhow::Error::msg)?;
+    assert_eq!(w.live("Fresh")?, "DIRECT");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
 fn active_edit_backs_up_previous_state_until_disabled() -> Result<()> {
     let mut w = Session::start(vec![])?;
     assert!(w.state.preferences.backup_on_change);
     assert_eq!(w.state.preferences.auto_backup_hours, 0);
-    let original = w.state.encode()?;
+    let mut portable = (*w.state).clone();
+    portable.network.controller_secret.clear();
+    let original = portable.encode()?;
+    let mut invalid = w.state.active().clone();
+    invalid.yaml = INVALID.into();
+    w.rejected(Command::Edit {
+        previous: Box::new(w.state.active().clone()),
+        profile: Box::new(invalid),
+    })?;
+    w.backup(Backup::List)?;
+    assert!(w.backups.is_empty(), "a rejected profile rotated backups");
     w.run(edit(w.state.active(), "Protected"))?;
     assert_eq!(w.live("Protected")?, "DIRECT");
     w.backup(Backup::List)?;
@@ -910,12 +1208,17 @@ fn local_restore_requires_confirmation_and_backs_up_previous_state() -> Result<(
     let saved = w.state.encode()?;
     w.run(edit(w.state.active(), "Modified"))?;
     let before = w.state.encode()?;
+    let mut portable = (*w.state).clone();
+    portable.network.controller_secret.clear();
+    let archived = portable.encode()?;
     let published = w.published;
     w.backup(Backup::Restore(name))?;
-    let candidate = w.restored.take().context("missing preview")?;
+    let mut candidate = w.restored.take().context("missing preview")?;
     assert_eq!(published, w.published);
     assert!(candidate.encode()? == saved && w.state.encode()? == before);
     assert_eq!(w.live("Modified")?, "DIRECT");
+    // The controller secret may have changed between preview and approval.
+    candidate.network.controller_secret = Uuid::new_v4().simple().to_string();
     w.run(Command::Restore(candidate))?;
     assert_eq!(w.live("Route")?, "DIRECT");
     w.backup(Backup::List)?;
@@ -924,7 +1227,7 @@ fn local_restore_requires_confirmation_and_backs_up_previous_state() -> Result<(
     assert!(
         w.backups
             .iter()
-            .any(|name| local.restore(name).is_ok_and(|data| data == before))
+            .any(|name| local.restore(name).is_ok_and(|data| data == archived))
     );
     let broken = local.create(b"not-json")?;
     w.rejected(Command::Backup {
@@ -947,6 +1250,9 @@ fn failed_disk_commits_roll_back_live_routing_and_profile() -> Result<()> {
     fs::create_dir(&route)?;
     w.rejected(Command::Mode(Mode::Direct))?;
     assert_eq!(w.api().mode()?, "rule");
+    w.api().set_log_level("error")?;
+    w.rejected(Command::LogLevel("debug".into()))?;
+    assert_eq!(w.api().config()?.log_level, "error");
     w.rejected(select("Route", "REJECT"))?;
     assert_eq!(w.live("Route")?, "DIRECT");
     assert!(w.selections.is_empty());

@@ -48,19 +48,83 @@ fn recover_plan(plan: &Plan, stage: impl FnOnce(&Plan) -> Result<Applied>) -> Re
     }
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Committed,
+    Restored(anyhow::Error),
     Rejected(anyhow::Error),
     Uncertain(anyhow::Error),
+}
+
+/// A lightweight PATCH/PUT and its readback share a single verified process.
+/// A failed disk commit may roll back only on that exact same process.
+pub(super) fn change_route(
+    confirm: impl Fn() -> Result<()>,
+    apply: impl FnOnce() -> Result<()>,
+    save: impl FnOnce() -> Result<()>,
+    rollback: impl FnOnce() -> Result<()>,
+) -> Outcome {
+    if let Err(error) = confirm() {
+        return Outcome::Rejected(error);
+    }
+    let result = apply();
+    if let Err(error) = confirm() {
+        return Outcome::Uncertain(error);
+    }
+    match result.and_then(|()| save()) {
+        Ok(()) => Outcome::Committed,
+        Err(error) => match with_confirmed_core(confirm, rollback) {
+            Ok(()) => Outcome::Restored(error),
+            Err(recovery) => Outcome::Uncertain(
+                error.context(format!("恢复先前配置失败 · Recovery failed: {recovery:#}")),
+            ),
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Replay {
+    Profile,
+    Rollback,
+}
+
+fn with_confirmed_core<T>(
+    confirm: impl Fn() -> Result<()>,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    confirm()?;
+    let value = operation()?;
+    confirm()?;
+    Ok(value)
+}
+
+fn restore_verified(
+    replay: Replay,
+    plan: &Plan,
+    confirm: impl Fn() -> Result<()>,
+    restore: impl FnOnce() -> Result<()>,
+    selections: impl FnOnce() -> Result<BTreeMap<String, String>>,
+) -> Result<()> {
+    with_confirmed_core(confirm, || {
+        restore()?;
+        // Profile choices can become obsolete. Rollback must reproduce the
+        // entire observed map, including the absence of automatic group pins.
+        if matches!(replay, Replay::Rollback) {
+            ensure!(
+                selections()? == plan.selected,
+                "恢复原代理节点失败 · Selection rollback failed"
+            );
+        }
+        Ok(())
+    })
 }
 
 fn change(
     previous: &Plan,
     next: &Plan,
-    mut apply: impl FnMut(&Plan) -> Result<Applied>,
+    mut apply: impl FnMut(&Plan, Replay) -> Result<Applied>,
     commit: impl FnOnce() -> Result<()>,
 ) -> Outcome {
-    let failed = match apply(next) {
+    let failed = match apply(next, Replay::Profile) {
         Ok(Applied::Unchanged(error)) => return Outcome::Rejected(error),
         Ok(Applied::Declined) => return Outcome::Rejected(anyhow::anyhow!(STOP_FIRST)),
         Ok(Applied::Loaded) => match commit() {
@@ -71,11 +135,14 @@ fn change(
     };
     // An ambiguous transport failure may have committed the new config to
     // the service watchdog even if the running core still uses the old one.
-    match apply(previous) {
+    match apply(previous, Replay::Rollback) {
         Ok(Applied::Loaded) => {
-            Outcome::Rejected(failed.context("已保留先前配置 · Previous configuration restored"))
+            Outcome::Restored(failed.context("已保留先前配置 · Previous configuration restored"))
         }
-        Ok(Applied::Declined | Applied::Unchanged(_)) | Err(_) => Outcome::Uncertain(failed),
+        Ok(Applied::Unchanged(error)) | Err(error) => Outcome::Uncertain(
+            failed.context(format!("恢复先前配置失败 · Recovery failed: {error:#}")),
+        ),
+        Ok(Applied::Declined) => Outcome::Uncertain(failed),
     }
 }
 
@@ -136,12 +203,13 @@ impl Live {
             let status = self.api.config()?;
             if needs_restage(&self.plan, &status) {
                 let previous = self.plan.clone();
-                return recover_plan(&previous, |plan| self.stage_verified(plan));
+                return recover_plan(&previous, |plan| self.stage_verified(plan, Replay::Profile));
             }
             self.verify_config(&self.plan, &status)?;
-            session.confirm_core()?;
-            self.restore_selection(&self.plan);
-            session.confirm_core()
+            with_confirmed_core(
+                || session.confirm_core(),
+                || self.api.restore_selections(&self.plan.selected),
+            )
         });
         self.control = control;
         match &result {
@@ -155,14 +223,14 @@ impl Live {
         result
     }
 
-    fn stage(&mut self, plan: &Plan) -> Result<Applied> {
+    fn stage(&mut self, plan: &Plan, replay: Replay) -> Result<Applied> {
         if let Err(error) = plan.rules.ensure_files() {
             return Ok(Applied::Unchanged(error));
         }
-        self.stage_verified(plan)
+        self.stage_verified(plan, replay)
     }
 
-    fn stage_verified(&mut self, plan: &Plan) -> Result<Applied> {
+    fn stage_verified(&mut self, plan: &Plan, replay: Replay) -> Result<Applied> {
         use jetclash_service::Stage;
         let Process::Service(session) = &self.process else {
             return Ok(Applied::Unchanged(anyhow::anyhow!(
@@ -182,8 +250,13 @@ impl Live {
         session.confirm_core()?;
         self.api.reload_staged(&path)?;
         self.verify(plan)?;
-        self.restore_selection(plan);
-        session.confirm_core()?;
+        restore_verified(
+            replay,
+            plan,
+            || session.confirm_core(),
+            || self.api.restore_selections(&plan.selected),
+            || self.api.selections(),
+        )?;
         self.tun = Some(plan.net.tun);
         Ok(Applied::Loaded)
     }
@@ -209,19 +282,20 @@ impl Mihomo {
     pub(crate) fn set_service_tun(&mut self, state: &State, enabled: bool) -> Result<()> {
         let mut session = state.clone();
         session.network.tun = enabled;
-        self.apply_service(&session, None, || Ok(()))
+        self.apply_service(&session, None, || Ok(()), || Ok(()))
     }
 
     pub(super) fn apply_service(
         &mut self,
         state: &State,
         approval: Option<&crate::rules::Approval>,
+        before_change: impl FnOnce() -> Result<()>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         self.check_lease()?;
         self.check_alive()?;
         let live = self.live.as_mut().context("Missing live core")?;
-        let previous = live.plan.clone();
+        let mut previous = live.plan.clone();
         ensure!(
             previous.service && live.control == Control::Ready,
             STOP_FIRST
@@ -237,16 +311,40 @@ impl Mihomo {
         )?;
         ensure!(compatible(&previous, &next), STOP_FIRST);
         next.validate()?;
-        match change(&previous, &next, |plan| live.stage(plan), commit) {
+        let Process::Service(session) = &live.process else {
+            bail!("Missing service session");
+        };
+        with_confirmed_core(
+            || session.confirm_core(),
+            || previous.capture_route(&live.api),
+        )
+        .inspect_err(|_| {
+            live.control = Control::Recheck;
+            live.tun = None;
+        })?;
+        before_change()?;
+        match change(
+            &previous,
+            &next,
+            |plan, replay| live.stage(plan, replay),
+            commit,
+        ) {
             Outcome::Committed => {
                 live.plan = next;
                 Ok(())
+            }
+            Outcome::Restored(error) => {
+                live.plan = previous;
+                Err(error)
             }
             Outcome::Rejected(error) => Err(error),
             Outcome::Uncertain(error) => Err(self.failed_service(error)),
         }
     }
 }
+
+#[cfg(test)]
+mod selection_tests;
 
 #[cfg(test)]
 mod tests {
@@ -460,7 +558,7 @@ mod tests {
         let result = change(
             &old,
             &new,
-            |plan| {
+            |plan, _| {
                 assert!(plan.net.tun, "unexpected rollback");
                 Ok(Applied::Unchanged(anyhow::anyhow!("asset validation")))
             },
@@ -470,7 +568,7 @@ mod tests {
         let result = change(
             &old,
             &new,
-            |plan| {
+            |plan, _| {
                 if plan.net.tun {
                     bail!("lost stage reply")
                 }
@@ -504,7 +602,7 @@ mod tests {
         let result = change(
             &old,
             &new,
-            |_| {
+            |_, _| {
                 attempts += 1;
                 Ok(Applied::Declined)
             },
@@ -522,7 +620,7 @@ mod tests {
             let result = change(
                 &old,
                 &new,
-                |p| {
+                |p, _| {
                     calls.push(p.net.tun);
                     ensure!(!(p.net.tun && fail_apply), "unverified");
                     Ok(Applied::Loaded)
@@ -532,10 +630,10 @@ mod tests {
                     bail!("disk full")
                 },
             );
-            assert!(matches!(result, Outcome::Rejected(_)));
+            assert!(matches!(result, Outcome::Restored(_)));
             assert_eq!(calls, [true, false]);
         }
-        let result = change(&old, &new, |_| bail!("no reply"), || panic!());
+        let result = change(&old, &new, |_, _| bail!("no reply"), || panic!());
         assert!(matches!(result, Outcome::Uncertain(_)));
     }
 }

@@ -62,18 +62,6 @@ pub(super) fn same_delay_sources(old: &[Group], new: &[Group]) -> bool {
     old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.same_delay_source(b))
 }
 
-fn rollback_target(current: &Group) -> Result<Option<&str>> {
-    if current.pinned || crate::controller::is_selector(&current.kind) {
-        ensure!(
-            !current.now.is_empty(),
-            "请刷新代理组 · Refresh group before switching"
-        );
-        Ok(Some(&current.now))
-    } else {
-        Ok(None)
-    }
-}
-
 impl Worker {
     pub(super) fn port(&self) -> Option<u16> {
         self.runtime.status().usable_port()
@@ -177,6 +165,10 @@ impl Worker {
         self.lists(true);
     }
     pub(super) fn route_changed(&mut self) {
+        if self.runtime.status().control_unavailable {
+            self.refresh_status();
+            return;
+        }
         self.advance_route();
         if !self.last_status.running {
             return;
@@ -203,14 +195,11 @@ impl Worker {
         if mode == previous {
             return Ok(());
         }
-        let result = self
+        if let Err(err) = self
             .runtime
-            .set_mode(mode)
-            .and_then(|()| self.store.save_routing(&next));
-        if let Err(err) = result {
-            let rollback = self.runtime.set_mode(previous);
-            self.route_changed();
-            rollback.context("恢复原代理模式失败 · Mode rollback failed")?;
+            .commit_mode(mode, || self.store.save_routing(&next))
+        {
+            self.routing_failed();
             return Err(err);
         }
         self.cleanup_all();
@@ -218,20 +207,24 @@ impl Worker {
         self.route_changed();
         Ok(())
     }
+    fn routing_failed(&mut self) {
+        let status = self.runtime.status();
+        if status.control_unavailable || (self.last_status.running && !status.running) {
+            self.publish_status(status);
+        } else {
+            self.route_changed();
+        }
+    }
     pub(super) fn log_level(&mut self, level: String) -> Result<()> {
         let mut next = (*self.state).clone();
         next.network.log_level = level;
         next.network.validate()?;
-        self.runtime.set_log_level(&next.network.log_level)?;
-        if let Err(err) = self.store.save_routing(&next) {
-            self.runtime.set_log_level(&self.state.network.log_level)?;
-            return Err(err);
-        }
+        self.runtime
+            .commit_log_level(&next.network.log_level, || self.store.save_routing(&next))?;
         self.publish(next);
         Ok(())
     }
     pub(super) fn select(&mut self, group: String, node: Option<String>) -> Result<()> {
-        let api = self.runtime.api()?;
         let current = self
             .groups
             .iter()
@@ -249,28 +242,23 @@ impl Worker {
         } else {
             profile.selected.remove(&group);
         }
-        let restore = rollback_target(current)?;
-        let change = match &node {
-            Some(name) => api.select(&group, name),
-            None => api.unpin(&group),
+        let effective = match self
+            .runtime
+            .commit_selection(&group, node.as_deref(), || self.store.save_routing(&next))
+        {
+            Ok(effective) => effective,
+            Err(err) => {
+                self.routing_failed();
+                return Err(err);
+            }
         };
-        if let Err(err) = change.and_then(|()| self.store.save_routing(&next)) {
-            let rollback = match restore {
-                Some(name) => api.select(&group, name),
-                None => api.unpin(&group),
-            };
-            self.route_changed();
-            rollback.context("恢复原代理节点失败 · Selection rollback failed")?;
-            return Err(err);
-        }
         let previous = cleanup::previous_target(
             next.preferences.close_on_switch,
-            &current.now,
+            &effective,
             node.as_deref(),
         );
-        self.runtime.remember(group.clone(), node.clone());
-        // A second click can arrive before the new Groups response. Its
-        // rollback target must be the most recently committed selection.
+        // A second click can arrive before the new Groups response. Keep
+        // the previous-chain cleanup target current in the meantime.
         if let Some(current) = Arc::make_mut(&mut self.groups)
             .iter_mut()
             .find(|g| g.name == group)
@@ -409,6 +397,12 @@ impl Worker {
         self.flush_delays();
         if self.last_schedule.elapsed() >= Duration::from_secs(5) {
             self.last_schedule = Instant::now();
+            if let Some((oversized, saturated)) = self.runtime.take_forward_drops() {
+                self.log(
+                    Level::Warning,
+                    &format!("UDP forwarding drops: oversized={oversized}, capacity={saturated}"),
+                );
+            }
             self.schedule();
         }
         if let Some(at) = self.retry
@@ -462,6 +456,9 @@ impl Worker {
         }
         if status.control_unavailable {
             return;
+        }
+        if let Some(instance) = status.instance {
+            self.recheck_forwards(instance);
         }
         let interval = if self.low_activity() { 30 } else { 5 };
         if self.last_adapter.elapsed() >= Duration::from_secs(interval) {
@@ -660,33 +657,18 @@ mod selection_tests {
             ..Group::default()
         };
         group.record_selection(Some("old".into()));
-        assert_eq!(rollback_target(&group).unwrap(), Some("old"));
+        assert!(group.pinned);
         group.record_selection(None);
         assert!(!group.pinned);
-        assert_eq!(rollback_target(&group).unwrap(), None);
         assert_eq!(
             cleanup::previous_target(true, &group.now, Some("new")),
             None
         );
         group.record_selection(Some("new".into()));
-        assert_eq!(rollback_target(&group).unwrap(), Some("new"));
+        assert!(group.pinned);
         assert_eq!(
             cleanup::previous_target(true, &group.now, Some("next")).as_deref(),
             Some("new")
         );
-    }
-
-    #[test]
-    fn both_selector_spellings_restore_the_previous_node_without_a_pin() {
-        for kind in ["Select", "sElEcToR"] {
-            let mut group = Group {
-                kind: kind.into(),
-                now: "previous".into(),
-                ..Group::default()
-            };
-            assert_eq!(rollback_target(&group).unwrap(), Some("previous"));
-            group.record_selection(None);
-            assert!(rollback_target(&group).is_err());
-        }
     }
 }

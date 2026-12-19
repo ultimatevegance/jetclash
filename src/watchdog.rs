@@ -37,6 +37,21 @@ impl Managed {
         self.supervisor.try_wait()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn adopt_config(&mut self, file: &std::fs::File) -> anyhow::Result<()> {
+        let receipt = platform::receipt(&file.metadata()?)?;
+        let channel = self.lifetime.as_mut().context("Missing lifetime channel")?;
+        match platform::exchange(channel, &receipt) {
+            Ok(true) => Ok(()),
+            Ok(false) => anyhow::bail!("Supervisor rejected runtime configuration identity"),
+            Err(error) => {
+                // A late reply must never acknowledge a subsequent rollback.
+                drop(self.lifetime.take());
+                Err(error.context("Lost supervisor configuration acknowledgement"))
+            }
+        }
+    }
+
     pub fn stop(&mut self) -> Result<()> {
         drop(self.lifetime.take());
         self.supervisor.wait()?;
@@ -50,7 +65,7 @@ impl Drop for Managed {
     }
 }
 
-fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
+fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata)> {
     // The launcher and child must inspect the receipt for this exact data
     // directory, including when libtest uses an isolated temporary store.
     let (bin, _) = resources(root)?;
@@ -78,7 +93,7 @@ fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf)> {
             "Unsafe managed engine permissions"
         );
     }
-    Ok((bin, dir.canonicalize()?))
+    Ok((bin, dir.canonicalize()?, config))
 }
 
 // Integration tests link the library without cfg(test) and libtest owns their
@@ -110,7 +125,7 @@ pub fn spawn(bin: &Path, dir: &Path) -> Result<Managed> {
         supervisor.arg(SWITCH);
         Store::location()?
     };
-    let (expected, runtime) = engine_paths(&root)?;
+    let (expected, runtime, _) = engine_paths(&root)?;
     ensure!(
         bin == expected && dir == runtime,
         "Unexpected managed engine location"
@@ -131,39 +146,184 @@ pub fn dispatch() -> Result<bool> {
     Ok(true)
 }
 
-fn engine_command() -> Result<Command> {
-    let (bin, dir) = engine_paths(&Store::location()?)?;
-    let mut cmd = Command::new(bin);
-    // Keep -d/-f and safe-path policy aligned with runtime::mihomo::command.
-    // The wrapper never writes, removes or repairs any runtime files.
-    cmd.current_dir(&dir)
-        .arg("-d")
-        .arg(&dir)
-        .arg("-f")
-        .arg(dir.join("config.yaml"))
-        .env_remove("SKIP_SAFE_PATH_CHECK")
-        .env_remove("SAFE_PATHS")
-        .env_remove("CLASH_HOME_DIR")
-        .env_remove("CLASH_CONFIG_FILE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    Ok(cmd)
+fn engine_command() -> Result<(Command, fs::Metadata)> {
+    let (bin, dir, config) = engine_paths(&Store::location()?)?;
+    let mut cmd = crate::runtime::engine_process(&bin, &dir, &dir.join("config.yaml"));
+    cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    Ok((cmd, config))
 }
+
+#[cfg(all(unix, test))]
+mod cleanup_tests;
 
 #[cfg(unix)]
 mod platform {
     use super::*;
     use std::{
+        fs::File,
         io::{Read, Write},
         os::{
-            fd::{AsFd, AsRawFd, OwnedFd},
-            unix::{net::UnixStream, process::CommandExt},
+            fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+            unix::{
+                fs::{MetadataExt, OpenOptionsExt},
+                net::UnixStream,
+                process::CommandExt,
+            },
         },
         sync::atomic::{AtomicBool, Ordering},
     };
 
     pub(super) type Lifetime = UnixStream;
+
+    // Same executable at both ends. No paths, file contents or variable lengths.
+    const PREFIX: &[u8; 8] = b"JCLFILE1";
+    type Receipt = [u8; 48];
+    const IO_TIMEOUT: Duration = Duration::from_secs(1);
+
+    pub(super) fn receipt(meta: &fs::Metadata) -> Result<Receipt> {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        ensure!(
+            meta.is_file() && meta.uid() == uid && meta.nlink() == 1 && meta.mode() & 0o077 == 0,
+            "Unsafe runtime configuration"
+        );
+        let mut bytes = [0; 48];
+        bytes[..8].copy_from_slice(PREFIX);
+        bytes[8..16].copy_from_slice(&meta.dev().to_ne_bytes());
+        bytes[16..24].copy_from_slice(&meta.ino().to_ne_bytes());
+        bytes[24..32].copy_from_slice(&meta.len().to_ne_bytes());
+        bytes[32..40].copy_from_slice(&meta.ctime().to_ne_bytes());
+        bytes[40..].copy_from_slice(&meta.ctime_nsec().to_ne_bytes());
+        Ok(bytes)
+    }
+
+    pub(super) fn exchange(control: &mut UnixStream, bytes: &Receipt) -> Result<bool> {
+        control.set_write_timeout(Some(IO_TIMEOUT))?;
+        control.set_read_timeout(Some(IO_TIMEOUT))?;
+        ensure!(control.write(bytes)? == bytes.len(), "Short identity write");
+        let mut ack = [0];
+        control.read_exact(&mut ack)?;
+        ensure!(ack[0] <= 1, "Invalid supervisor acknowledgement");
+        Ok(ack[0] == 1)
+    }
+
+    // Pin the last authenticated inode through wait(). A replacement needs
+    // its own receipt from the desktop's still-open persist() result.
+    pub(super) struct LaunchFile {
+        directory: File,
+        config: File,
+        identity: Receipt,
+        lock: File,
+    }
+
+    fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    }
+
+    fn open_root(dir: &Path) -> Result<File> {
+        ensure!(dir.file_name().is_some_and(|n| n == "runtime"));
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir.parent().context("Missing application root")?)
+            .context("Cannot open application root")
+    }
+
+    fn open_at(dir: &File, name: &std::ffi::CStr, extra: i32) -> io::Result<File> {
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | extra;
+        // SAFETY: the directory and constant C string outlive the call. Only
+        // a successful open transfers ownership of a fresh descriptor.
+        unsafe {
+            let fd = libc::openat(dir.as_raw_fd(), name.as_ptr(), flags);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(File::from_raw_fd(fd))
+        }
+    }
+
+    impl LaunchFile {
+        pub(super) fn pin(dir: &Path, original: fs::Metadata) -> Result<Option<Self>> {
+            let root = open_root(dir)?;
+            let lock = match open_at(&root, c"app.lock", 0) {
+                Ok(lock) => lock,
+                // Store-less launches can never acquire cleanup authority later.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let directory = open_at(&root, c"runtime", libc::O_DIRECTORY)?;
+            let config = open_at(&directory, c"config.yaml", 0)?;
+            let meta = lock.metadata()?;
+            ensure!(meta.is_file() && meta.nlink() == 1 && meta.uid() == original.uid());
+            let identity = receipt(&original)?;
+            ensure!(identity == receipt(&config.metadata()?)?);
+            Ok(Some(Self {
+                directory,
+                config,
+                identity,
+                lock,
+            }))
+        }
+
+        fn check_location(&self, dir: &Path) -> Result<()> {
+            let root = open_root(dir)?;
+            let lock = open_at(&root, c"app.lock", 0)?.metadata()?;
+            ensure!(lock.nlink() == 1 && same(&lock, &self.lock.metadata()?));
+            let folder = open_at(&root, c"runtime", libc::O_DIRECTORY)?.metadata()?;
+            // SAFETY: geteuid has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            ensure!(
+                same(&folder, &self.directory.metadata()?)
+                    && folder.mode() & 0o077 == 0
+                    && folder.uid() == uid
+                    && lock.uid() == uid
+            );
+            Ok(())
+        }
+
+        pub(super) fn adopt(&mut self, dir: &Path, identity: Receipt) -> Result<()> {
+            self.check_location(dir)?;
+            let next = open_at(&self.directory, c"config.yaml", 0)?;
+            ensure!(receipt(&next.metadata()?)? == identity);
+            self.config = next;
+            self.identity = identity;
+            Ok(())
+        }
+
+        pub(super) fn retire(self, dir: &Path) -> Result<()> {
+            // Store owns this lock throughout normal operation. Never wait for
+            // it: a live desktop may itself be waiting for the supervisor.
+            self.lock.try_lock()?;
+            self.check_location(dir)?;
+            let now = self.config.metadata()?;
+            ensure!(receipt(&now)? == self.identity);
+            let fd = self.directory.as_raw_fd();
+            let mut current = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: pinned directory, fixed basename, valid stat storage.
+            // Do not open or follow a replacement (including a FIFO or link).
+            unsafe {
+                if libc::fstatat(
+                    fd,
+                    c"config.yaml".as_ptr(),
+                    current.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) != 0
+                {
+                    return Err(io::Error::last_os_error().into());
+                }
+                let current = current.assume_init();
+                // dev_t and ino_t widths differ across Darwin and Linux.
+                #[allow(clippy::unnecessary_cast)]
+                let matches =
+                    current.st_dev as u64 == now.dev() && current.st_ino as u64 == now.ino();
+                ensure!(matches);
+                if libc::unlinkat(fd, c"config.yaml".as_ptr(), 0) != 0 {
+                    return Err(io::Error::last_os_error().into());
+                }
+            }
+            Ok(())
+        }
+    }
 
     static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -294,7 +454,9 @@ mod platform {
                 );
             }
         }
-        let mut cmd = engine_command()?;
+        let (mut cmd, config) = engine_command()?;
+        let dir = cmd.get_current_dir().context("Missing runtime directory")?;
+        let launch = LaunchFile::pin(dir, config)?;
         #[cfg(target_os = "linux")]
         // SAFETY: the post-fork closure only uses async-signal-safe system
         // calls. Recheck the parent after arming to cover death during fork.
@@ -310,10 +472,10 @@ mod platform {
                 Ok(())
             });
         }
-        supervise(control, &mut cmd)
+        supervise(control, &mut cmd, launch)
     }
 
-    fn disconnected(control: &UnixStream, timeout_ms: i32) -> io::Result<bool> {
+    fn readable(control: &UnixStream, timeout_ms: i32) -> io::Result<bool> {
         let mut fd = libc::pollfd {
             fd: control.as_raw_fd(),
             events: libc::POLLIN,
@@ -327,26 +489,68 @@ mod platform {
                 return Err(error);
             }
         }
-        // EOF, a channel error, or *any* incoming data requests shutdown.
         Ok(n > 0 || STOP.load(Ordering::Relaxed))
     }
 
-    fn supervise(mut control: UnixStream, cmd: &mut Command) -> Result<()> {
-        ensure!(
-            !disconnected(&control, 0)?,
-            "Supervisor parent disconnected"
-        );
+    // One deadline for the whole frame. Darwin may reject setsockopt after
+    // peer shutdown; poll for fragments and let read observe EOF directly.
+    pub(super) fn receive(
+        control: &mut UnixStream,
+        dir: &Path,
+        launch: &mut Option<LaunchFile>,
+    ) -> Result<bool> {
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let mut bytes = [0; 48];
+        let mut used = 0;
+        while used < bytes.len() {
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .context("Incomplete identity")?;
+            ensure!(
+                readable(control, left.as_millis().max(1) as i32)? && !STOP.load(Ordering::Relaxed),
+                "Incomplete identity"
+            );
+            let n = control.read(&mut bytes[used..])?;
+            if n == 0 {
+                ensure!(used == 0, "Truncated identity");
+                return Ok(false);
+            }
+            used += n;
+        }
+        ensure!(bytes.starts_with(PREFIX), "Invalid identity frame");
+        let accepted = launch
+            .as_mut()
+            .is_none_or(|file| file.adopt(dir, bytes).is_ok());
+        control.write_all(&[u8::from(accepted)])?;
+        Ok(true)
+    }
+
+    fn supervise(
+        mut control: UnixStream,
+        cmd: &mut Command,
+        mut launch: Option<LaunchFile>,
+    ) -> Result<()> {
+        ensure!(!readable(&control, 0)?, "Supervisor parent disconnected");
+        control.set_write_timeout(Some(IO_TIMEOUT))?;
         let mut child = cmd.spawn().context("Failed to start bundled engine")?;
         let result = (|| -> Result<()> {
             control.write_all(&child.id().to_ne_bytes())?;
-            while !disconnected(&control, 250)? {
-                if child.try_wait()?.is_some() {
+            let dir = cmd.get_current_dir().context("Missing runtime directory")?;
+            loop {
+                let input = readable(&control, 250)?;
+                if STOP.load(Ordering::Relaxed)
+                    || child.try_wait()?.is_some()
+                    || (input && !receive(&mut control, dir, &mut launch)?)
+                {
                     break;
                 }
             }
             Ok(())
         })();
         stop_owned(&mut child)?;
+        if let (Some(launch), Some(dir)) = (launch, cmd.get_current_dir()) {
+            let _ = launch.retire(dir);
+        }
         result
     }
 
@@ -408,12 +612,37 @@ mod platform {
             let (mut app, helper) = UnixStream::pair()?;
             app.set_read_timeout(Some(START_TIMEOUT))?;
             let mut cmd = fixture(scratch.path());
-            let worker = thread::spawn(move || supervise(helper, &mut cmd));
+            let worker = thread::spawn(move || supervise(helper, &mut cmd, None));
             let mut id = [0; 4];
             app.read_exact(&mut id)?;
             assert_ne!(u32::from_ne_bytes(id), 0);
             drop(app);
             worker.join().unwrap()?;
+            Ok(())
+        }
+
+        #[test]
+        fn disconnect_retires_acknowledged_reload() -> Result<()> {
+            let scratch = tempfile::tempdir()?;
+            let dir = scratch.path().join("runtime");
+            crate::data::private_dir(&dir)?;
+            let owner = File::create(scratch.path().join("app.lock"))?;
+            owner.try_lock()?;
+            let path = dir.join("config.yaml");
+            crate::data::atomic_write(&path, b"initial")?;
+            let pinned = LaunchFile::pin(&dir, fs::symlink_metadata(&path)?)?;
+            let (mut app, helper) = UnixStream::pair()?;
+            app.set_read_timeout(Some(START_TIMEOUT))?;
+            let mut cmd = fixture(&dir);
+            let worker = thread::spawn(move || supervise(helper, &mut cmd, pinned));
+            app.read_exact(&mut [0; 4])?;
+            let next = tempfile::NamedTempFile::new_in(&dir)?.persist(&path)?;
+            assert!(exchange(&mut app, &receipt(&next.metadata()?)?)?);
+            assert!(path.is_file());
+            drop(owner);
+            drop(app);
+            worker.join().unwrap()?;
+            assert!(!path.try_exists()?);
             Ok(())
         }
 
@@ -448,7 +677,7 @@ mod platform {
             let scratch = tempfile::tempdir()?;
             let (app, helper) = UnixStream::pair()?;
             drop(app);
-            assert!(supervise(helper, &mut fixture(scratch.path())).is_err());
+            assert!(supervise(helper, &mut fixture(scratch.path()), None).is_err());
             Ok(())
         }
     }
@@ -608,6 +837,7 @@ mod platform {
         stdin.read_exact(&mut gate)?;
         ensure!(&gate == GATE, "Invalid supervisor gate");
         engine_command()?
+            .0
             .creation_flags(NO_WINDOW)
             .spawn()?
             .wait()?;

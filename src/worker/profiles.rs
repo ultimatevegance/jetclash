@@ -292,52 +292,21 @@ impl Worker {
                     );
                     Ok(current)
                 };
-                let previous = target()?;
+                target()?;
                 let mut next = (*self.state).clone();
                 let profile = next.profile_mut(id)?;
                 profile.chain = Some(hops);
                 profile.selected.insert(group.clone(), exit.clone());
-                // Runtime selection restoration is best effort. Check the
-                // actual exit before save so apply can roll back both changes.
-                let mut applied = false;
-                let result = self.commit_checked(next, true, false, None, || {
-                    applied = true;
+                // Check the effective exit as well as the pin. The runtime
+                // restores all previous selections before resuming traffic.
+                self.commit_checked(next, true, Change::Edit, None, || {
                     let live = target()?;
                     ensure!(
                         live.now == exit && (live.pinned || is_selector(&live)),
                         "代理链出口未生效 · Chain exit selection failed"
                     );
                     Ok(())
-                });
-                if let Err(error) = result {
-                    if applied {
-                        // Mihomo caches manual selections independently of the
-                        // document, even when the old plan had no saved pin.
-                        let rollback = (|| -> Result<()> {
-                            if previous.pinned || is_selector(&previous) {
-                                api.select(&group, &previous.now)?;
-                                let restored = target()?;
-                                ensure!(
-                                    restored.now == previous.now
-                                        && (restored.pinned || is_selector(&restored)),
-                                    "Previous exit unavailable"
-                                );
-                            } else {
-                                api.unpin(&group)?;
-                                ensure!(!target()?.pinned, "Previous automatic route unavailable");
-                            }
-                            Ok(())
-                        })();
-                        // Discard reads initiated by the configuration rollback.
-                        self.route_changed();
-                        if let Err(reason) = rollback {
-                            return Err(error.context(format!(
-                                "代理节点恢复失败 · Selection rollback failed: {reason}"
-                            )));
-                        }
-                    }
-                    return Err(error);
-                }
+                })?;
                 self.emit(Event::Selection(group, Some(exit)));
             }
             Chain(id, hops) => {
@@ -369,25 +338,28 @@ impl Worker {
                 });
             }
             Backup { cloud, action } => return self.backup(ticket, cloud, action),
-            Restore(state) => {
+            Restore(mut state) => {
                 ensure!(
                     !self.runtime.status().service,
                     "请先停止独占服务 · Stop the exclusive service before reconfiguring"
                 );
                 ensure!(
-                    !state.network.tun && !state.network.allow_lan,
+                    !state.network.tun
+                        && !state.network.allow_lan
+                        && state.network.active_forwards().next().is_none(),
                     "Unsafe backup network settings"
                 );
                 ensure!(
                     !self.runtime.status().system,
                     "请先关闭系统代理 · Disable system proxy before restoring"
                 );
+                // Rebind at approval: the local credential can have changed
+                // while an asynchronous restore preview was open.
+                vault::keep_local_credentials(&mut state, &self.state);
                 // Matching global settings do not imply unchanged profiles.
                 // Validate before cancelling any in-flight subscription work.
                 crate::rules::check_inactive(&state)?;
-                // Even a restore with identical IDs supersedes queued work.
-                self.cancel_transfers();
-                self.commit(*state, true, true)?;
+                self.commit_checked(*state, true, Change::Restore, None, || Ok(()))?;
                 self.retry = None;
                 self.cooldown.clear();
                 self.emit(Event::Notice(
@@ -600,7 +572,7 @@ impl Worker {
             }
         }
         let hours = self.state.preferences.auto_backup_hours;
-        if !self.backups_busy
+        if self.backup_activity == BackupActivity::Idle
             && hours != 0
             && self
                 .backup_schedule
@@ -610,10 +582,11 @@ impl Worker {
             let local = vault::local(&self.store.root);
             let state = self.state.clone();
             match self.submit(0, Kind::ScheduledBackup, move || {
-                let snapshot = local.create_automatic(&state.encode()?, Automatic::Scheduled)?;
+                let snapshot =
+                    local.create_automatic(&vault::snapshot(&state)?, Automatic::Scheduled)?;
                 Ok(Output::ScheduledBackup(snapshot))
             }) {
-                Ok(_) => self.backups_busy = true,
+                Ok(_) => self.backup_activity = BackupActivity::Other,
                 Err(error) => {
                     self.record_backup(false);
                     self.done(0, Err(error));
@@ -650,19 +623,24 @@ impl Worker {
 
     fn backup(&mut self, ticket: u64, cloud: bool, action: Backup) -> Result<Dispatch> {
         ensure!(
-            !self.backups_busy,
+            self.backup_activity == BackupActivity::Idle,
             "正在处理备份 · Backup operation in progress"
         );
         let root = self.store.root.clone();
         let state = self.state.clone();
         let remote = self.remote.clone();
+        let deleting_local = !cloud && matches!(action, Backup::Delete(_));
         let dispatch = self.submit(ticket, Kind::Backup, move || {
             Ok(Output::Backup(
                 cloud,
                 vault::run(&root, remote, cloud, action, &state)?,
             ))
         })?;
-        self.backups_busy = true;
+        self.backup_activity = if deleting_local {
+            BackupActivity::DeletingLocal
+        } else {
+            BackupActivity::Other
+        };
         Ok(dispatch)
     }
     pub(super) fn vault_response(&mut self, cloud: bool, response: vault::Response) {
@@ -1170,6 +1148,7 @@ mod tests {
         let state = Arc::make_mut(&mut q.worker.state);
         state.profile_mut(q.id)?.source = None;
         state.preferences.auto_backup_hours = 1;
+        state.network.controller_secret = Uuid::new_v4().simple().to_string();
         let root = q.worker.store.root.clone();
         let blocked = root.join("backups");
         std::fs::write(&blocked, b"blocked")?;
@@ -1192,7 +1171,7 @@ mod tests {
             assert_eq!(kind, Kind::ScheduledBackup);
             assert_eq!(result.is_ok(), success);
             q.worker.finish(ticket, generation, kind, false, result);
-            assert!(!q.worker.backups_busy);
+            assert!(q.worker.backup_activity == BackupActivity::Idle);
             q.worker.schedule();
             assert!(q.jobs.is_empty());
             let mut schedule = vault::Schedule::load(&root);
@@ -1207,9 +1186,53 @@ mod tests {
         let state = (*q.worker.state).clone();
         q.worker.commit(state, false, true)?;
         let entries = vault::local(&root).list()?;
-        assert_eq!(entries.len(), 2);
-        assert!(entries[0].name.contains("-auto-pre-change-"));
-        assert!(entries[1].name.contains("-auto-scheduled-"));
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].name.contains("-auto-scheduled-"));
+        let archive = vault::local(&root).restore(&entries[0].name)?;
+        let mut portable = (*q.worker.state).clone();
+        assert!(!portable.network.controller_secret.is_empty());
+        portable.network.controller_secret.clear();
+        assert!(
+            archive == portable.encode()?,
+            "scheduled backup included local credentials"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn queued_local_delete_blocks_reuse_until_completion() -> Result<()> {
+        use jetclash_backup::Backups;
+        let mut q = Queue::new(false)?;
+        let local = vault::local(&q.worker.store.root);
+        let original = q.worker.state.encode()?;
+        let saved = local
+            .create_automatic(&original, Automatic::Scheduled)?
+            .entries?;
+        q.worker
+            .backup(1, false, Backup::Delete(saved[0].name.clone()))?;
+        let mut next = (*q.worker.state).clone();
+        next.profile_mut(q.id)?.source = None;
+        let error = q.worker.commit(next.clone(), false, true).unwrap_err();
+        assert!(error.to_string().contains("Backup operation in progress"));
+        assert_eq!(q.worker.state.encode()?, original);
+        q.jobs.try_recv()?();
+        let Message::Finish {
+            ticket,
+            generation,
+            kind,
+            result,
+            ..
+        } = q.messages.try_recv()?
+        else {
+            bail!("expected delete completion")
+        };
+        assert!(result.is_ok());
+        q.worker.finish(ticket, generation, kind, false, result);
+        assert!(local.list()?.is_empty());
+        q.worker.commit(next, false, true)?;
+        let entries = local.list()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(local.restore(&entries[0].name)?, original);
         Ok(())
     }
 
@@ -1221,7 +1244,7 @@ mod tests {
         state.preferences.auto_backup_hours = 1;
         q.jobs.close();
         q.worker.schedule();
-        assert!(!q.worker.backups_busy);
+        assert!(q.worker.backup_activity == BackupActivity::Idle);
         let schedule = vault::Schedule::load(&q.worker.store.root);
         assert!(!schedule.due(now(), 1));
         assert!(schedule.due(now() + 301, 1));

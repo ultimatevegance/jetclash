@@ -57,6 +57,57 @@ impl Batch {
 }
 
 impl Worker {
+    // Unlike user-requested chain cleanup, a retired inbound remains retired
+    // through subsequent hot reloads. Only a new process ends its lifetime.
+    pub(super) fn recheck_forwards(&mut self, instance: Uuid) {
+        if self.forward_cleanup.is_some() {
+            return;
+        }
+        let started = Instant::now();
+        let Some(scan) = self.runtime.retired_scan() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let job = Box::new(move || {
+            let _ = tx.send(Message::ForwardCleanup(instance, scan()));
+        });
+        if self.monitor.try_send(job).is_ok() {
+            self.forward_cleanup = Some((
+                instance,
+                Batch {
+                    started,
+                    ids: None,
+                    failures: 0,
+                },
+            ));
+        } else {
+            self.log(Level::Warning, "Forwarding cleanup queue full");
+        }
+    }
+
+    pub(super) fn forward_snapshot(&mut self, instance: Uuid, result: Result<Vec<String>>) {
+        let Some((owner, batch)) = &mut self.forward_cleanup else {
+            return;
+        };
+        if *owner != instance {
+            return;
+        }
+        match result {
+            Ok(ids) if !ids.is_empty() => batch.ids = Some(ids.into()),
+            Ok(_) => {
+                self.runtime.retired_clear(instance, batch.started);
+                self.forward_cleanup = None;
+            }
+            Err(_) => {
+                self.forward_cleanup = None;
+                self.log(
+                    Level::Warning,
+                    "Unable to recheck retired forwarding connections",
+                );
+            }
+        }
+    }
+
     pub(super) fn cleanup_all(&mut self) {
         if self.state.preferences.close_on_switch
             && let Ok(api) = self.runtime.api()
@@ -111,6 +162,29 @@ impl Worker {
     }
 
     pub(super) fn cleanup_step(&mut self) {
+        if self
+            .forward_cleanup
+            .as_ref()
+            .is_some_and(|(_, batch)| batch.ready())
+            && let Some((instance, mut batch)) = self.forward_cleanup.take()
+        {
+            if self.runtime.status().instance == Some(instance) {
+                let result = batch.step(|id| {
+                    self.runtime
+                        .api()?
+                        .close_with_timeout(Some(id), DELETE_TIMEOUT)
+                });
+                match result {
+                    Ok(true) => self.forward_cleanup = Some((instance, batch)),
+                    Ok(false) => (),
+                    Err(_) => self.log(
+                        Level::Warning,
+                        "Unable to close retired forwarding connections",
+                    ),
+                }
+            }
+            return;
+        }
         let Some(mut batch) = self.cleanup.take() else {
             return;
         };
@@ -199,8 +273,31 @@ mod tests {
         let (events, _rx) = async_channel::bounded(64);
         let (pool, _jobs) = async_channel::bounded(1);
         let mut worker = Worker::new(store, Arc::new(state), &client, events, pool.clone(), pool);
+        let retired = Uuid::new_v4();
+        let replacement = Uuid::new_v4();
+        worker.forward_cleanup = Some((retired, pending()));
+        worker.forward_snapshot(replacement, Ok(vec!["other".into()]));
+        assert!(!worker.forward_cleanup.as_ref().unwrap().1.ready());
+        worker.revoke_route();
+        worker.forward_snapshot(retired, Ok(vec!["retired".into()]));
+        assert!(worker.forward_cleanup.as_ref().unwrap().1.ready());
+        worker.emit_status(CoreStatus {
+            instance: Some(replacement),
+            ..Default::default()
+        });
+        assert!(worker.forward_cleanup.is_none());
+        worker.forward_cleanup = Some((replacement, pending()));
+        worker.forward_snapshot(retired, Ok(vec!["late".into()]));
+        assert!(!worker.forward_cleanup.as_ref().unwrap().1.ready());
+        worker.emit_status(CoreStatus {
+            instance: Some(replacement),
+            control_unavailable: true,
+            ..Default::default()
+        });
+        assert!(worker.forward_cleanup.is_none());
+        worker.emit_status(CoreStatus::default());
         worker.cleanup = Some(pending());
-        worker.cleanup_snapshot(0, Ok(["old".into()].into()));
+        worker.cleanup_snapshot(worker.generation, Ok(["old".into()].into()));
         assert!(worker.cleanup.as_ref().unwrap().ready());
         worker.invalidate();
         assert!(worker.cleanup.is_none());

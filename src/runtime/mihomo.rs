@@ -8,14 +8,14 @@ use super::{
 };
 use crate::{
     controller::Controller,
-    data::{Mode, Network, Profile, State, atomic_write, now, private_dir},
+    data::{Mode, Network, Profile, State, now, private_dir},
     system_proxy::{SystemProxy, manual_bypass},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
+    io::{Seek, Write},
     net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -25,6 +25,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod file;
+mod forwarding;
+mod routing;
 #[cfg(unix)]
 mod service;
 
@@ -90,20 +93,38 @@ fn stage_data(root: &Path, service: bool) -> Result<(PathBuf, PathBuf)> {
     Ok((bin, dir.canonicalize()?))
 }
 
-fn command(bin: &Path, dir: &Path, path: &Path) -> Command {
+/// Validation and launch must see the same managed settings. Mihomo also
+/// accepts a complete configuration, controller overrides and hooks via env.
+pub(crate) fn engine_process(bin: &Path, dir: &Path, path: &Path) -> Command {
     let mut cmd = Command::new(bin);
     cmd.current_dir(dir)
         .arg("-d")
         .arg(dir)
         .arg("-f")
         .arg(path)
-        .env_remove("SKIP_SAFE_PATH_CHECK")
-        .env_remove("SAFE_PATHS")
-        .env_remove("CLASH_HOME_DIR")
-        .env_remove("CLASH_CONFIG_FILE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for name in [
+        "SKIP_SAFE_PATH_CHECK",
+        "SAFE_PATHS",
+        "DISABLE_LOOPBACK_DETECTOR",
+        "CLASH_HOME_DIR",
+        "CLASH_CONFIG_FILE",
+        "CLASH_CONFIG_STRING",
+        "CLASH_AGE_SECRET_KEY",
+        "CLASH_OVERRIDE_EXTERNAL_UI_DIR",
+        "CLASH_OVERRIDE_EXTERNAL_CONTROLLER",
+        "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS",
+        "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX",
+        "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE",
+        "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_ROUTING_MARK",
+        "CLASH_OVERRIDE_SECRET",
+        "CLASH_POST_UP",
+        "CLASH_POST_DOWN",
+    ] {
+        cmd.env_remove(name);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -147,12 +168,50 @@ fn available(port: u16, udp: bool) -> bool {
 fn unused(n: &Network, avoid: u16) -> Result<u16> {
     for _ in 0..32 {
         let port = TcpListener::bind((LOCAL, 0))?.local_addr()?.port();
-        if port != avoid && !n.ports().any(|p| p == port) && UdpSocket::bind((LOCAL, port)).is_ok()
+        if port != avoid
+            && !n.ports().any(|p| p == port)
+            && !n.active_forwards().any(|f| f.target_port == port)
+            && UdpSocket::bind((LOCAL, port)).is_ok()
         {
             return Ok(port);
         }
     }
     bail!("没有可用的本地端口 · No available local port")
+}
+
+// This is only a non-disruptive preflight. Readiness requires actual socket
+// ownership and an authenticated stream to the core, without touching targets.
+fn forward_sockets(net: &Network) -> impl Iterator<Item = (u16, &'static str)> {
+    net.active_forwards().flat_map(|item| {
+        item.protocol
+            .transports()
+            .iter()
+            .map(|&transport| (item.local_port, transport))
+    })
+}
+
+fn bound(port: u16, transport: &str) -> Result<bool> {
+    let probe = match transport {
+        "tcp" => TcpListener::bind((LOCAL, port)).map(drop),
+        "udp" => UdpSocket::bind((LOCAL, port)).map(drop),
+        _ => unreachable!("unknown forward transport"),
+    };
+    match probe {
+        Ok(()) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(true),
+        Err(_) => bail!("无法打开转发端口。 · Could not open the forwarding port."),
+    }
+}
+
+fn preflight_forwards(net: &Network, old: Option<&Network>) -> Result<()> {
+    for (port, transport) in forward_sockets(net) {
+        let held = old.is_some_and(|n| forward_sockets(n).any(|s| s == (port, transport)));
+        ensure!(
+            held || !bound(port, transport)?,
+            "端口已被占用。 · Port already in use."
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -164,6 +223,7 @@ struct Plan {
     net: Network,
     endpoints: Endpoints,
     yaml: Arc<str>,
+    gateways: forwarding::Gateways,
     rules: crate::rules::RulePlan,
     selected: BTreeMap<String, String>,
     service: bool,
@@ -181,6 +241,20 @@ impl Plan {
     ) -> Result<Self> {
         state.validate()?;
         let n = &state.network;
+        ensure!(
+            !service || n.active_forwards().next().is_none(),
+            "请暂停端口转发后再使用独占服务。 · Pause port forwarding before using the exclusive service."
+        );
+        if let Some(old) = old {
+            // Automatically chosen ports are not part of Network::ports().
+            // A new tunnel must not displace an authenticated live endpoint.
+            ensure!(
+                !n.active_forwards().any(|f| {
+                    f.local_port == old.endpoints.mixed || f.local_port == old.endpoints.controller
+                }),
+                "端口已被占用。 · Port already in use."
+            );
+        }
         let (bin, dir) = stage_data(root, service)?;
         let engine = if service {
             Engine::Bundled
@@ -242,6 +316,12 @@ impl Plan {
         let map = doc.as_object_mut().context("Invalid compiled profile")?;
         map.shift_remove("mode");
         map.shift_remove("log-level");
+        let gateways = if profile.id == state.active {
+            forwarding::Gateways::prepare(n, &endpoints, map)?
+        } else {
+            // Inactive profile validation runs the validator only.
+            forwarding::Gateways::default()
+        };
         let yaml = config::yaml(&doc)?.into();
         let rules = crate::rules::RulePlan::prepare(
             &dir,
@@ -257,6 +337,7 @@ impl Plan {
             net: n.clone(),
             endpoints,
             yaml,
+            gateways,
             rules,
             selected: profile.selected.clone(),
             service,
@@ -266,12 +347,31 @@ impl Plan {
     fn check_version(&self) -> Result<()> {
         self.engine.check_version(&self.bin, &self.dir)
     }
+
+    /// Dashboard PATCHes and pins may postdate the last state file. Generate
+    /// recovery YAML only from recognized values, never raw controller text.
+    fn capture_route(&mut self, api: &Controller) -> Result<()> {
+        let config = api.config()?;
+        let mode = Mode::parse(&config.mode).context("Unknown routing mode")?;
+        let level = config.log_level.to_ascii_lowercase();
+        ensure!(
+            matches!(
+                level.as_str(),
+                "silent" | "error" | "warning" | "info" | "debug" | "trace"
+            ),
+            "Unknown log level"
+        );
+        self.selected = api.selections()?;
+        self.net.mode = mode;
+        self.net.log_level = level;
+        Ok(())
+    }
 }
 
 impl Engine {
     fn check_version(&self, bin: &Path, dir: &Path) -> Result<()> {
         let output = tempfile::NamedTempFile::new_in(dir)?;
-        let mut check = command(bin, dir, &dir.join("config.yaml"))
+        let mut check = engine_process(bin, dir, &dir.join("config.yaml"))
             .arg("-v")
             .stdout(output.reopen()?)
             .stderr(Stdio::null())
@@ -302,13 +402,14 @@ impl Engine {
 
 impl Plan {
     fn validate(&self) -> Result<()> {
-        let mut file = tempfile::Builder::new()
-            .prefix(".check-")
-            .suffix(".yaml")
-            .tempfile_in(&self.dir)?;
+        // An unnamed file keeps a killed validator from leaving a readable
+        // YAML copy behind. Mihomo reads -f - from stdin without a pipe writer.
+        let mut file = tempfile::tempfile_in(&self.dir)?;
         self.write_to(&mut file)?;
-        let mut check = command(&self.bin, &self.dir, file.path())
+        file.rewind()?;
+        let mut check = engine_process(&self.bin, &self.dir, Path::new("-"))
             .arg("-t")
+            .stdin(file)
             .spawn()
             .context("无法运行 Mihomo · Failed to start validator")?;
         let output = log::pipes(&mut check);
@@ -345,7 +446,7 @@ impl Plan {
                 "端口 {port} 已被占用 · Port already in use"
             );
         }
-        Ok(())
+        preflight_forwards(&self.net, old.map(|plan| &plan.net))
     }
 
     fn ports(&self) -> impl Iterator<Item = u16> {
@@ -362,14 +463,12 @@ impl Plan {
         .flatten()
     }
 
-    fn runtime_path(&self) -> PathBuf {
-        self.dir.join("config.yaml")
-    }
     fn header(&self) -> String {
         format!(
-            "mode: {}\nlog-level: {}\n",
+            "mode: {}\nlog-level: {}\n{}",
             self.net.mode.as_str(),
-            self.net.log_level
+            self.net.log_level,
+            self.gateways.yaml
         )
     }
     fn write_to(&self, file: &mut impl Write) -> Result<()> {
@@ -381,9 +480,6 @@ impl Plan {
         let mut text = self.header();
         text.push_str(&self.yaml);
         text
-    }
-    fn write(&self) -> Result<()> {
-        atomic_write(&self.runtime_path(), self.document().as_bytes())
     }
 }
 
@@ -459,6 +555,9 @@ impl Process {
 
 struct Live {
     process: Process,
+    config_file: Option<file::RuntimeFile>,
+    forwards: Option<forwarding::Server>,
+    retired: forwarding::Retired,
     records: Receiver<Record>,
     api: Controller,
     plan: Plan,
@@ -470,17 +569,15 @@ struct Live {
 }
 impl Drop for Live {
     fn drop(&mut self) {
+        self.forwards = None;
         let _ = self.process.stop();
-        if !self.plan.service {
-            let _ = fs::remove_file(self.plan.runtime_path());
-        }
     }
 }
 
 impl Live {
     fn launch(plan: Plan) -> Result<Self> {
         plan.preflight(None)?;
-        let (process, records) = if plan.service {
+        let (process, records, config_file) = if plan.service {
             #[cfg(unix)]
             {
                 ensure!(
@@ -492,24 +589,28 @@ impl Live {
                     &plan.dir,
                     &plan.document(),
                 )?;
-                (Process::Service(session), std::sync::mpsc::channel().1)
+                (
+                    Process::Service(session),
+                    std::sync::mpsc::channel().1,
+                    None,
+                )
             }
             #[cfg(not(unix))]
             bail!("Service mode unavailable")
         } else {
-            plan.write()?;
+            let file = file::RuntimeFile::publish(&plan)?;
             let mut child = update::launch(&plan.root, &plan.engine, || {
                 crate::watchdog::spawn(&plan.bin, &plan.dir)
-            })
-            .inspect_err(|_| {
-                let _ = fs::remove_file(plan.runtime_path());
             })?;
             let records = child.pipes();
-            (Process::Child(child), records)
+            (Process::Child(child), records, Some(file))
         };
         let api = Controller::new(plan.endpoints.controller, &plan.endpoints.secret);
         Ok(Self {
             process,
+            config_file,
+            forwards: None,
+            retired: Default::default(),
             records,
             api,
             plan,
@@ -558,11 +659,20 @@ impl Live {
                 }
                 live.version = version;
                 if live.verify(&live.plan).is_ok() {
-                    live.restore_selection(&live.plan);
+                    #[cfg(windows)]
+                    if let Some(file) = &mut live.config_file {
+                        file.delete_on_close()?;
+                    }
                     #[cfg(unix)]
                     if let Process::Service(session) = &live.process {
                         session.confirm_core()?;
                     }
+                    live.api.restore_selections(&live.plan.selected)?;
+                    #[cfg(unix)]
+                    if let Process::Service(session) = &live.process {
+                        session.confirm_core()?;
+                    }
+                    live.forwards = forwarding::Server::prepare(&live.plan)?;
                     live.tun = Some(live.plan.net.tun);
                     live.control = Control::Ready;
                     return Ok(());
@@ -599,6 +709,9 @@ impl Live {
         );
         verify_tun(plan.net.tun, status.tun_enabled())?;
         plan.rules.verify(&self.api)?;
+        if let Some(forwards) = &self.forwards {
+            forwards.check()?;
+        }
         for port in [
             Some(plan.endpoints.mixed),
             plan.net.http_port,
@@ -612,30 +725,52 @@ impl Live {
         }
         Ok(())
     }
-    fn restore_selection(&self, plan: &Plan) {
-        if plan.selected.is_empty() {
-            return;
-        }
-        if let Ok(groups) = self.api.proxies() {
-            for group in groups {
-                if let Some(node) = plan.selected.get(&group.name)
-                    && group.selectable
-                    && (node != &group.now || !group.pinned)
-                    && group.nodes.iter().any(|member| member.name == *node)
-                {
-                    let _ = self.api.select(&group.name, node);
-                }
-            }
-        }
-    }
-    fn reload(&mut self, plan: Plan) -> Result<()> {
+    fn reload(&mut self, mut plan: Plan) -> Result<()> {
+        // A rollback plan may contain names still attached to in-flight dials.
+        // Never reuse them for new flows on the same core.
+        plan.gateways.rotate_used(&plan.net, &plan.endpoints)?;
+        // Join every old session before changing the policy. A replacement
+        // listener cannot accept a single application request until commit.
+        self.forwards = None;
+        let retired = self.plan.gateways.used_inbounds();
+        self.retired.record(retired.clone(), Instant::now());
         self.api.reload(&plan.document())?;
+        self.api.close_forwarded(&retired)?;
         self.verify(&plan)?;
-        plan.write()?;
-        self.restore_selection(&plan);
+        let forwards = forwarding::Server::prepare(&plan)?;
+        self.publish_config(&plan)?;
+        self.api.restore_selections(&plan.selected)?;
+        self.forwards = forwards;
         self.tun = Some(plan.net.tun);
         self.plan = plan;
         Ok(())
+    }
+
+    fn publish_config(&mut self, plan: &Plan) -> Result<()> {
+        // On Windows the last handle must close before reusing the name.
+        #[cfg(windows)]
+        {
+            self.config_file = None;
+            let mut next = file::RuntimeFile::publish(plan)?;
+            next.delete_on_close()?;
+            self.config_file = Some(next);
+        }
+        #[cfg(unix)]
+        {
+            let Process::Child(child) = &mut self.process else {
+                bail!("Unexpected service reload");
+            };
+            let next = file::RuntimeFile::publish(plan)?;
+            child.adopt_config(&next.file)?;
+            self.config_file = Some(next);
+        }
+        Ok(())
+    }
+
+    fn activate(&mut self) {
+        if let Some(forwards) = &mut self.forwards {
+            forwards.activate();
+        }
     }
 }
 
@@ -660,8 +795,8 @@ fn check_tun_permission(service: bool, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-// Mihomo applies DNS and TUN even without `force`. Keep the existing sockets
-// and controller when toggling the adapter instead of restarting all clients.
+// Mihomo applies DNS, TUN and named listeners even without `force`. Keep the
+// existing proxy and controller sockets while editing these settings.
 fn can_reload(old: &Network, next: &Network) -> bool {
     if old == next {
         return true;
@@ -672,6 +807,7 @@ fn can_reload(old: &Network, next: &Network) -> bool {
     allowed.tun_yaml.clone_from(&next.tun_yaml);
     allowed.dns_enabled = next.dns_enabled;
     allowed.dns_yaml.clone_from(&next.dns_yaml);
+    allowed.forwards.clone_from(&next.forwards);
     &allowed == next
 }
 
@@ -787,6 +923,27 @@ impl Mihomo {
             .map(|l| l.records.try_iter().take(512).collect())
             .unwrap_or_default()
     }
+    pub(crate) fn take_forward_drops(&self) -> Option<(u64, u64)> {
+        let drops = self.live.as_ref()?.forwards.as_ref()?.take_udp_drops();
+        (drops.oversized != 0 || drops.saturated != 0).then_some((drops.oversized, drops.saturated))
+    }
+    pub(crate) fn retired_scan(
+        &mut self,
+    ) -> Option<impl FnOnce() -> Result<Vec<String>> + Send + 'static> {
+        let live = self.live.as_mut().filter(|l| l.control == Control::Ready)?;
+        let inbounds = live.retired.due(Instant::now())?;
+        let process = Arc::downgrade(&live.retired.lifetime);
+        let api = live.api.clone();
+        Some(move || {
+            ensure!(process.upgrade().is_some(), "Core stopped");
+            api.forwarded(&inbounds, Duration::from_secs(2))
+        })
+    }
+    pub(crate) fn retired_clear(&mut self, instance: Uuid, started: Instant) {
+        if let Some(live) = self.live.as_mut().filter(|l| l.instance == instance) {
+            live.retired.confirmed_empty(started);
+        }
+    }
     pub fn preview(&self, state: &State, profile: &Profile) -> Result<String> {
         let endpoints = Endpoints {
             controller: self
@@ -803,7 +960,22 @@ impl Mihomo {
             secret: "<hidden>".into(),
         };
         let effective = self.effective_state(state);
-        config::yaml(&config::compile(&effective, profile, &endpoints)?)
+        let mut text = config::yaml(&config::compile(&effective, profile, &endpoints)?)?;
+        if profile.id != state.active {
+            return Ok(text);
+        }
+        // Show the logical local routes. The private stream credentials are
+        // generated only when creating a runnable plan, never for previews.
+        for item in effective.network.active_forwards() {
+            text.push_str(&format!(
+                "\n# JetClash {} 127.0.0.1:{} → {} {}\n",
+                item.protocol.as_str(),
+                item.local_port,
+                item.destination()?,
+                item.proxy
+            ));
+        }
+        Ok(text)
     }
     // An exclusive session has its own adapter lifetime. Its permission must
     // never become an automatic ordinary-mode request on the next launch.
@@ -942,8 +1114,7 @@ impl Mihomo {
         next.validate()?;
         // The old listener is still intact up to this point. After this
         // boundary an interrupted transition must run its full recovery.
-        ready()?;
-        self.transition(previous, next, true, || change.commit())
+        self.transition(previous, next, true, ready, || change.commit())
     }
     #[cfg(unix)]
     pub fn start_exclusive_after_confirmation(&mut self, state: &State, tun: bool) -> Result<()> {
@@ -968,6 +1139,7 @@ impl Mihomo {
             return Err(self.failed_service(error));
         }
         ready?;
+        live.activate();
         self.live = Some(live);
         Ok(())
     }
@@ -1002,6 +1174,7 @@ impl Mihomo {
             return restored;
         }
         live.control.quarantine(&mut live.tun);
+        live.forwards = None;
         let stopped = stop(&mut live.process);
         if stopped.is_ok() {
             self.live = None;
@@ -1036,6 +1209,13 @@ impl Mihomo {
             observed
         };
         if observed? != Health::Gone {
+            if let Some(server) = &live.forwards
+                && let Err(error) = server.check()
+            {
+                return Err(
+                    error.context(self.recovery_failure(anyhow::anyhow!("Forwarding stopped")))
+                );
+            }
             ensure!(
                 live.control != Control::StopOnly,
                 "请先停止正在运行的内核 · Stop the current core first"
@@ -1055,7 +1235,7 @@ impl Mihomo {
         restart: bool,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        self.apply_reviewed(state, restart, None, commit)
+        self.apply_reviewed(state, restart, None, || Ok(()), commit)
     }
 
     pub(crate) fn apply_reviewed(
@@ -1063,6 +1243,7 @@ impl Mihomo {
         state: &State,
         restart: bool,
         approval: Option<&crate::rules::Approval>,
+        before_change: impl FnOnce() -> Result<()>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         #[cfg(unix)]
@@ -1071,7 +1252,12 @@ impl Mihomo {
                 !restart,
                 "请先停止独占服务 · Stop the exclusive service before reconfiguring"
             );
-            return self.apply_service(&self.effective_state(state), approval, commit);
+            return self.apply_service(
+                &self.effective_state(state),
+                approval,
+                before_change,
+                commit,
+            );
         }
         check_tun_permission(false, state.network.tun)?;
         if self.live.is_some() {
@@ -1088,14 +1274,19 @@ impl Mihomo {
             approval,
         )?;
         next.validate()?;
-        let Some(prev) = old else { return commit() };
-        self.transition(prev, next, restart, commit)
+        let Some(prev) = old else {
+            preflight_forwards(&next.net, None)?;
+            before_change()?;
+            return commit();
+        };
+        self.transition(prev, next, restart, before_change, commit)
     }
     fn transition(
         &mut self,
-        prev: Plan,
-        next: Plan,
+        mut prev: Plan,
+        mut next: Plan,
         restart: bool,
+        before_change: impl FnOnce() -> Result<()>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         self.check_lease()?;
@@ -1105,6 +1296,26 @@ impl Mihomo {
         let rebind = self.proxy.active() && !same_proxy(&prev, &next);
         let hot =
             !restart && !rebind && can_reload(&prev.net, &next.net) && prev.engine == next.engine;
+        prev.capture_route(self.api()?)?;
+        // An engine-only update keeps the same profile and all live overrides.
+        // A real profile switch must never inherit another profile's choices.
+        if prev.engine != next.engine {
+            next.net.mode = prev.net.mode;
+            next.net.log_level.clone_from(&prev.net.log_level);
+            next.selected.clone_from(&prev.selected);
+        }
+        before_change()?;
+        self.install_transition(prev, next, hot, rebind, commit)
+    }
+
+    fn install_transition(
+        &mut self,
+        prev: Plan,
+        next: Plan,
+        hot: bool,
+        rebind: bool,
+        commit: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let change = if hot {
             self.live
                 .as_mut()
@@ -1129,10 +1340,24 @@ impl Mihomo {
             } else {
                 self.replace(prev, rebind)
             };
+            let rollback = rollback.and_then(|()| {
+                let live = self.live.as_ref().context("Missing live core")?;
+                ensure!(
+                    live.api.selections()? == live.plan.selected,
+                    "恢复原代理节点失败 · Selection rollback failed"
+                );
+                Ok(())
+            });
             if let Err(recovery) = rollback {
                 return Err(error.context(self.recovery_failure(recovery)));
             }
+            if let Some(live) = &mut self.live {
+                live.activate();
+            }
             return Err(error.context("已保留先前配置 · Previous configuration restored"));
+        }
+        if let Some(live) = &mut self.live {
+            live.activate();
         }
         Ok(())
     }
@@ -1143,6 +1368,7 @@ impl Mihomo {
         // restoration. If stop fails, retain ownership solely to retry Stop.
         if let Some(live) = &mut self.live {
             live.control.quarantine(&mut live.tun);
+            live.forwards = None;
         }
         let had_proxy = self.proxy.owns_lease();
         match self.stop() {
@@ -1162,6 +1388,7 @@ impl Mihomo {
         // supervisor wait must not leave a stopped process in status().
         if let Some(live) = &mut self.live {
             live.control.quarantine(&mut live.tun);
+            live.forwards = None;
             live.process.stop()?;
         }
         self.live = None;
@@ -1214,28 +1441,6 @@ impl Mihomo {
         self.check_alive()?;
         self.proxy.guard()
     }
-    pub fn set_mode(&mut self, mode: Mode) -> Result<()> {
-        if let Some(live) = &mut self.live {
-            ensure!(
-                live.control == Control::Ready,
-                "无法确认内核状态 · Cannot confirm core status"
-            );
-            live.api.set_mode(mode.as_str())?;
-            live.plan.net.mode = mode;
-        }
-        Ok(())
-    }
-    pub fn set_log_level(&mut self, level: &str) -> Result<()> {
-        if let Some(live) = &mut self.live {
-            ensure!(
-                live.control == Control::Ready,
-                "无法确认内核状态 · Cannot confirm core status"
-            );
-            live.api.set_log_level(level)?;
-            live.plan.net.log_level = level.to_owned();
-        }
-        Ok(())
-    }
     pub fn remember(&mut self, group: String, node: Option<String>) {
         if let Some(live) = &mut self.live {
             if let Some(node) = node {
@@ -1256,6 +1461,30 @@ impl Drop for Mihomo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::atomic_write;
+
+    #[test]
+    fn managed_engine_ignores_environment_config_and_hooks() {
+        let command = engine_process(Path::new("mihomo"), Path::new("runtime"), Path::new("-"));
+        for key in [
+            "CLASH_CONFIG_STRING",
+            "CLASH_POST_UP",
+            "CLASH_POST_DOWN",
+            "CLASH_OVERRIDE_SECRET",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER",
+            "CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS",
+            "SKIP_SAFE_PATH_CHECK",
+            "DISABLE_LOOPBACK_DETECTOR",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, set)| name == key && set.is_none())
+            );
+        }
+    }
 
     #[test]
     fn unverified_or_stranded_listeners_are_never_proxy_routes() {
@@ -1412,6 +1641,7 @@ mod tests {
                 secret: String::new(),
             },
             yaml: "".into(),
+            gateways: Default::default(),
             rules: Default::default(),
             selected: BTreeMap::new(),
             service: false,
@@ -1488,10 +1718,14 @@ mod tests {
         let mut core = Mihomo::new(dir.path());
         let held = TcpListener::bind((LOCAL, 0))?;
         let mut old = plan();
-        // Transition preflight skips inherited ports; each spawn checks them.
+        // Model the point just after preflight and snapshotting. An inherited
+        // port can be taken between stopping the old core and either spawn.
         old.endpoints.controller = held.local_addr()?.port();
+        old.preflight(Some(&old))?;
         let error = core
-            .transition(old.clone(), old, true, || panic!("committed failed spawn"))
+            .install_transition(old.clone(), old, false, false, || {
+                panic!("committed failed spawn")
+            })
             .unwrap_err();
         assert!(error.to_string().contains("No running core"));
         assert!(!core.status().running);

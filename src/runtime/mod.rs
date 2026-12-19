@@ -6,5 +6,5 @@ pub mod pac;
 pub mod startup;
 pub mod update;
 pub mod vault;
-pub(crate) use mihomo::resources;
 pub use mihomo::{CoreStatus, Mihomo};
+pub(crate) use mihomo::{engine_process, resources};

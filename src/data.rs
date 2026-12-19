@@ -18,7 +18,9 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod forwarding;
 mod sites;
+pub use forwarding::{ForwardProtocol, PortForward};
 pub use sites::TestSite;
 
 pub const MAX_PROFILE: u64 = 16 * 1024 * 1024;
@@ -153,6 +155,8 @@ pub struct Network {
     pub socks_port: Option<u16>,
     pub redir_port: Option<u16>,
     pub tproxy_port: Option<u16>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<PortForward>,
     pub controller_port: Option<u16>,
     pub controller_secret: String,
     pub cors: String,
@@ -180,7 +184,7 @@ impl Default for Network {
         Self {
             mode: Mode::Rule, log_level: "info".into(),
             mixed_port: 7897, http_port: None, socks_port: None, redir_port: None, tproxy_port: None,
-            controller_port: None, controller_secret: String::new(), cors: String::new(),
+            forwards: Vec::new(), controller_port: None, controller_secret: String::new(), cors: String::new(),
             interface: String::new(), allow_lan: false, ipv6: true, unified_delay: true,
             tcp_concurrent: true, builtins: true, tun: false, tun_stack: "mixed".into(),
             tun_yaml: "auto-route: true\nstrict-route: false\nauto-detect-interface: true\ndns-hijack:\n  - any:53\n".into(),
@@ -203,14 +207,16 @@ impl Network {
         ]
         .into_iter()
         .flatten()
+        .chain(self.active_forwards().map(|item| item.local_port))
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_forwards()?;
         let mut ports = HashSet::new();
         for p in self.ports() {
             ensure!(
                 p > 0 && ports.insert(p),
-                "端口必须在 1–65535 之间且不能重复 · Invalid or duplicate port: {p}"
+                "端口无效或重复。 · Invalid or duplicate port."
             );
         }
         ensure!(

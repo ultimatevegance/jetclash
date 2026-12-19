@@ -1,5 +1,7 @@
 //! Blocking client for the private loopback Mihomo controller.
+mod forwarding;
 mod rule_table;
+mod selection;
 pub use rule_table::{RuleTable, RuleView};
 
 use std::{collections::BTreeMap, time::Duration};
@@ -558,7 +560,15 @@ fn segment(name: &str) -> Result<String> {
         !matches!(name, "" | "." | ".."),
         "Invalid controller resource name"
     );
-    Ok(utf8_percent_encode(name, NON_ALPHANUMERIC).to_string())
+    // Mihomo's connection handler looks up the raw chi path parameter and
+    // still returns 204 for an unknown ID. Keep UUID hyphens and other RFC
+    // 3986 unreserved bytes literal; an escaped "-" can silently miss a flow.
+    const ENCODE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    Ok(utf8_percent_encode(name, ENCODE).to_string())
 }
 
 #[derive(Deserialize)]
@@ -843,6 +853,7 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
+    use super::forwarding::forwarded_ids;
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
@@ -979,6 +990,99 @@ mod tests {
             assert!(segment(id).is_err());
         }
         assert_eq!(segment("a/b ?#%主").unwrap(), "a%2Fb%20%3F%23%25%E4%B8%BB");
+        let id = "e0cb5413-0762-4283-aa51-cc309fdbff83";
+        assert_eq!(segment(id).unwrap(), id);
+    }
+
+    #[test]
+    fn forwarding_cleanup_requires_the_complete_private_inbound_identity() -> Result<()> {
+        let id = "e0cb5413-0762-4283-aa51-cc309fdbff83";
+        let expected = BTreeMap::from([("jetclash-forward-fixture".to_owned(), 31234)]);
+        let valid = json!({"id":id,"metadata":{
+            "type":"Vless", "inboundName":"jetclash-forward-fixture",
+            "inboundPort":"31234", "inboundIP":"127.0.0.1"
+        }});
+        let mut rows = vec![valid.clone()];
+        for (key, value) in [
+            ("inboundPort", json!(31235)),
+            ("inboundName", json!("jetclash-forward-other")),
+            ("inboundIP", json!("192.0.2.1")),
+            ("type", json!("HTTP")),
+        ] {
+            let mut row = valid.clone();
+            row["metadata"][key] = value;
+            rows.push(row);
+        }
+        let mut invalid = valid;
+        invalid["id"] = "..".into();
+        rows.push(invalid);
+        let bytes = serde_json::to_vec(&json!({"connections": rows}))?;
+        assert_eq!(forwarded_ids(bytes.as_slice(), &expected)?, [id]);
+        assert!(forwarded_ids(bytes.as_slice(), &BTreeMap::new())?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn forwarding_cleanup_distinguishes_an_empty_table_from_an_incomplete_one() -> Result<()> {
+        let expected = BTreeMap::from([("jetclash-forward-fixture".to_owned(), 31234)]);
+        for empty in [r#"{"connections":null}"#, r#"{"connections":[]}"#] {
+            assert!(forwarded_ids(empty.as_bytes(), &expected)?.is_empty());
+        }
+        for bad in [
+            "{}",
+            r#"{"connections":[],"connections":null}"#,
+            r#"{"connections":[{"id":"sensitive-host"}]"#,
+            r#"{"connections":[],"private":"sensitive-host"} trailing"#,
+        ] {
+            let error = forwarded_ids(bad.as_bytes(), &expected).unwrap_err();
+            assert!(!format!("{error:#}").contains("sensitive-host"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forwarding_cleanup_verifies_a_successful_delete_removed_the_right_tracker() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = Controller::new(listener.local_addr()?.port(), "test");
+        let expected = BTreeMap::from([("jetclash-forward-fixture".to_owned(), 31234)]);
+        let id = "653f75f6-f610-4bf8-b302-124f8f2670e3";
+        let table = json!({"connections":[{"id":id,"metadata":{
+            "type":"Vless", "inboundName":"jetclash-forward-fixture",
+            "inboundPort":31234, "inboundIP":"127.0.0.1"
+        }}]})
+        .to_string();
+        let server = thread::spawn(move || -> Result<()> {
+            for path in [
+                "GET /connections".to_string(),
+                format!("DELETE /connections/{id}"),
+                "GET /connections".to_string(),
+            ] {
+                let (mut stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut lines = BufReader::new(&stream).lines();
+                assert_eq!(lines.next().unwrap()?, format!("{path} HTTP/1.1"));
+                for line in lines {
+                    if line?.is_empty() {
+                        break;
+                    }
+                }
+                let (status, data) = if path.starts_with("GET") {
+                    ("200 OK", table.as_str())
+                } else {
+                    ("204 No Content", "")
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    data.len()
+                )?;
+            }
+            Ok(())
+        });
+        let error = client.close_forwarded(&expected).unwrap_err();
+        server.join().unwrap()?;
+        assert!(!format!("{error:#}").contains(id));
+        Ok(())
     }
 
     #[test]

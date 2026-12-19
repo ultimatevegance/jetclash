@@ -146,7 +146,7 @@ impl Worker {
             self.emit(Event::Updating(id, false));
         }
         if matches!(kind, Kind::Backup | Kind::ScheduledBackup) {
-            self.backups_busy = false;
+            self.backup_activity = BackupActivity::Idle;
             if kind == Kind::ScheduledBackup {
                 self.record_backup(matches!(&result, Ok(Output::ScheduledBackup(_))));
             }

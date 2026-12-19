@@ -155,8 +155,7 @@ fn ipv6_host(host: &str) -> Option<std::net::Ipv6Addr> {
 
 /// Reject the whole value on malformed input. Never strip a scheme, split
 /// userinfo, resolve DNS, or echo an untrusted string in an error.
-#[cfg(any(target_os = "macos", windows, target_os = "linux", test))]
-fn display_host(host: &str) -> Option<String> {
+pub(crate) fn display_host(host: &str) -> Option<String> {
     use std::net::Ipv4Addr;
     if host.len() > 254 {
         return None;
