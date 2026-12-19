@@ -1,0 +1,1381 @@
+use super::*;
+use crate::runtime::import;
+
+enum Once {
+    Direct,
+    Mihomo(u16),
+    System,
+}
+
+// Retain one immutable snapshot and a cursor rather than enqueueing a closure
+// and a cloned profile for every subscription. The active profile runs last:
+// its hot reload can invalidate transfers using the previous proxy route.
+pub(super) struct Batch {
+    ticket: u64,
+    snapshot: Arc<State>,
+    cursor: usize,
+    running: HashSet<Uuid>,
+    failed: usize,
+}
+
+fn retain_edit_history(profile: &mut Profile, old: &Profile) {
+    profile.selected.clone_from(&old.selected);
+    profile.group_test_urls.clone_from(&old.group_test_urls);
+    profile.rule_library.clone_from(&old.rule_library);
+    profile.updated = old.updated;
+    let yaml_changed = profile.yaml != old.yaml;
+    if yaml_changed
+        || profile.enhancement.merge != old.enhancement.merge
+        || profile.source.as_ref().map(|s| &s.url) != old.source.as_ref().map(|s| &s.url)
+    {
+        profile.paused_providers = None;
+    }
+    if !yaml_changed {
+        profile.yaml = old.yaml.clone();
+    }
+    if let Some(src) = &mut profile.source {
+        if let Some(live) = old.source.as_ref().filter(|s| s.url == src.url) {
+            src.usage.clone_from(&live.usage);
+            src.web_page.clone_from(&live.web_page);
+            // Keep a legacy source equal to an in-flight download snapshot
+            // unless we need to freeze its fallback before changing updated.
+            src.refreshed = live.refreshed;
+            if yaml_changed {
+                src.refreshed.get_or_insert(old.updated);
+            }
+        } else {
+            src.usage = None;
+            src.web_page = None;
+            src.trusted_redirect_hosts.clear();
+            src.paused_interval = None;
+            src.refreshed = Some(0);
+            profile.updated = now();
+            return;
+        }
+    }
+    if yaml_changed || (profile.source.is_none() && profile != old) {
+        profile.updated = now();
+    }
+}
+
+impl Worker {
+    fn profile(&self, id: Uuid) -> Result<&Profile> {
+        self.state.profile(id)
+    }
+
+    pub(super) fn profiles(&mut self, ticket: u64, cmd: Command) -> Result<Dispatch> {
+        use Command::*;
+        match cmd {
+            Import(request) => {
+                if request.system_proxy {
+                    self.runtime.status().check_system_route()?;
+                }
+                let port = self.port();
+                let kind = if request.retry_via.is_some() {
+                    // A retry is scoped to the active local listener. Only one
+                    // can be pending, even if two submissions reach the queue.
+                    ensure!(
+                        !self
+                            .active
+                            .iter()
+                            .any(|(kind, _)| *kind == Kind::RetryImport),
+                        "订阅正在更新 · Already updating"
+                    );
+                    Kind::RetryImport
+                } else if request.use_proxy || request.system_proxy {
+                    Kind::ProxyImport
+                } else {
+                    Kind::Import
+                };
+                let transfers = self.transfers.clone();
+                return self.submit_cancellable(ticket, kind, move |cancelled| {
+                    let activate = request.activate;
+                    let profile = request.run_cancellable(port, &|| {
+                        transfers.load(Ordering::Acquire) || cancelled()
+                    })?;
+                    Ok(Output::Imported(Box::new(profile), activate))
+                });
+            }
+            Edit {
+                profile,
+                mut previous,
+            } => {
+                let mut profile = *profile;
+                let old = self.profile(profile.id)?;
+                // Refresh metadata and selection belong to the runtime. Let
+                // those advance during an edit, while rejecting stale inputs.
+                previous.updated = old.updated;
+                previous.selected.clone_from(&old.selected);
+                previous.group_test_urls.clone_from(&old.group_test_urls);
+                if let (Some(before), Some(live)) = (&mut previous.source, &old.source) {
+                    before.usage.clone_from(&live.usage);
+                    before.web_page.clone_from(&live.web_page);
+                    before.refreshed = live.refreshed;
+                }
+                ensure!(
+                    Arc::ptr_eq(&old.yaml, &previous.yaml) && old == previous.as_ref(),
+                    "订阅已更新，请重新打开编辑器 · The profile changed while editing"
+                );
+                if let (Some(live), Some(edit)) = (&old.source, &profile.source) {
+                    ensure!(
+                        live.paused_interval.is_none()
+                            || live.url == edit.url
+                            || edit.interval == 0,
+                        "请先保存新地址，再启用自动更新。 · Save the new URL before enabling automatic updates."
+                    );
+                }
+                retain_edit_history(&mut profile, old);
+                profile.validate()?;
+                let changed = profile.yaml != old.yaml
+                    || profile.name != old.name
+                    || profile.chain != old.chain
+                    || profile.enhancement != old.enhancement;
+                let active = profile.id == self.state.active;
+                let mut next = (*self.state).clone();
+                let id = profile.id;
+                *next.profile_mut(id)? = profile;
+                if !active && changed {
+                    self.runtime.validate(&next, next.profile(id)?)?;
+                }
+                self.commit(next, active && changed, false)?;
+            }
+            Activate(id) => {
+                let mut next = (*self.state).clone();
+                self.profile(id)?;
+                next.active = id;
+                self.commit(next, true, false)?;
+                if !self.runtime.status().running && self.state.preferences.start_core {
+                    self.start()?;
+                }
+            }
+            Delete(id) => {
+                let mut next = (*self.state).clone();
+                ensure!(
+                    next.profiles.len() > 1,
+                    "请保留至少一份配置 · Keep at least one profile"
+                );
+                let index = next
+                    .profiles
+                    .iter()
+                    .position(|p| p.id == id)
+                    .context("Profile not found")?;
+                next.profiles.remove(index);
+                let active = id == next.active;
+                if active {
+                    next.active = next.profiles[index.min(next.profiles.len() - 1)].id;
+                }
+                self.commit(next, active, true)?;
+            }
+            Duplicate(id) => {
+                let mut copy = self.profile(id)?.clone();
+                copy.name = format!("{} · Copy", copy.name.chars().take(150).collect::<String>());
+                copy.id = Uuid::new_v4();
+                copy.source = None;
+                copy.paused_providers = None;
+                copy.updated = now();
+                let mut next = (*self.state).clone();
+                next.profiles.push(copy);
+                self.commit(next, false, false)?;
+            }
+            DeleteSelected(snapshot, ids) => {
+                self.require_current(&snapshot)?;
+                ensure!(
+                    !ids.is_empty()
+                        && !ids.contains(&self.state.active)
+                        && ids.len() < self.state.profiles.len(),
+                    "请选择非活动配置 · Select inactive profiles"
+                );
+                let mut next = (*self.state).clone();
+                next.profiles.retain(|p| !ids.contains(&p.id));
+                ensure!(
+                    next.profiles.len() + ids.len() == self.state.profiles.len(),
+                    "选择已过期 · Selection changed"
+                );
+                self.commit(next, false, true)?;
+                self.cooldown.retain(|id, _| !ids.contains(id));
+            }
+            MoveOnto(snapshot, id, target) => {
+                self.require_current(&snapshot)?;
+                let index = self
+                    .state
+                    .profiles
+                    .iter()
+                    .position(|p| p.id == target)
+                    .context("Profile not found")?;
+                if id != target {
+                    self.move_profile(id, index)?;
+                }
+            }
+            Move(id, index) => self.move_profile(id, index)?,
+            UpdateDirect(id, snapshot) => {
+                self.require_current(&snapshot)?;
+                return self.update_profile(ticket, id, Some(Once::Direct));
+            }
+            UpdateMihomo(id, snapshot, expected) => {
+                self.require_current(&snapshot)?;
+                return self.update_profile(ticket, id, Some(Once::Mihomo(expected)));
+            }
+            UpdateSystem(id, snapshot) => {
+                self.require_current(&snapshot)?;
+                return self.update_profile(ticket, id, Some(Once::System));
+            }
+            Update(Some(id)) => {
+                return self.update_profile(ticket, id, None);
+            }
+            Update(None) => {
+                ensure!(
+                    self.batch.is_none()
+                        && !self
+                            .active
+                            .iter()
+                            .any(|(kind, _)| matches!(kind, Kind::Update(..))),
+                    "已有订阅正在更新，请稍后重试 · Subscription update in progress"
+                );
+                ensure!(
+                    self.state.profiles.iter().any(|p| p.source.is_some()),
+                    "没有远程订阅 · No remote profiles"
+                );
+                self.batch = Some(Batch {
+                    ticket,
+                    snapshot: self.state.clone(),
+                    cursor: 0,
+                    running: HashSet::new(),
+                    failed: 0,
+                });
+                self.pump_batch();
+                return Ok(Dispatch::Deferred);
+            }
+            Enhance(scope, edits) => {
+                let mut next = (*self.state).clone();
+                if let Some(id) = scope {
+                    let profile = next.profile_mut(id)?;
+                    if profile.enhancement.merge != edits.merge {
+                        profile.paused_providers = None;
+                    }
+                    profile.enhancement = *edits;
+                    if id != next.active {
+                        self.runtime.validate(&next, next.profile(id)?)?;
+                    }
+                } else {
+                    if next.global.merge != edits.merge {
+                        next.global_timers.clear();
+                        for profile in &mut next.profiles {
+                            profile.paused_providers = None;
+                        }
+                    }
+                    next.global = *edits;
+                }
+                let apply = scope.is_none_or(|id| id == next.active);
+                self.commit(next, apply, false)?;
+            }
+            ConnectChain { id, hops, group } => {
+                ensure!(
+                    id == self.state.active,
+                    "请先启用配置 · Profile is not active"
+                );
+                ensure!(
+                    hops.len() >= 2,
+                    "代理链至少需要两个节点 · At least two hops required"
+                );
+                let exit = hops.last().context("Missing exit")?.clone();
+                let api = self.runtime.api()?.clone();
+                let target = || -> Result<Group> {
+                    let current = api
+                        .proxies()?
+                        .into_iter()
+                        .find(|g| g.name == group)
+                        .context("代理组不存在 · Unknown group")?;
+                    ensure!(current.selectable, "该组不能手动选择 · Automatic group");
+                    ensure!(
+                        current.nodes.iter().any(|n| n.name == exit),
+                        "出口不在此代理组 · Exit unavailable in group"
+                    );
+                    Ok(current)
+                };
+                let previous = target()?;
+                let mut next = (*self.state).clone();
+                let profile = next.profile_mut(id)?;
+                profile.chain = Some(hops);
+                profile.selected.insert(group.clone(), exit.clone());
+                // Runtime selection restoration is best effort. Check the
+                // actual exit before save so apply can roll back both changes.
+                let mut applied = false;
+                let result = self.commit_checked(next, true, false, None, || {
+                    applied = true;
+                    let live = target()?;
+                    ensure!(
+                        live.now == exit && (live.pinned || is_selector(&live)),
+                        "代理链出口未生效 · Chain exit selection failed"
+                    );
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    if applied {
+                        // Mihomo caches manual selections independently of the
+                        // document, even when the old plan had no saved pin.
+                        let rollback = (|| -> Result<()> {
+                            if previous.pinned || is_selector(&previous) {
+                                api.select(&group, &previous.now)?;
+                                let restored = target()?;
+                                ensure!(
+                                    restored.now == previous.now
+                                        && (restored.pinned || is_selector(&restored)),
+                                    "Previous exit unavailable"
+                                );
+                            } else {
+                                api.unpin(&group)?;
+                                ensure!(!target()?.pinned, "Previous automatic route unavailable");
+                            }
+                            Ok(())
+                        })();
+                        // Discard reads initiated by the configuration rollback.
+                        self.route_changed();
+                        if let Err(reason) = rollback {
+                            return Err(error.context(format!(
+                                "代理节点恢复失败 · Selection rollback failed: {reason}"
+                            )));
+                        }
+                    }
+                    return Err(error);
+                }
+                self.emit(Event::Selection(group, Some(exit)));
+            }
+            Chain(id, hops) => {
+                let mut next = (*self.state).clone();
+                next.profile_mut(id)?.chain = hops;
+                if id != next.active {
+                    self.runtime.validate(&next, next.profile(id)?)?;
+                }
+                self.commit(next, id == self.state.active, false)?;
+            }
+            Preview(id) => {
+                let p = self.profile(id)?;
+                let yaml = self.runtime.preview(&self.state, p)?;
+                self.emit(Event::Yaml(p.name.clone(), yaml));
+            }
+            Validate(id) => {
+                self.runtime.validate(&self.state, self.profile(id)?)?;
+                self.emit(Event::Notice(
+                    "Mihomo 配置校验通过 · Configuration valid".into(),
+                ));
+            }
+            Export(id, path) => {
+                let content = self.profile(id)?.yaml.clone();
+                return self.submit(ticket, Kind::Read, move || {
+                    crate::data::atomic_write(&path, content.as_bytes())?;
+                    Ok(Output::Event(Event::Notice(
+                        "已导出配置 · Profile exported".into(),
+                    )))
+                });
+            }
+            Backup { cloud, action } => return self.backup(ticket, cloud, action),
+            Restore(state) => {
+                ensure!(
+                    !self.runtime.status().service,
+                    "请先停止独占服务 · Stop the exclusive service before reconfiguring"
+                );
+                ensure!(
+                    !state.network.tun && !state.network.allow_lan,
+                    "Unsafe backup network settings"
+                );
+                ensure!(
+                    !self.runtime.status().system,
+                    "请先关闭系统代理 · Disable system proxy before restoring"
+                );
+                // Matching global settings do not imply unchanged profiles.
+                // Validate before cancelling any in-flight subscription work.
+                crate::rules::check_inactive(&state)?;
+                // Even a restore with identical IDs supersedes queued work.
+                self.cancel_transfers();
+                self.commit(*state, true, true)?;
+                self.retry = None;
+                self.cooldown.clear();
+                self.emit(Event::Notice(
+                    "已恢复配置，并在本地备份原数据 · Restored, previous state backed up".into(),
+                ));
+            }
+            _ => bail!("Unexpected profile operation"),
+        }
+        Ok(Dispatch::Immediate)
+    }
+    fn require_current(&self, snapshot: &Arc<State>) -> Result<()> {
+        ensure!(
+            Arc::ptr_eq(snapshot, &self.state),
+            "配置已变更，请重试 · Profiles changed, try again"
+        );
+        Ok(())
+    }
+    fn move_profile(&mut self, id: Uuid, index: usize) -> Result<()> {
+        let mut next = (*self.state).clone();
+        let old = next
+            .profiles
+            .iter()
+            .position(|p| p.id == id)
+            .context("Profile not found")?;
+        ensure!(index < next.profiles.len(), "Invalid position");
+        let moved = next.profiles.remove(old);
+        next.profiles.insert(index, moved);
+        self.commit(next, false, false)
+    }
+    pub(super) fn imported(&mut self, profile: Profile, activate: bool) -> Result<()> {
+        if let Some(src) = &profile.source {
+            ensure!(
+                !self
+                    .state
+                    .profiles
+                    .iter()
+                    .filter_map(|p| p.source.as_ref())
+                    .any(|s| s.url == src.url),
+                "此订阅已存在，可直接更新 · Subscription already exists"
+            );
+        }
+        let mut next = (*self.state).clone();
+        if activate {
+            next.active = profile.id;
+        } else {
+            self.runtime.validate(&next, &profile)?;
+        }
+        next.profiles.push(profile);
+        self.commit(next, activate, false)?;
+        self.emit(Event::Notice("配置已导入 · Profile imported".into()));
+        Ok(())
+    }
+    fn updating(&self, id: Uuid) -> bool {
+        self.active
+            .iter()
+            .any(|(kind, _)| matches!(kind,Kind::Update(other,_) if *other==id))
+    }
+    pub(super) fn cancel_transfers(&mut self) {
+        for cancel in self.refresh_cancel.values() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.transfers.store(true, Ordering::Release);
+        self.transfers = Arc::new(AtomicBool::new(false));
+        if let Some(batch) = self.batch.take() {
+            self.done(
+                batch.ticket,
+                Err(anyhow!("已取消批量更新 · Batch cancelled")),
+            );
+        }
+    }
+    pub(super) fn complete_batch_item(&mut self, kind: Kind, success: bool) -> bool {
+        let Some(batch) = &mut self.batch else {
+            return false;
+        };
+        let member = matches!(kind,Kind::Update(id,_) if batch.running.remove(&id));
+        if member && !success {
+            batch.failed += 1;
+        }
+        self.pump_batch();
+        member
+    }
+    fn pump_batch(&mut self) {
+        let Some(mut batch) = self.batch.take() else {
+            return;
+        };
+        let profiles = &batch.snapshot.profiles;
+        while batch.running.len() < 4
+            && !self.pool.is_full()
+            && !self.stopped.load(Ordering::Acquire)
+        {
+            let item = if let Some(profile) = profiles.get(batch.cursor) {
+                batch.cursor += 1;
+                if profile.id == batch.snapshot.active {
+                    continue;
+                }
+                profile
+            } else if !batch.running.is_empty() {
+                break;
+            } else if batch.cursor == profiles.len() {
+                batch.cursor += 1;
+                batch.snapshot.active()
+            } else {
+                let result = if batch.failed == 0 {
+                    Ok(())
+                } else {
+                    Err(anyhow!(
+                        "{} 个订阅更新失败 · Some updates failed",
+                        batch.failed
+                    ))
+                };
+                self.done(batch.ticket, result);
+                return;
+            };
+            if item.source.is_none() {
+                continue;
+            }
+            if self
+                .state
+                .profile(item.id)
+                .is_ok_and(|live| live.source == item.source && Arc::ptr_eq(&live.yaml, &item.yaml))
+                && self.update_profile(0, item.id, None).is_ok()
+            {
+                batch.running.insert(item.id);
+            } else {
+                batch.failed += 1;
+            }
+        }
+        self.batch = Some(batch);
+    }
+    fn update_profile(&mut self, ticket: u64, id: Uuid, once: Option<Once>) -> Result<Dispatch> {
+        ensure!(
+            self.batch.is_none(),
+            "正在批量更新 · Update all in progress"
+        );
+        let profile = self.profile(id)?.clone();
+        ensure!(!self.updating(id), "订阅正在更新 · Already updating");
+        // Keep the unmodified source for refresh's stale-result check.
+        let mut source = profile
+            .source
+            .clone()
+            .context("本地配置无需更新 · No remote source")?;
+        let port = self.port();
+        let mut verify = None;
+        if let Some(route) = once {
+            if let Once::Mihomo(expected) = route {
+                ensure!(
+                    expected != 0 && port == Some(expected),
+                    "请先启动 Mihomo · Start Mihomo first"
+                );
+                verify = Some((self.runtime.api()?.clone(), expected));
+            }
+            source.use_proxy = matches!(route, Once::Mihomo(_));
+            source.system_proxy = matches!(route, Once::System);
+        }
+        if source.system_proxy {
+            self.runtime.status().check_system_route()?;
+        }
+        let proxied = source.use_proxy || source.system_proxy;
+        let result =
+            self.submit_cancellable(ticket, Kind::Update(id, proxied), move |cancelled| {
+                if let Some((api, expected)) = verify {
+                    ensure!(
+                        api.config()?.mixed_port == expected,
+                        "Mihomo 端口已变更 · Mihomo port changed"
+                    );
+                }
+                let data = import::download_cancellable(&source, port, cancelled)?;
+                Ok(Output::Updated(Box::new(profile), data))
+            })?;
+        self.emit(Event::Updating(id, true));
+        self.cooldown.insert(id, Instant::now());
+        Ok(result)
+    }
+    pub(super) fn updated(&mut self, profile: &Profile, data: Downloaded) -> Result<()> {
+        let mut next = (*self.state).clone();
+        let changed = data.yaml != profile.yaml.as_ref();
+        import::refresh(next.profile_mut(profile.id)?, profile, data)?;
+        if changed {
+            next.profile_mut(profile.id)?.paused_providers = None;
+        }
+        let active = next.active == profile.id;
+        if !active && changed {
+            self.runtime.validate(&next, next.profile(profile.id)?)?;
+        }
+        self.commit(next, active && changed, false)?;
+        Ok(())
+    }
+    pub(super) fn schedule(&mut self) {
+        let time = now();
+        let due: Vec<_> = self
+            .state
+            .profiles
+            .iter()
+            .filter_map(|p| {
+                let minutes = p.source.as_ref()?.interval;
+                (self.batch.is_none()
+                    && p.next_refresh().is_some_and(|at| time >= at)
+                    && !self.updating(p.id)
+                    && self
+                        .cooldown
+                        .get(&p.id)
+                        .is_none_or(|last| last.elapsed().as_secs() >= minutes.min(5) * 60))
+                .then_some(p.id)
+            })
+            .take(4)
+            .collect();
+        for id in due {
+            if let Err(err) = self.update_profile(0, id, None) {
+                self.log(Level::Warning, &err.to_string());
+            }
+        }
+        let hours = self.state.preferences.auto_backup_hours;
+        if !self.backups_busy
+            && hours != 0
+            && self
+                .backup_schedule
+                .get_or_insert_with(|| vault::Schedule::load(&self.store.root))
+                .due(time, hours)
+        {
+            let local = vault::local(&self.store.root);
+            let state = self.state.clone();
+            match self.submit(0, Kind::ScheduledBackup, move || {
+                let snapshot = local.create_automatic(&state.encode()?, Automatic::Scheduled)?;
+                Ok(Output::ScheduledBackup(snapshot))
+            }) {
+                Ok(_) => self.backups_busy = true,
+                Err(error) => {
+                    self.record_backup(false);
+                    self.done(0, Err(error));
+                }
+            }
+        }
+        let minutes = self.state.preferences.auto_delay_minutes;
+        if self.runtime.status().running
+            && minutes > 0
+            && self.last_delay.elapsed().as_secs() >= minutes * 60
+        {
+            self.last_delay = Instant::now();
+            let _ = self.delay(0, None);
+        }
+    }
+
+    pub(super) fn record_backup(&mut self, created: bool) {
+        if let Some(schedule) = &mut self.backup_schedule
+            && let Err(error) = schedule.record(&self.store.root, now(), created)
+        {
+            self.log(Level::Warning, &format!("Backup schedule: {error}"));
+        }
+    }
+
+    pub(super) fn snapshot_created(&mut self, snapshot: Snapshot) {
+        match snapshot.entries {
+            Ok(entries) => self.emit(Event::Backups {
+                cloud: false,
+                entries,
+            }),
+            Err(error) => self.log(Level::Warning, &format!("Backup retention: {error}")),
+        }
+    }
+
+    fn backup(&mut self, ticket: u64, cloud: bool, action: Backup) -> Result<Dispatch> {
+        ensure!(
+            !self.backups_busy,
+            "正在处理备份 · Backup operation in progress"
+        );
+        let root = self.store.root.clone();
+        let state = self.state.clone();
+        let remote = self.remote.clone();
+        let dispatch = self.submit(ticket, Kind::Backup, move || {
+            Ok(Output::Backup(
+                cloud,
+                vault::run(&root, remote, cloud, action, &state)?,
+            ))
+        })?;
+        self.backups_busy = true;
+        Ok(dispatch)
+    }
+    pub(super) fn vault_response(&mut self, cloud: bool, response: vault::Response) {
+        match response {
+            vault::Response::Connected(client, entries, remembered) => {
+                self.remote = Some(client);
+                self.emit(Event::WebDav {
+                    connected: true,
+                    remembered,
+                });
+                self.emit(Event::Backups {
+                    cloud: true,
+                    entries,
+                });
+            }
+            vault::Response::Disconnected => {
+                self.remote = None;
+                self.emit(Event::WebDav {
+                    connected: false,
+                    remembered: false,
+                });
+                self.emit(Event::Backups {
+                    cloud: true,
+                    entries: vec![],
+                });
+            }
+            vault::Response::Entries(entries) => self.emit(Event::Backups { cloud, entries }),
+            vault::Response::Preview(next, warnings) => self.emit(Event::Restore(next, warnings)),
+            vault::Response::Exported => {
+                self.emit(Event::Notice("备份已导出 · Backup exported".into()))
+            }
+        }
+    }
+}
+
+fn is_selector(group: &Group) -> bool {
+    crate::controller::is_selector(&group.kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jetclash_subscription::Usage;
+
+    // Keep jobs inert until the edit commits. A nonblocking loopback listener
+    // detects even an attempted TCP connection without serving any credentials.
+    struct Queue {
+        worker: Worker,
+        jobs: async_channel::Receiver<Job>,
+        messages: mpsc::Receiver<Message>,
+        events: async_channel::Receiver<Event>,
+        listener: std::net::TcpListener,
+        id: Uuid,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Queue {
+        fn new(active: bool) -> Result<Self> {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            listener.set_nonblocking(true)?;
+            let dir = tempfile::tempdir()?;
+            let (store, mut state) = Store::open(dir.path().into())?;
+            state.preferences.start_core = false;
+            state.preferences.auto_backup_hours = 0;
+            let mut profile = Profile::local("Feed", "proxies: []");
+            let id = profile.id;
+            profile.updated = 1;
+            profile.source = Some(crate::data::Source {
+                url: format!("http://{}/feed", listener.local_addr()?),
+                timeout_secs: 1,
+                interval: 1,
+                ..Default::default()
+            });
+            state.profiles.push(profile);
+            if active {
+                state.active = id;
+            }
+            let (tx, messages) = mpsc::sync_channel(8);
+            let client = Client {
+                tx,
+                ticket: Default::default(),
+                stopped: Default::default(),
+            };
+            let (events_tx, events) = async_channel::unbounded();
+            let (pool, jobs) = async_channel::bounded(8);
+            let worker = Worker::new(
+                store,
+                Arc::new(state),
+                &client,
+                events_tx,
+                pool.clone(),
+                pool,
+            );
+            Ok(Self {
+                worker,
+                jobs,
+                messages,
+                events,
+                listener,
+                id,
+                _dir: dir,
+            })
+        }
+
+        fn edit(&mut self, route: bool) -> Result<()> {
+            let previous = self.worker.profile(self.id)?.clone();
+            let mut profile = previous.clone();
+            let source = profile.source.as_mut().unwrap();
+            if route {
+                source.use_proxy = !source.use_proxy;
+            } else {
+                source.url.push_str("/changed");
+            }
+            self.worker.handle(
+                20,
+                Command::Edit {
+                    previous: Box::new(previous),
+                    profile: Box::new(profile),
+                },
+            )?;
+            Ok(())
+        }
+
+        fn drain_cancelled(&mut self) -> Result<Vec<Event>> {
+            self.jobs.try_recv()?();
+            let Message::Finish {
+                ticket,
+                generation,
+                kind,
+                cancelled,
+                result,
+            } = self.messages.try_recv()?
+            else {
+                bail!("expected completion")
+            };
+            assert!(result.is_err());
+            self.worker.finish(
+                ticket,
+                generation,
+                kind,
+                cancelled.load(Ordering::Acquire),
+                result,
+            );
+            assert!(
+                matches!(self.listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            assert!(!self.worker.updating(self.id));
+            assert!(self.worker.refresh_cancel.is_empty() && self.worker.batch.is_none());
+            Ok(std::iter::from_fn(|| self.events.try_recv().ok()).collect())
+        }
+    }
+
+    #[test]
+    fn losing_control_revokes_queued_routes_once_and_leaves_direct_refreshes_alone() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let before = CoreStatus {
+            running: true,
+            service: true,
+            mixed: q.listener.local_addr()?.port(),
+            instance: Some(Uuid::new_v4()),
+            ..Default::default()
+        };
+        q.worker.publish_status(before.clone());
+        let initial = q.worker.state.clone();
+        q.worker.handle(1, Command::UpdateSystem(q.id, initial))?;
+        let route = q.worker.route.clone();
+        let transfers = q.worker.transfers.clone();
+        let generation = q.worker.generation;
+        let mut unavailable = before;
+        unavailable.control_unavailable = true;
+        unavailable.tun_unknown = true;
+        q.worker.publish_status(unavailable.clone());
+        assert!(
+            route.load(Ordering::Acquire),
+            "unverified proxy work is still live"
+        );
+        assert!(!transfers.load(Ordering::Acquire));
+        assert_eq!(q.worker.generation, generation + 1);
+        unavailable.system = true;
+        q.worker.publish_status(unavailable);
+        assert_eq!(q.worker.generation, generation + 1);
+        let events = q.drain_cancelled()?;
+        assert!(events.iter().any(|e| matches!(e, Event::Done(1, Err(_)))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Providers(rows) if rows.is_empty()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_bypass_cannot_be_saved_or_echoed() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let mut n = q.worker.state.network.clone();
+        n.bypass = "localhost, https://private.example/credential".into();
+        let result = q.worker.handle(2, Command::Network(Box::new(n)));
+        let err = result
+            .err()
+            .context("Invalid list was accepted")?
+            .to_string();
+        assert!(
+            err.contains('2') && !err.contains("private.example"),
+            "{err}"
+        );
+        assert!(q.worker.state.network.bypass.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_rejects_stranded_inactive_rules_before_cancelling_work() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let current = q.worker.state.clone();
+        let mut backup = (*current).clone();
+        let body = "example.invalid\n";
+        let row = serde_json::from_value(serde_json::json!({
+            "snapshot": {
+                "source": "github", "downloaded": 1, "body": body,
+                "sha256": jetclash_updates::digest(body.as_bytes())
+            },
+            "enabled": true, "target": "MissingGroup", "placement": "first"
+        }))?;
+        backup.profile_mut(q.id)?.rule_library.push(row);
+        let backup = State::decode(&backup.encode()?)?;
+        let transfers = q.worker.transfers.clone();
+        assert!(
+            q.worker
+                .handle(22, Command::Restore(Box::new(backup)))
+                .is_err()
+        );
+        assert!(Arc::ptr_eq(&current, &q.worker.state));
+        assert!(!transfers.load(Ordering::Acquire));
+        assert!(q.events.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn one_shot_uses_effective_route_and_preserves_stale_guards() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let initial = q.worker.state.clone();
+        for command in [
+            Command::UpdateMihomo(q.id, initial.clone(), 0),
+            Command::UpdateMihomo(q.id, initial.clone(), 7890),
+            Command::UpdateDirect(initial.active, initial.clone()),
+        ] {
+            assert!(q.worker.handle(1, command).is_err());
+        }
+        assert!(q.jobs.is_empty());
+        q.worker
+            .handle(1, Command::UpdateSystem(q.id, initial.clone()))?;
+        assert!(
+            q.worker
+                .active
+                .contains(&(Kind::Update(q.id, true), q.worker.generation))
+        );
+        // Cancel before the background job can inspect system settings.
+        q.worker.route_changed();
+        q.drain_cancelled()?;
+        q.edit(true)?;
+        assert!(
+            q.worker
+                .handle(2, Command::UpdateDirect(q.id, initial))
+                .is_err()
+        );
+        let saved = q.worker.state.clone();
+        q.worker
+            .handle(3, Command::UpdateDirect(q.id, saved.clone()))?;
+        assert!(
+            q.worker
+                .active
+                .contains(&(Kind::Update(q.id, false), q.worker.generation))
+        );
+        assert!(q.worker.handle(4, Command::Update(None)).is_err());
+        assert!(
+            q.worker
+                .handle(5, Command::UpdateSystem(q.id, saved))
+                .is_err()
+        );
+        q.edit(false)?;
+        q.drain_cancelled()?;
+        Ok(())
+    }
+
+    #[test]
+    fn direct_once_downloads_locally_without_replacing_saved_proxy() -> Result<()> {
+        use std::io::{BufRead, BufReader, Write};
+        let mut q = Queue::new(false)?;
+        let state = Arc::make_mut(&mut q.worker.state);
+        let profile = state.profile_mut(q.id)?;
+        profile.yaml = "proxies: []\nrules: ['MATCH,DIRECT']\n".into();
+        let src = profile.source.as_mut().unwrap();
+        src.use_proxy = true;
+        src.interval = 0;
+        src.paused_interval = Some(90);
+        src.trusted_redirect_hosts = vec!["cdn.example.com".into()];
+        src.user_agent = "JetClash-test".into();
+        let mut expected = src.clone();
+        let body = profile.yaml.clone();
+        q.worker
+            .handle(1, Command::UpdateDirect(q.id, q.worker.state.clone()))?;
+        let job = q.jobs.try_recv()?;
+        let task = std::thread::spawn(job);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut stream = loop {
+            match q.listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut lines = BufReader::new(&stream).lines();
+        assert!(lines.next().unwrap()?.starts_with("GET /feed HTTP/"));
+        let mut agent = false;
+        for line in lines {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            agent |= line.eq_ignore_ascii_case("User-Agent: JetClash-test");
+        }
+        assert!(agent);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\nSubscription-Userinfo: download=42; total=100\r\nProfile-Update-Interval: 2\r\n\r\n{body}",
+            body.len()
+        )?;
+        task.join().unwrap();
+        let Message::Finish {
+            ticket,
+            generation,
+            kind,
+            cancelled,
+            result,
+        } = q.messages.try_recv()?
+        else {
+            bail!("expected completion")
+        };
+        assert_eq!(kind, Kind::Update(q.id, false));
+        q.worker.finish(
+            ticket,
+            generation,
+            kind,
+            cancelled.load(Ordering::Acquire),
+            result,
+        );
+        let live = q.worker.profile(q.id)?;
+        expected.refreshed = Some(live.updated);
+        expected.usage = Some(Usage {
+            download: 42,
+            total: 100,
+            ..Default::default()
+        });
+        assert!(live.source.as_ref() == Some(&expected));
+        assert!(live.next_refresh().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn selection_is_atomic_and_drag_requires_live_snapshot() -> Result<()> {
+        use jetclash_backup::Backups;
+        let mut q = Queue::new(false)?;
+        let extra = Profile::local("Extra", crate::data::STARTER);
+        let other = extra.id;
+        Arc::make_mut(&mut q.worker.state).profiles.push(extra);
+        let old = q.worker.state.clone();
+        let active = old.active;
+        for ids in [
+            HashSet::new(),
+            HashSet::from([active, q.id]),
+            HashSet::from([q.id, Uuid::new_v4()]),
+        ] {
+            assert!(
+                q.worker
+                    .handle(1, Command::DeleteSelected(old.clone(), ids))
+                    .is_err()
+            );
+        }
+        assert!(Arc::ptr_eq(&old, &q.worker.state));
+        q.worker
+            .handle(2, Command::MoveOnto(old.clone(), other, active))?;
+        assert_eq!(q.worker.state.profiles[0].id, other);
+        assert_eq!(q.worker.state.active, active);
+        assert!(
+            q.worker
+                .handle(3, Command::MoveOnto(old.clone(), active, other))
+                .is_err()
+        );
+        let ids = HashSet::from([q.id, other]);
+        assert!(
+            q.worker
+                .handle(4, Command::DeleteSelected(old, ids.clone()))
+                .is_err()
+        );
+        let current = q.worker.state.clone();
+        let delete = Command::DeleteSelected(current.clone(), ids);
+        let blocked = q.worker.store.root.join("backups");
+        std::fs::write(&blocked, b"blocked")?;
+        assert!(q.worker.handle(5, delete.clone()).is_err());
+        assert!(Arc::ptr_eq(&current, &q.worker.state));
+        std::fs::remove_file(blocked)?;
+        q.worker.handle(6, Command::UpdateDirect(q.id, current))?;
+        q.worker.handle(7, delete)?;
+        q.drain_cancelled()?;
+        assert_eq!(q.worker.state.profiles.len(), 1);
+        assert_eq!(q.worker.state.active, active);
+        assert_eq!(vault::local(&q.worker.store.root).list()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_backup_records_completion_and_retries_without_duplicate_jobs() -> Result<()> {
+        use jetclash_backup::Backups;
+        let mut q = Queue::new(false)?;
+        let state = Arc::make_mut(&mut q.worker.state);
+        state.profile_mut(q.id)?.source = None;
+        state.preferences.auto_backup_hours = 1;
+        let root = q.worker.store.root.clone();
+        let blocked = root.join("backups");
+        std::fs::write(&blocked, b"blocked")?;
+        for success in [false, true] {
+            q.worker.schedule();
+            q.worker.schedule();
+            assert_eq!(q.jobs.len(), 1);
+            assert!(vault::Schedule::load(&root).due(now(), 1));
+            q.jobs.try_recv()?();
+            let Message::Finish {
+                ticket,
+                generation,
+                kind,
+                result,
+                ..
+            } = q.messages.try_recv()?
+            else {
+                bail!("expected scheduled backup completion")
+            };
+            assert_eq!(kind, Kind::ScheduledBackup);
+            assert_eq!(result.is_ok(), success);
+            q.worker.finish(ticket, generation, kind, false, result);
+            assert!(!q.worker.backups_busy);
+            q.worker.schedule();
+            assert!(q.jobs.is_empty());
+            let mut schedule = vault::Schedule::load(&root);
+            assert!(!schedule.due(now(), 1));
+            assert_eq!(schedule.due(now() + 301, 1), !success);
+            if !success {
+                std::fs::remove_file(&blocked)?;
+                schedule.record(&root, now() - 301, false)?;
+                q.worker.backup_schedule = None;
+            }
+        }
+        let state = (*q.worker.state).clone();
+        q.worker.commit(state, false, true)?;
+        let entries = vault::local(&root).list()?;
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].name.contains("-auto-pre-change-"));
+        assert!(entries[1].name.contains("-auto-scheduled-"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_scheduled_backup_is_throttled_across_restart() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let state = Arc::make_mut(&mut q.worker.state);
+        state.profile_mut(q.id)?.source = None;
+        state.preferences.auto_backup_hours = 1;
+        q.jobs.close();
+        q.worker.schedule();
+        assert!(!q.worker.backups_busy);
+        let schedule = vault::Schedule::load(&q.worker.store.root);
+        assert!(!schedule.due(now(), 1));
+        assert!(schedule.due(now() + 301, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn queued_refresh_is_revoked_before_io_and_drains_once() -> Result<()> {
+        for active in [false, true] {
+            for mode in ["single", "batch", "scheduled"] {
+                for change in ["url", "route", "delete"] {
+                    let mut q = Queue::new(active)?;
+                    match mode {
+                        "scheduled" => q.worker.schedule(),
+                        "batch" => {
+                            q.worker.handle(1, Command::Update(None))?;
+                        }
+                        _ => {
+                            q.worker.handle(1, Command::Update(Some(q.id)))?;
+                        }
+                    }
+                    assert_eq!(q.jobs.len(), 1);
+                    match change {
+                        "route" => {
+                            q.edit(true)?;
+                            q.edit(true)?; // restoring the old route cannot revive the job
+                        }
+                        "delete" if active => {
+                            // Simulate active deletion without invoking the engine validator.
+                            let mut next = (*q.worker.state).clone();
+                            next.active = next.profiles[0].id;
+                            next.profiles.retain(|p| p.id != q.id);
+                            q.worker.publish(next);
+                        }
+                        "delete" => {
+                            q.worker.handle(2, Command::Delete(q.id))?;
+                        }
+                        _ => q.edit(false)?,
+                    }
+                    assert!(q.worker.handle(3, Command::Update(Some(q.id))).is_err());
+                    let events = q.drain_cancelled()?;
+                    let flags: Vec<_> = events
+                        .iter()
+                        .filter_map(|e| match e {
+                            Event::Updating(id, flag) if *id == q.id => Some(*flag),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(flags, [true, false]);
+                    assert!(
+                        !events
+                            .iter()
+                            .any(|e| matches!(e, Event::RefreshFailed(..) | Event::Error(_)))
+                    );
+                    assert_eq!(
+                        events
+                            .iter()
+                            .filter(|e| matches!(e, Event::Done(1, Err(_))))
+                            .count(),
+                        usize::from(mode != "scheduled")
+                    );
+                    if change != "delete" {
+                        q.worker.handle(4, Command::Update(Some(q.id)))?;
+                        assert_eq!(q.jobs.len(), 1);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_proxy_job_skips_work_and_failed_enqueue_leaves_no_flag() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        q.edit(true)?;
+        let kind = Kind::Update(q.id, true);
+        q.worker
+            .submit_cancellable(1, kind, |_| panic!("obsolete proxy request ran"))?;
+        q.edit(true)?;
+        q.drain_cancelled()?;
+        q.worker.pool.close();
+        assert!(q.worker.handle(2, Command::Update(Some(q.id))).is_err());
+        assert!(!q.worker.updating(q.id));
+        assert!(q.worker.refresh_cancel.is_empty());
+        assert!(q.events.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn in_flight_success_after_route_edit_cannot_publish_or_cancel_sibling() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let before = q.worker.profile(q.id)?.clone();
+        let mut sibling = before.clone();
+        sibling.id = Uuid::new_v4();
+        let other = sibling.id;
+        Arc::make_mut(&mut q.worker.state).profiles.push(sibling);
+        q.worker.handle(1, Command::Update(Some(q.id)))?;
+        q.worker.handle(2, Command::Update(Some(other)))?;
+        q.edit(true)?;
+        q.edit(true)?;
+        assert!(!q.worker.refresh_cancel[&other].load(Ordering::Acquire));
+        let data = Downloaded {
+            yaml: before.yaml.to_string(),
+            name: None,
+            interval_minutes: None,
+            usage: None,
+            web_page: Some("https://example.invalid/new".into()),
+        };
+        let kind = Kind::Update(q.id, false);
+        q.worker.finish(
+            1,
+            0,
+            kind,
+            false,
+            Ok(Output::Updated(Box::new(before.clone()), data)),
+        );
+        q.worker
+            .finish(1, 0, kind, false, Err(anyhow!("duplicate completion")));
+        assert!(q.worker.profile(q.id)? == &before);
+        assert!(q.worker.updating(other) && !q.worker.updating(q.id));
+        let events: Vec<_> = std::iter::from_fn(|| q.events.try_recv().ok()).collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Done(1, Err(_))))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::RefreshFailed(..))));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_boundary_cancels_queued_import_before_io() -> Result<()> {
+        let mut q = Queue::new(false)?;
+        let url = q.worker.profile(q.id)?.source.as_ref().unwrap().url.clone();
+        q.worker
+            .handle(1, Command::Import(Import::new(import::Input::Text(url))))?;
+        q.worker.cancel_transfers();
+        q.worker.reloaded();
+        let events = q.drain_cancelled()?;
+        assert!(events.iter().any(|e| matches!(e, Event::Done(1, Err(_)))));
+        Ok(())
+    }
+
+    #[test]
+    fn paused_schedule_belongs_only_to_the_migrated_url() -> Result<()> {
+        let mut old = Profile::local("Test", "proxies: []");
+        old.source = Some(serde_json::from_value(serde_json::json!({
+            "url": "https://example.invalid/a", "paused_interval": 60, "timeout_secs": 20,
+            "web_page": "https://example.invalid/home"
+        }))?);
+        let mut edit = old.clone();
+        edit.source.as_mut().unwrap().url.push_str("/new");
+        retain_edit_history(&mut edit, &old);
+        assert_eq!(edit.next_refresh(), None);
+        let source = edit.source.unwrap();
+        assert_eq!(source.paused_interval, None);
+        assert!(source.web_page.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn provider_marker_survives_notes_but_not_source_or_document_changes() -> Result<()> {
+        let (state, _) = crate::migration::convert(jetclash_backup::VergeData {
+            profiles: serde_json::json!({"items": [{
+                "uid":"A","type":"remote","name":"Feed","url":"https://example.invalid/feed"
+            }]}),
+            files: [(
+                "A.yaml".into(),
+                "rule-providers: {rules: {interval: 60}}".into(),
+            )]
+            .into(),
+            verge: serde_json::json!({}),
+            clash: serde_json::json!({}),
+            dns: None,
+        })?;
+        let old = state.active();
+        for change in 0..4 {
+            let mut edit = old.clone();
+            match change {
+                0 => edit.description = "new notes".into(),
+                1 => edit.source.as_mut().unwrap().url.push_str("/other"),
+                2 => edit.yaml = "rules: []".into(),
+                _ => edit.enhancement.merge = "rule-providers: {}".into(),
+            }
+            retain_edit_history(&mut edit, old);
+            assert_eq!(edit.has_paused_providers(), change == 0);
+        }
+        let mut edit = old.clone();
+        state.resume_providers(&mut edit)?;
+        retain_edit_history(&mut edit, old);
+        assert!(!edit.has_paused_providers());
+        assert!(old.has_paused_providers());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_edits_preserve_download_history_only_for_the_same_url() -> Result<()> {
+        let mut old = Profile::local("Test", "proxies: []");
+        old.updated = 42;
+        old.source = Some(serde_json::from_value(serde_json::json!({
+            "url": "https://example.invalid/a", "interval": 2, "timeout_secs": 10,
+            "web_page": "https://example.invalid/home",
+            "usage": {"upload": 1, "download": 5, "total": 0}
+        }))?);
+        assert_eq!(old.last_refresh(), Some(42));
+        assert_eq!(old.next_refresh(), Some(162));
+
+        let mut edit = old.clone();
+        edit.description = "Notes".into();
+        edit.yaml = old.yaml.to_string().into();
+        edit.source.as_mut().unwrap().usage = None;
+        edit.source.as_mut().unwrap().web_page = None;
+        retain_edit_history(&mut edit, &old);
+        assert!(edit.source == old.source && Arc::ptr_eq(&edit.yaml, &old.yaml));
+
+        edit.yaml = "proxies: []\n".into();
+        retain_edit_history(&mut edit, &old);
+        assert!(edit.updated > 42);
+        assert_eq!(edit.last_refresh(), Some(42));
+        assert_eq!(edit.next_refresh(), Some(162));
+        let usage = |p: &Profile| p.source.as_ref()?.usage.clone();
+        assert_eq!(usage(&edit), usage(&old));
+
+        let mut replacement = edit.clone();
+        replacement.source.as_mut().unwrap().url.push_str("/new");
+        retain_edit_history(&mut replacement, &edit);
+        assert_eq!(replacement.last_refresh(), None);
+        assert_eq!(replacement.next_refresh(), Some(replacement.updated + 120));
+        assert_eq!(usage(&replacement), None);
+        assert!(replacement.source.as_ref().unwrap().web_page.is_none());
+
+        let mut stale = replacement.clone();
+        stale.source.as_mut().unwrap().usage = Some(Usage::default());
+        stale.yaml = "proxies: []".into();
+        retain_edit_history(&mut stale, &replacement);
+        assert_eq!(stale.last_refresh(), None);
+        assert_eq!(usage(&stale), None);
+        Ok(())
+    }
+}

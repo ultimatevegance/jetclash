@@ -1,0 +1,18 @@
+//! The native client's state, controller, and background runtime.
+pub mod bridge;
+pub mod controller;
+pub mod data;
+pub mod display;
+pub mod metrics;
+pub mod migration;
+pub mod rules;
+pub mod runtime;
+pub mod system_proxy;
+pub mod watchdog;
+pub mod worker;
+
+#[cfg(test)]
+#[test]
+fn jetclash_core_supervisor() -> anyhow::Result<()> {
+    watchdog::libtest_entry()
+}

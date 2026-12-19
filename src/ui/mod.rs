@@ -1,0 +1,798 @@
+mod about;
+mod chain;
+mod dashboard;
+mod desktop;
+mod dialog;
+mod focus;
+mod i18n;
+pub(crate) mod icons;
+mod inspect;
+mod profiles;
+mod providers;
+mod proxies;
+mod settings;
+mod share;
+mod shell;
+pub(crate) mod startup;
+mod structured;
+mod tests;
+pub(crate) mod theme;
+
+use gpui::{prelude::*, *};
+use gpui_kit::component::input::{self, Input, InputEvent, InputState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use i18n::{localized, t};
+use icons::Icon;
+use jetclash::{
+    bridge::{self, Request},
+    controller::{Group, Node, Provider, RuleTable},
+    data::{Appearance, Mode, Network, Preferences, State},
+    display::{Delay, Matcher, Search},
+    metrics::Metrics,
+    runtime::{CoreStatus, log::Record, update, vault::Backup},
+    worker::{Client, Command, CoreProgress, CoreTarget, Event, InstallPhase, Probe, Watch},
+};
+use jetclash_backup::Entry;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use theme::*;
+use uuid::Uuid;
+
+pub use desktop::show_window;
+pub use shell::{install, problem};
+
+pub(crate) fn driven() -> bool {
+    cfg!(all(debug_assertions, feature = "ui-driver"))
+        && std::env::var_os("GPUI_KIT_DRIVER").is_some()
+}
+
+pub struct Session {
+    pub root: PathBuf,
+    pub state: Arc<State>,
+    pub client: Client,
+    pub events: async_channel::Receiver<Event>,
+    pub initial: Vec<Request>,
+    pub launch: startup::Launch,
+}
+
+pub struct JetClash {
+    root: PathBuf,
+    state: Arc<State>,
+    client: Client,
+    core: CoreStatus,
+    core_version: Option<update::Status>,
+    core_available: Option<String>,
+    app_update: about::Check,
+    script: startup::Script,
+    groups: Arc<Vec<Group>>,
+    rules: Arc<RuleTable>,
+    providers: Arc<Vec<Provider>>,
+    provider_jobs: [providers::Progress; 2],
+    delays: proxies::DelayCache,
+    logs: VecDeque<Record>,
+    metrics: Metrics,
+    revision: u64,
+    testing: bool,
+    updating: HashSet<Uuid>,
+    refresh_failed: HashMap<Uuid, u64>,
+    refresh_tickets: HashMap<u64, Option<Uuid>>,
+    profiles_list: ListState,
+    probes: HashMap<u64, Probe>,
+    backups: [Vec<Entry>; 2],
+    webdav: bool,
+    remembered: bool,
+    page: Watch,
+    focus: FocusHandle,
+    modal_focus: FocusHandle,
+    modal_layer: motion::ModalLayer,
+    search: Entity<InputState>,
+    search_options: Search,
+    dialog: Option<dialog::Dialog>,
+    chain_editor: Option<chain::ChainEditor>,
+    structured_editor: Option<structured::Editor>,
+    share: Option<share::Share>,
+    glass: Entity<SliderState>,
+    preview_glass: Option<u8>,
+    material: WindowBackgroundAppearance,
+    notice: Option<shell::Notice>,
+    pending: HashSet<u64>,
+    pref_pending: Option<(u64, Preferences)>,
+    queued: VecDeque<Request>,
+    desktop: desktop::Integration,
+    suspended: bool,
+    home: dashboard::Dashboard,
+    settings: settings::Settings,
+    proxies: proxies::Proxies,
+    inspect: inspect::Inspector,
+    diagnostics: tests::Diagnostics,
+    profile_menu: Option<Uuid>,
+}
+
+impl JetClash {
+    pub fn new(session: Session, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Session {
+            root,
+            state,
+            client,
+            events,
+            initial,
+            launch,
+        } = session;
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder(t("搜索", "Search")));
+        let glass = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(80.)
+                .step(1.)
+                .default_value(f32::from(state.preferences.glass))
+        });
+        cx.subscribe_in(&glass, w, |app, _, event: &SliderEvent, w, cx| {
+            match event {
+                SliderEvent::Change(value) => {
+                    app.preview_glass = Some(value.end().round() as u8);
+                }
+                SliderEvent::Release(value) => {
+                    let value = value.end().round() as u8;
+                    app.preview_glass = None;
+                    if value != app.window_glass() {
+                        app.prefs(cx, |p| p.glass = value);
+                    }
+                }
+            }
+            app.sync_material(w, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                app.revision = app.revision.wrapping_add(1);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_window_appearance(w, |app, w, cx| {
+            if app.display_preferences().appearance == Appearance::System {
+                theme::apply(Palette::new(app.display_preferences(), w.appearance()), cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(w, |app, w, cx| {
+            if w.is_window_active() {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                gpui_kit::base::apply_system_reduce_motion(cx);
+                app.suspended = false;
+                if app.state.preferences.language == "system" && i18n::activate("system", cx) {
+                    app.refresh_language(w, cx);
+                    app.sync_desktop(cx);
+                }
+            } else if let Some(share) = &mut app.share {
+                share.hide();
+                app.modal_focus.focus(w, cx);
+            }
+            app.watch(w);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_visibility(w, |app, visibility, w, cx| {
+            if visibility.is_visible() {
+                app.suspended = false;
+                cx.notify();
+            } else {
+                app.close_share(w, cx);
+            }
+            app.watch(w);
+        })
+        .detach();
+        // Coalesce snapshots arriving together into one render pass.
+        cx.spawn_in(w, async move |view, cx| {
+            while let Ok(first) = events.recv().await {
+                if view
+                    .update_in(cx, |app, w, cx| {
+                        let mut changed = app.receive(first, w, cx);
+                        for _ in 0..48 {
+                            let Ok(event) = events.try_recv() else { break };
+                            changed |= app.receive(event, w, cx);
+                        }
+                        if changed && !app.suspended {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let page = shell::page(&state.preferences.start_page).unwrap_or_default();
+        let mut app = Self {
+            root,
+            material: background(&state.preferences),
+            state,
+            client,
+            core: CoreStatus::default(),
+            app_update: Default::default(),
+            script: Default::default(),
+            core_version: None,
+            core_available: None,
+            groups: Arc::default(),
+            rules: Arc::default(),
+            providers: Arc::default(),
+            provider_jobs: Default::default(),
+            delays: HashMap::new(),
+            logs: VecDeque::new(),
+            metrics: Metrics::default(),
+            revision: 0,
+            testing: false,
+            updating: HashSet::new(),
+            refresh_failed: HashMap::new(),
+            refresh_tickets: HashMap::new(),
+            profiles_list: ListState::new(0, ListAlignment::Top, px(160.)),
+            probes: HashMap::new(),
+            backups: Default::default(),
+            webdav: false,
+            remembered: false,
+            page,
+            focus,
+            modal_focus: cx.focus_handle(),
+            modal_layer: Default::default(),
+            search,
+            search_options: Search::default(),
+            dialog: None,
+            chain_editor: None,
+            structured_editor: None,
+            share: None,
+            glass,
+            preview_glass: None,
+            notice: None,
+            pending: HashSet::new(),
+            pref_pending: None,
+            queued: initial.into(),
+            desktop: Default::default(),
+            suspended: false,
+            home: Default::default(),
+            settings: Default::default(),
+            proxies: Default::default(),
+            inspect: Default::default(),
+            diagnostics: Default::default(),
+            profile_menu: None,
+        };
+        app.init_desktop(w, cx);
+        app.watch(w);
+        app.start_script(launch, cx);
+        if app.state.preferences.check_app_on_launch && !driven() && !cfg!(test) {
+            app.begin_app_check(cx);
+        }
+        app
+    }
+
+    fn modal(&self) -> bool {
+        self.dialog.is_some()
+            || self.chain_editor.is_some()
+            || self.share.is_some()
+            || self.structured_editor.is_some()
+    }
+
+    fn display_preferences(&self) -> &Preferences {
+        self.pref_pending
+            .as_ref()
+            .map_or(&self.state.preferences, |(_, next)| next)
+    }
+
+    fn window_glass(&self) -> u8 {
+        self.preview_glass
+            .unwrap_or_else(|| self.display_preferences().glass)
+    }
+
+    // Preview locally while dragging. A failed save, a restore, or a second
+    // preference edit must leave the native material and the slider in sync.
+    fn sync_material(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let value = f32::from(self.window_glass());
+        if self.glass.read(cx).value().end() != value {
+            self.glass
+                .update(cx, |slider, cx| slider.set_value(value, w, cx));
+        }
+        let requested = material(self.window_glass(), self.display_preferences().window_blur);
+        if self.material != requested {
+            w.set_background_appearance(requested);
+            self.material = requested;
+        }
+    }
+
+    fn watch(&self, w: &Window) {
+        let page = if self.suspended || (!w.is_visible() && !driven()) {
+            Watch::Hidden
+        } else {
+            self.page
+        };
+        let _ = self
+            .client
+            .send(Command::Watch(page, w.is_window_active() || driven()));
+    }
+    fn refresh_language(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        shell::menus(cx);
+        self.search
+            .update(cx, |s, cx| s.set_placeholder(t("搜索", "Search"), w, cx));
+        self.revision = self.revision.wrapping_add(1);
+        cx.notify();
+    }
+    fn dispatch(&mut self, cmd: Command, cx: &mut Context<Self>) -> Option<u64> {
+        if driven()
+            && matches!(&cmd,Command::System(_)|Command::Tun { .. }|Command::Network(_)|Command::Probe(Probe::Service)
+            if !matches!(&cmd,Command::Network(n) if !n.tun && !n.allow_lan))
+        {
+            self.notify("System changes disabled during automation".into(), true, cx);
+            return None;
+        }
+        #[cfg(unix)]
+        if driven() && matches!(cmd, Command::ExclusiveConfirmed(..)) {
+            return None;
+        }
+        let busy = matches!(
+            cmd,
+            Command::Start
+                | Command::Stop
+                | Command::Restart
+                | Command::InstallCore { .. }
+                | Command::RollbackCore(_)
+                | Command::ResetCore(_)
+                | Command::Reactivate
+                | Command::System(_)
+                | Command::Tun { .. }
+                | Command::Network(_)
+                | Command::Activate(_)
+                | Command::ApplyRules(..)
+                | Command::Restore(_)
+        );
+        match self.client.send(cmd) {
+            Ok(ticket) => {
+                if busy {
+                    self.pending.insert(ticket);
+                }
+                cx.notify();
+                Some(ticket)
+            }
+            Err(err) => {
+                self.notify(err.to_string(), true, cx);
+                None
+            }
+        }
+    }
+    fn send(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        self.dispatch(cmd, cx);
+    }
+    fn refreshing_all(&self) -> bool {
+        self.refresh_tickets.values().any(Option::is_none)
+    }
+    fn refresh_profiles(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
+        self.refresh_profiles_with(id, Command::Update(id), cx);
+    }
+    fn refresh_profiles_with(
+        &mut self,
+        id: Option<Uuid>,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal() || self.refreshing_all() {
+            return;
+        }
+        let blocked = match id {
+            Some(id) => {
+                self.refresh_busy(id)
+                    || !self
+                        .state
+                        .profile(id)
+                        .is_ok_and(|profile| profile.source.is_some())
+            }
+            None => {
+                !self.updating.is_empty()
+                    || !self.refresh_tickets.is_empty()
+                    || !self.state.profiles.iter().any(|p| p.source.is_some())
+            }
+        };
+        if !blocked && let Some(ticket) = self.dispatch(command, cx) {
+            self.refresh_tickets.insert(ticket, id);
+        }
+    }
+    fn prefs(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Preferences)) {
+        let mut next = self
+            .pref_pending
+            .as_ref()
+            .map(|(_, p)| p)
+            .unwrap_or(&self.state.preferences)
+            .clone();
+        edit(&mut next);
+        if let Some(ticket) = self.dispatch(Command::Preferences(Box::new(next.clone())), cx) {
+            self.pref_pending = Some((ticket, next));
+        }
+    }
+    fn probe(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        if self.probing(&probe) {
+            return;
+        }
+        let probe = self.routed_probe(probe);
+        if let Some(id) = self.dispatch(Command::Probe(probe.clone()), cx) {
+            if matches!(probe, Probe::CoreRelease) {
+                self.core_available = None;
+            }
+            self.probes.insert(id, probe);
+        }
+    }
+    fn probing(&self, probe: &Probe) -> bool {
+        self.probes.values().any(|p| match (probe, p) {
+            (_, Probe::Via(path, test)) => {
+                *path == self.test_path() && tests::overlaps(probe, test)
+            }
+            (Probe::Media(a), Probe::Media(b)) | (Probe::Sites(a), Probe::Sites(b)) => {
+                a.is_none() || b.is_none() || a == b
+            }
+            _ => p == probe,
+        })
+    }
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_owned()
+    }
+    fn matcher(&self, cx: &App) -> Matcher {
+        self.search_options.compile(&self.query(cx))
+    }
+    fn delay_for(&self, group: &Group, node: &Node) -> Delay {
+        proxies::lookup_delay(&self.delays, &self.state, group, node)
+    }
+    fn copy(&mut self, value: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value));
+        self.notify(
+            t("已复制到剪贴板", "Copied to clipboard").to_string(),
+            false,
+            cx,
+        );
+    }
+    fn notify(&mut self, value: String, error: bool, cx: &mut Context<Self>) {
+        if error && let Some(dialog) = self.dialog.as_mut() {
+            dialog.error = Some(localized(&value));
+        } else {
+            self.notice = Some(shell::Notice {
+                value: localized(&value),
+                error,
+                opened: Some(Instant::now()),
+            });
+        }
+        cx.notify();
+    }
+    fn clear_probes(&mut self) {
+        self.diagnostics.invalidate(&self.probes);
+    }
+    fn receive(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let check_dialog = matches!(
+            &event,
+            Event::State(_)
+                | Event::Core(_)
+                | Event::CoreUpdateStatus(_)
+                | Event::Groups(_)
+                | Event::Selection(..)
+                | Event::Rules(_)
+        );
+        let mut tray = false;
+        match event {
+            Event::State(state) => {
+                let old = std::mem::replace(&mut self.state, state);
+                self.inspect.library_state_changed(&self.state);
+                if old.preferences.test_sites != self.state.preferences.test_sites {
+                    self.diagnostics.sites_changed(&self.probes);
+                }
+                self.share_changed(w, cx);
+                self.refresh_failed.retain(|id, _| {
+                    matches!((old.profile(*id), self.state.profile(*id)), (Ok(a),Ok(b))
+                        if a.source == b.source && a.last_refresh() == b.last_refresh()
+                            && Arc::ptr_eq(&a.yaml, &b.yaml))
+                });
+                if old.preferences.language != self.state.preferences.language {
+                    i18n::activate(&self.state.preferences.language, cx);
+                    self.refresh_language(w, cx);
+                }
+                self.sync_material(w, cx);
+                let prefs = &self.state.preferences;
+                if old.preferences.appearance != prefs.appearance
+                    || old.preferences.accent != prefs.accent
+                    || old.preferences.custom_accent != prefs.custom_accent
+                    || old.preferences.design_theme != prefs.design_theme
+                    || old.preferences.vibrant_palette != prefs.vibrant_palette
+                {
+                    theme::apply(Palette::new(self.display_preferences(), w.appearance()), cx);
+                }
+                if old.preferences.hotkeys != prefs.hotkeys {
+                    self.apply_hotkeys(cx);
+                }
+                if old.active != self.state.active
+                    || old.network.mode != self.state.network.mode
+                    || !Arc::ptr_eq(&old.active().yaml, &self.state.active().yaml)
+                {
+                    self.clear_probes();
+                    self.delays.clear();
+                    self.proxies.measurements_finished();
+                    self.provider_jobs = Default::default();
+                } else if old.preferences.timeout_ms != self.state.preferences.timeout_ms
+                    || old.preferences.test_url != self.state.preferences.test_url
+                {
+                    self.delays.clear();
+                    self.proxies.measurements_finished();
+                } else if old.active().group_test_urls != self.state.active().group_test_urls {
+                    self.delays.retain(|group, _| {
+                        old.active().group_test_urls.get(group.as_ref())
+                            == self.state.active().group_test_urls.get(group.as_ref())
+                    });
+                    self.proxies.measurements_finished();
+                }
+                tray = true;
+            }
+            Event::Core(status) => {
+                if status.usable_port().is_none() || status.instance != self.core.instance {
+                    self.metrics.stop();
+                }
+                if status.running != self.core.running
+                    || status.control_unavailable != self.core.control_unavailable
+                    || status.instance != self.core.instance
+                    || status.mixed != self.core.mixed
+                    || status.system != self.core.system
+                    || status.tun != self.core.tun
+                    || status.tun_unknown != self.core.tun_unknown
+                {
+                    self.clear_probes();
+                }
+                self.core = status;
+                tray = true;
+            }
+            Event::CoreUpdateStatus(status) => {
+                if self.core_version != status {
+                    self.core_available = None;
+                }
+                self.core_version = status;
+            }
+            Event::CoreOffer(offer) => {
+                self.core_available = Some(offer.tag().into());
+                self.confirm_core_update(offer, w, cx);
+            }
+            Event::CoreAvailable(tag) => {
+                self.core_available = Some(tag.clone());
+                if !self.suspended && !self.modal() {
+                    self.notify(
+                        format!("Mihomo {tag} · {}", t("发现新版本", "Update available")),
+                        false,
+                        cx,
+                    );
+                }
+            }
+            Event::CoreCurrent(tag) => {
+                self.core_available = None;
+                let detail = settings::updates::checked_version(
+                    &self.core,
+                    self.core_version.as_ref(),
+                    &tag,
+                );
+                self.notify(detail, false, cx);
+            }
+            Event::CoreSelected(tag) => {
+                self.core_available = None;
+                self.notify(
+                    format!("Mihomo {tag} · {}", t("已切换内核", "Core switched")),
+                    false,
+                    cx,
+                );
+            }
+            Event::CoreProgress(ticket) => {
+                return self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.ticket == Some(ticket));
+            }
+            Event::Traffic(ms, live) => {
+                self.metrics.observe(ms, live);
+                if self.state.preferences.tray_speed {
+                    self.sync_speed(cx);
+                }
+                if !matches!(self.page, Watch::Home | Watch::Connections) {
+                    return false;
+                }
+            }
+            Event::Groups(groups) => {
+                if !self.delays.is_empty() {
+                    let old: HashMap<_, _> = self.groups.iter().map(|g| (&g.name, g)).collect();
+                    let mut kept = HashMap::new();
+                    for group in groups.iter() {
+                        if let Some(before) = old.get(&group.name)
+                            && before.same_delay_source(group)
+                            && let Some((key, rows)) = self.delays.remove_entry(group.name.as_str())
+                        {
+                            kept.insert(key, rows);
+                        }
+                    }
+                    self.delays = kept;
+                }
+                self.groups = groups;
+                tray = true;
+            }
+            Event::Selection(name, node) => {
+                if let Some(group) = Arc::make_mut(&mut self.groups)
+                    .iter_mut()
+                    .find(|g| g.name == name)
+                {
+                    group.record_selection(node);
+                }
+                self.clear_probes();
+                tray = true;
+            }
+            Event::Rules(rows) => {
+                if self.page != Watch::Rules || self.suspended {
+                    return false;
+                }
+                self.rules = rows;
+            }
+            Event::RulePreview(ticket, snapshot) => {
+                self.inspect.rule_preview(ticket, snapshot);
+            }
+            Event::Providers(rows) => self.providers = rows,
+            Event::ProviderProgress {
+                rules,
+                done,
+                total,
+                failed,
+            } => {
+                self.provider_jobs[usize::from(rules)].record(done, total, failed);
+            }
+            Event::Logs(records) => {
+                // Also fence batches queued before the worker saw Pause.
+                let paused =
+                    self.state.preferences.log_paused || self.display_preferences().log_paused;
+                if !self.inspect.receive_logs(&mut self.logs, records, paused)
+                    || self.page != Watch::Logs
+                {
+                    return false;
+                }
+            }
+            Event::Delays(rows) => {
+                for (group, name, delay) in rows {
+                    self.delays.entry(group).or_default().insert(name, delay);
+                }
+                // Commit a full sweep to native menus once, at Testing(false).
+                tray = !self.testing;
+            }
+            Event::Testing(busy) => {
+                if self.testing && !busy {
+                    self.proxies.measurements_finished();
+                }
+                self.testing = busy;
+                if !busy {
+                    self.delays.retain(|_, rows| {
+                        rows.retain(|_, d| *d != Delay::Testing);
+                        !rows.is_empty()
+                    });
+                    tray = true;
+                }
+            }
+            Event::RetryImport(ticket) => self.offer_import_retry(ticket, cx),
+            Event::Updating(id, busy) => {
+                if busy {
+                    self.updating.insert(id);
+                    self.refresh_failed.remove(&id);
+                } else {
+                    self.updating.remove(&id);
+                }
+            }
+            Event::RefreshFailed(id, time) => {
+                self.refresh_failed.insert(id, time);
+            }
+            Event::Ip(_) | Event::Media(_) | Event::Sites(_) => {
+                self.diagnostics.stage(event);
+            }
+            Event::Interfaces(rows) => {
+                let text = rows
+                    .into_iter()
+                    .map(|i| format!("{}\n{}", i.name, i.addresses.join("  ·  ")))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                self.show_text(t("网络接口", "Network interfaces").into(), text, w, cx);
+            }
+            Event::Detail(title, body) => self.show_text(localized(&title), body, w, cx),
+            Event::Yaml(title, body) => self.show_text(title, body, w, cx),
+            Event::Dashboard(url) => cx.open_url(&url),
+            Event::Backups { cloud, entries } => self.backups[usize::from(cloud)] = entries,
+            Event::WebDav {
+                connected,
+                remembered,
+            } => {
+                self.webdav = connected;
+                self.remembered = remembered;
+            }
+            Event::Restore(state, warnings) => {
+                let desc = format!(
+                    "{} · {}\n{}\n{}",
+                    state.profiles.len(),
+                    profiles::display_name(state.active()),
+                    t(
+                        "替换当前设置和订阅前，将自动创建一份本地备份。请仅恢复可信来源的备份。",
+                        "Your current profiles and settings will be backed up locally before replacement. Only restore trusted backups."
+                    ),
+                    warnings.join("\n")
+                );
+                self.confirm(
+                    t("恢复备份？", "Restore backup?").into(),
+                    desc,
+                    Command::Restore(state),
+                    w,
+                    cx,
+                );
+            }
+            Event::Notice(value) => self.notify(value, false, cx),
+            Event::Error(value) => self.notify(value, true, cx),
+            Event::Done(ticket, outcome) => {
+                self.finish_consent(ticket, w, cx);
+                if self.inspect.rule_download_done(ticket, &outcome) {
+                    return true;
+                }
+                if self.chain_done(ticket, &outcome, w, cx)
+                    || self.structured_done(ticket, &outcome, w, cx)
+                {
+                    self.pending.remove(&ticket);
+                    return true;
+                }
+                self.finish_providers(ticket, &outcome, cx);
+                let refreshed = self.refresh_tickets.remove(&ticket);
+                if refreshed.is_some() && outcome.is_ok() {
+                    self.notify(t("订阅已刷新", "Subscriptions refreshed").into(), false, cx);
+                }
+                let probe = self.probes.remove(&ticket);
+                if let Some(Probe::Via(path, test)) = &probe {
+                    self.diagnostics.finish(
+                        ticket,
+                        *path,
+                        test,
+                        outcome.as_ref().err().map(String::as_str),
+                    );
+                }
+                let visible = self.pending.remove(&ticket) | probe.is_some() | refreshed.is_some();
+                if self
+                    .pref_pending
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == ticket)
+                {
+                    self.pref_pending = None;
+                    self.sync_material(w, cx);
+                    if outcome.is_err() {
+                        theme::apply(Palette::new(&self.state.preferences, w.appearance()), cx);
+                    }
+                    cx.notify();
+                }
+                let submitted = self
+                    .dialog
+                    .as_mut()
+                    .is_some_and(|d| d.ticket == Some(ticket));
+                if submitted && let Some(d) = self.dialog.as_mut() {
+                    d.ticket = None;
+                    if outcome.is_err() {
+                        d.offer_core_recheck();
+                    }
+                }
+                match outcome {
+                    Err(reason) => self.notify(reason, true, cx),
+                    Ok(()) if submitted => self.close_dialog(w, cx),
+                    Ok(()) if !visible => return false,
+                    _ => {}
+                }
+            }
+        }
+        if check_dialog {
+            self.dialog_state_changed(w, cx);
+        }
+        if tray {
+            self.sync_desktop(cx);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+}

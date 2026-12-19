@@ -1,0 +1,390 @@
+//! Opt-in system proxy for JetClash's mixed HTTP/SOCKS listener.
+//!
+//! On macOS, targets the primary IPv4 service (IPv6 fallback) at enable time.
+//! Does not follow network changes. Restoration uses the original service ID.
+//! Use a stable, private application data directory shared by all instances.
+//! Windows targets WinINet's current-user LAN connection. It leaves WinHTTP
+//! and VPN profiles alone and refuses auto-detection or machine-wide policy.
+//! GNOME needs a running desktop bus, /usr/bin/python3, PyGObject and the
+//! standard desktop schemas. It restores effective values; previously inherited
+//! defaults may become explicit. Neither desktop API supports compare-and-swap:
+//! settings are checked immediately before a grouped write and again after.
+//! Both have a global mode switch, so a competing active server relinquishes
+//! the whole configuration. Review remaining endpoints manually in that case.
+//! Calls are synchronous and macOS may request authorization. Always try
+//! `disable` before stopping the listener; Drop cannot report a failed restore.
+
+use anyhow::Result;
+use std::{borrow::Cow, path::Path};
+
+#[path = "system_proxy/bypass.rs"]
+mod bypass;
+
+/// Validate custom manual rules on save or before use, never during state loading.
+pub fn validate_bypass(custom: &str) -> anyhow::Result<()> {
+    bypass::Rules::current().validate(custom)
+}
+
+pub fn validate_manual(custom: &str, include_defaults: bool) -> anyhow::Result<()> {
+    // Report positions relative to the editor before checking the OS limits
+    // with platform defaults included.
+    validate_bypass(custom)?;
+    validate_bypass(&manual_bypass(custom, include_defaults))
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+#[path = "system_proxy/desktop.rs"]
+mod desktop;
+#[cfg(any(target_os = "macos", test))]
+#[path = "system_proxy/engine.rs"]
+mod engine;
+#[cfg(target_os = "macos")]
+#[path = "system_proxy/macos.rs"]
+mod macos;
+#[cfg(windows)]
+#[path = "system_proxy/windows.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "system_proxy/gnome.rs"]
+mod platform;
+
+/// Keep user input portable. Only the effective manual settings, never the
+/// saved custom list, contain defaults for this computer's platform.
+pub(crate) fn manual_bypass(custom: &str, include_defaults: bool) -> Cow<'_, str> {
+    #[cfg(target_os = "macos")]
+    let defaults = engine::DEFAULT_BYPASS;
+    #[cfg(windows)]
+    let defaults = desktop::Platform::Windows.defaults();
+    #[cfg(target_os = "linux")]
+    let defaults = desktop::Platform::Gnome.defaults();
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    let defaults = "";
+    combine_bypass(custom, include_defaults, defaults)
+}
+
+fn combine_bypass<'a>(
+    custom: &'a str,
+    include_defaults: bool,
+    defaults: &'static str,
+) -> Cow<'a, str> {
+    // Keep invalid controls visible to the validator even at either edge.
+    let custom = bypass::trim(custom);
+    if custom.is_empty() {
+        Cow::Borrowed(defaults)
+    } else if include_defaults {
+        Cow::Owned(format!("{defaults},{custom}"))
+    } else {
+        Cow::Borrowed(custom)
+    }
+}
+
+/// Current OS configuration, independent of any JetClash ownership lease.
+/// Endpoint strings contain the protocol and, when safe, a plain host:port.
+/// A protocol alone means its address is unavailable or redacted.
+#[derive(Clone, Debug, Default)]
+pub struct ProxyStatus {
+    pub service: String,
+    pub manual: bool,
+    pub pac: bool,
+    pub auto_discovery: bool,
+    pub endpoints: Vec<String>,
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux", test))]
+impl ProxyStatus {
+    #[cfg(any(windows, test))]
+    fn windows_servers(&mut self, server: &str) {
+        // WinINet stores either a single server or a semicolon-separated
+        // map. Treat unrecognised keys as private input, never as labels.
+        let mapped = server.contains('=');
+        for part in server
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(16)
+        {
+            let (name, address) = if mapped {
+                let Some((key, value)) = part.split_once('=') else {
+                    continue;
+                };
+                let Some(name) = ["HTTP", "HTTPS", "SOCKS", "FTP"]
+                    .into_iter()
+                    .find(|name| name.eq_ignore_ascii_case(key.trim()))
+                else {
+                    continue;
+                };
+                (name, value.trim())
+            } else {
+                ("HTTP/HTTPS", part)
+            };
+            let endpoint = address.rsplit_once(':').and_then(|(host, port)| {
+                if !port.bytes().all(|b| b.is_ascii_digit())
+                    || (host.contains(':') && !host.starts_with('['))
+                {
+                    return None;
+                }
+                Some((host, port.parse().ok()?))
+            });
+            self.endpoint(name, endpoint);
+            if !mapped {
+                break;
+            }
+        }
+    }
+
+    fn endpoint(&mut self, protocol: &'static str, address: Option<(&str, u16)>) {
+        self.manual = true;
+        let text = match address {
+            Some((host, port)) if port != 0 => {
+                display_host(host).map(|host| format!("{protocol} {host}:{port}"))
+            }
+            _ => None,
+        };
+        self.endpoints
+            .push(text.unwrap_or_else(|| protocol.to_owned()));
+    }
+}
+
+fn ipv6_host(host: &str) -> Option<std::net::Ipv6Addr> {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse()
+        .ok()
+}
+
+/// Reject the whole value on malformed input. Never strip a scheme, split
+/// userinfo, resolve DNS, or echo an untrusted string in an error.
+#[cfg(any(target_os = "macos", windows, target_os = "linux", test))]
+fn display_host(host: &str) -> Option<String> {
+    use std::net::Ipv4Addr;
+    if host.len() > 254 {
+        return None;
+    }
+    if host.contains(':') {
+        return ipv6_host(host).map(|ip| format!("[{ip}]"));
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.len() > 253 || name.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return name.parse::<Ipv4Addr>().ok().map(|ip| ip.to_string());
+    }
+    name.split('.')
+        .all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .then(|| host.to_owned())
+}
+
+pub struct SystemProxy {
+    #[cfg(target_os = "macos")]
+    inner: engine::Controller<macos::Preferences>,
+    #[cfg(any(windows, target_os = "linux"))]
+    inner: desktop::Controller<platform::Preferences>,
+}
+
+impl SystemProxy {
+    /// Read-only, non-interactive snapshot. Does not open the recovery file,
+    /// obtain authorization, run a PAC script, or test network connectivity.
+    /// Treat errors as unknown status, never as "proxy off". Run off the UI
+    /// thread, especially on GNOME where inspection starts a local helper.
+    pub fn inspect() -> Result<ProxyStatus> {
+        #[cfg(target_os = "macos")]
+        return macos::inspect();
+        #[cfg(any(windows, target_os = "linux"))]
+        return platform::inspect();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        anyhow::bail!("Read-only proxy inspection unavailable on this platform")
+    }
+
+    /// No filesystem or network settings changes, even after a crash.
+    pub fn new(root: &Path) -> Self {
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        let _ = root;
+        Self {
+            #[cfg(target_os = "macos")]
+            inner: engine::Controller::new(root, macos::Preferences),
+            #[cfg(any(windows, target_os = "linux"))]
+            inner: desktop::Controller::new(root, platform::Preferences),
+        }
+    }
+
+    /// Backend availability only. Linux checks desktop environment and Python
+    /// path; GIO bindings, schemas and write access are checked on use.
+    pub fn supported() -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        return platform::supported();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        cfg!(target_os = "macos")
+    }
+
+    /// This instance has a live lease. May remain true after a takeover so
+    /// shutdown can restore untouched fields. Use `inspect()` for OS status.
+    pub fn active(&self) -> bool {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.inner.active();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        false
+    }
+
+    /// An unresolved backup exists (possibly held by another running instance).
+    /// Offer explicit recovery via `disable`; never recover on startup.
+    pub fn needs_recovery(&self) -> bool {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.inner.needs_recovery();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        false
+    }
+
+    /// With a loopback HTTP PAC URL, enable PAC only; bypass rules belong in
+    /// the script. Otherwise set all three manual proxies to `port`. None or
+    /// blank bypass uses platform defaults; nonblank replaces the list.
+    /// Comma/semicolon/newline separators; `<local>` on Windows/macOS only.
+    /// Refuses active proxies, PAC/WPAD, detectable authentication and pending
+    /// backups. Windows uses wildcard bypass patterns rather than CIDR.
+    /// Disable first to change modes, settings or network. The PAC URL is stored
+    /// in system preferences and the private recovery file until restoration.
+    pub fn enable_with(
+        &mut self,
+        port: u16,
+        bypass: Option<&str>,
+        pac_url: Option<&str>,
+    ) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.inner.enable_with(port, bypass, pac_url);
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        {
+            let _ = (port, bypass, pac_url);
+            anyhow::bail!("System proxy control is unavailable on this platform")
+        }
+    }
+
+    /// Run once only when the user has opted into guarding. Returns true on
+    /// repair. A competing active proxy pauses repairs until explicit disable
+    /// and re-enable. macOS skips repairs while the primary service differs.
+    /// No timer, startup recovery or background monitoring is installed.
+    pub fn guard(&mut self) -> Result<bool> {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.inner.guard();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        Ok(false)
+    }
+
+    /// Restore only settings still matching our exact values.
+    /// Externally changed protocols are left alone and reported. Retry on
+    /// storage/OS failure while `needs_recovery()` is true.
+    pub fn disable(&mut self) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.inner.disable();
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn custom_lists_supplement_defaults_unless_explicitly_disabled() {
+        let old: crate::data::Network =
+            serde_json::from_str(r#"{"bypass":"*.corp.example"}"#).unwrap();
+        assert!(old.use_default_bypass);
+        for defaults in [
+            engine::DEFAULT_BYPASS,
+            desktop::Platform::Gnome.defaults(),
+            desktop::Platform::Windows.defaults(),
+        ] {
+            let list = combine_bypass(&old.bypass, old.use_default_bypass, defaults);
+            assert!(list.starts_with(defaults) && list.ends_with(",*.corp.example"));
+            assert_eq!(
+                combine_bypass(&old.bypass, false, defaults),
+                "*.corp.example"
+            );
+            assert_eq!(combine_bypass("  ", false, defaults), defaults);
+        }
+    }
+
+    #[test]
+    fn windows_protocols_are_allowlisted_and_userinfo_is_never_displayed() {
+        let mut status = ProxyStatus::default();
+        status.windows_servers("http=proxy.test:8080; HTTPS=user:secret@host:443;custom=hidden:42;socks=[::1]:1080;ftp=http://private:80");
+        assert_eq!(
+            status.endpoints,
+            ["HTTP proxy.test:8080", "HTTPS", "SOCKS [::1]:1080", "FTP"]
+        );
+        let mut shared = ProxyStatus::default();
+        shared.windows_servers("127.0.0.1:7890");
+        assert_eq!(shared.endpoints, ["HTTP/HTTPS 127.0.0.1:7890"]);
+    }
+
+    #[test]
+    fn ipv6_endpoints_have_one_pair_of_brackets_and_ambiguous_ports_stay_hidden() {
+        let mut status = ProxyStatus::default();
+        status.endpoint("HTTP", Some(("2001:0db8::1", 80)));
+        status.endpoint("HTTPS", Some(("[::ffff:192.0.2.1]", 443)));
+        status.windows_servers("http=::1:80;https=[[::1]]:443;socks=[2001:db8::1]:1080");
+        assert_eq!(
+            status.endpoints,
+            [
+                "HTTP [2001:db8::1]:80",
+                "HTTPS [::ffff:192.0.2.1]:443",
+                "HTTP",
+                "HTTPS",
+                "SOCKS [2001:db8::1]:1080",
+            ]
+        );
+    }
+
+    #[test]
+    fn endpoint_display_only_accepts_plain_addresses() {
+        let mut status = ProxyStatus::default();
+        for (host, port) in [
+            ("localhost", 8080),
+            ("proxy.example", 443),
+            ("127.0.0.1", 7890),
+            ("::1", 8888),
+            ("[2001:db8::2]", 1080),
+        ] {
+            status.endpoint("HTTP", Some((host, port)));
+        }
+        assert_eq!(
+            status.endpoints,
+            [
+                "HTTP localhost:8080",
+                "HTTP proxy.example:443",
+                "HTTP 127.0.0.1:7890",
+                "HTTP [::1]:8888",
+                "HTTP [2001:db8::2]:1080"
+            ]
+        );
+        for host in [
+            "",
+            "bad..host",
+            "255.255.255.666",
+            "user:secret@host",
+            "user@host",
+            "http://hidden.test/path",
+            "host?token=x",
+            "host/path",
+            "[::1]@host",
+            "user%40host",
+            "host:1234",
+            "host\n",
+            "host\u{202e}abc",
+            "a_b",
+        ] {
+            assert!(display_host(host).is_none());
+        }
+        let mut hidden = ProxyStatus::default();
+        hidden.endpoint("HTTPS", Some(("user:secret@host", 8080)));
+        hidden.endpoint("SOCKS", Some(("localhost", 0)));
+        assert!(hidden.manual);
+        assert_eq!(hidden.endpoints, ["HTTPS", "SOCKS"]);
+        assert!(!format!("{hidden:?}").contains("secret"));
+    }
+}

@@ -1,0 +1,684 @@
+use super::*;
+
+struct DelayJob {
+    name: String,
+    url: Arc<str>,
+    groups: Vec<Arc<str>>,
+}
+
+fn delay_jobs(
+    state: &State,
+    groups: &[Group],
+    manual: Option<(DelayTarget, Vec<String>)>,
+) -> Result<Vec<DelayJob>> {
+    let mut jobs = Vec::new();
+    if let Some((target, names)) = manual {
+        let group = target.resolve(state, groups)?;
+        crate::data::validate_test_url(&target.url)?;
+        let mut requested: HashSet<_> = names.into_iter().collect();
+        for node in &group.nodes {
+            if !node.kind.is_empty() && !node.name.is_empty() && requested.remove(&node.name) {
+                jobs.push(DelayJob {
+                    name: node.name.clone(),
+                    url: target.url.clone(),
+                    groups: vec![target.group.clone()],
+                });
+            }
+        }
+        ensure!(requested.is_empty(), "该节点已不可用 · Node unavailable");
+    } else {
+        // One scheduled request per distinct (node, URL), even when many
+        // selectors share a default. Invalid groups never inherit by accident.
+        let mut seen = HashMap::new();
+        for group in groups {
+            if group.now.is_empty()
+                || !group
+                    .nodes
+                    .iter()
+                    .any(|n| n.name == group.now && !n.kind.is_empty())
+            {
+                continue;
+            }
+            let url = group.latency_url(state);
+            if crate::data::validate_test_url(url).is_err() {
+                continue;
+            }
+            let index = *seen.entry((&group.now, url)).or_insert_with(|| {
+                jobs.push(DelayJob {
+                    name: group.now.clone(),
+                    url: url.into(),
+                    groups: vec![],
+                });
+                jobs.len() - 1
+            });
+            jobs[index].groups.push(group.name.as_str().into());
+        }
+    }
+    ensure!(!jobs.is_empty(), "无可测节点 · No proxies to test");
+    Ok(jobs)
+}
+
+pub(super) fn same_delay_sources(old: &[Group], new: &[Group]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.same_delay_source(b))
+}
+
+fn rollback_target(current: &Group) -> Result<Option<&str>> {
+    if current.pinned || crate::controller::is_selector(&current.kind) {
+        ensure!(
+            !current.now.is_empty(),
+            "请刷新代理组 · Refresh group before switching"
+        );
+        Ok(Some(&current.now))
+    } else {
+        Ok(None)
+    }
+}
+
+impl Worker {
+    pub(super) fn port(&self) -> Option<u16> {
+        self.runtime.status().usable_port()
+    }
+    pub(super) fn start(&mut self) -> Result<()> {
+        self.retry = None;
+        self.runtime.start(&self.state)?;
+        let status = self.runtime.status();
+        self.log(
+            Level::Info,
+            &format!("Mihomo {} · 127.0.0.1:{}", status.version, status.mixed),
+        );
+        if self.state.network.mixed_port != status.mixed {
+            self.emit(Event::Notice(format!(
+                "Temporary port: {} -> {}",
+                self.state.network.mixed_port, status.mixed
+            )));
+        }
+        self.reloaded();
+        Ok(())
+    }
+    fn advance_route(&mut self) {
+        self.revoke_route();
+        self.emit_status(self.runtime.status());
+    }
+    pub(super) fn revoke_route(&mut self) {
+        self.cleanup = None;
+        self.memory.clear();
+        self.cancel_delays();
+        self.generation = self.generation.wrapping_add(1);
+        self.route.store(true, Ordering::Release);
+        self.cancel_core_requests();
+        for (_, ticket) in std::mem::take(&mut self.provider_tickets) {
+            self.done(
+                ticket,
+                Err(anyhow!("路由已改变 · Provider update cancelled")),
+            );
+        }
+        self.route = Arc::new(AtomicBool::new(false));
+        self.failures = 0;
+    }
+    pub(super) fn invalidate(&mut self) {
+        self.advance_route();
+        self.cancel_transfers();
+        self.clear_lists();
+    }
+    pub(super) fn clear_lists(&mut self) {
+        self.pending_reads.clear();
+        self.groups = Arc::new(vec![]);
+        self.emit(Event::Groups(self.groups.clone()));
+        self.emit(Event::Rules(Arc::default()));
+        self.emit(Event::Providers(Arc::new(vec![])));
+    }
+    pub(super) fn reloaded(&mut self) {
+        self.last_adapter = Instant::now();
+        self.last_service = Instant::now();
+        let status = self.runtime.status();
+        if status.control_unavailable {
+            self.publish_status(status);
+            return;
+        }
+        if !status.running {
+            // An offline profile validation/commit is not a Stop. In
+            // particular the last item of an offline batch can still commit.
+            if self.last_status.running {
+                self.invalidate();
+            } else {
+                self.advance_route();
+            }
+            return;
+        }
+        self.advance_route();
+        self.groups = Arc::new(vec![]);
+        self.emit(Event::Groups(self.groups.clone()));
+        if self.watch == Watch::Rules {
+            self.emit(Event::Rules(Arc::default()));
+        }
+        if !self.low_activity() {
+            self.poll();
+        }
+        self.lists(true);
+    }
+    pub(super) fn route_changed(&mut self) {
+        self.advance_route();
+        if !self.last_status.running {
+            return;
+        }
+        // Selection and mode do not change the catalogue. Reissue only
+        // unfinished reads after their obsolete requests have drained.
+        for kind in [Kind::Rules, Kind::Providers] {
+            if self.active.iter().any(|(k, _)| *k == kind) {
+                self.pending_reads.insert(kind);
+            }
+        }
+        if !self.low_activity() {
+            self.poll();
+        }
+        self.lists(false);
+    }
+    pub(super) fn mode(&mut self, mode: Mode) -> Result<()> {
+        let previous = self.state.network.mode;
+        let mut next = (*self.state).clone();
+        next.network.mode = mode;
+        if mode == previous {
+            return Ok(());
+        }
+        let result = self
+            .runtime
+            .set_mode(mode)
+            .and_then(|()| self.store.save_routing(&next));
+        if let Err(err) = result {
+            let rollback = self.runtime.set_mode(previous);
+            self.route_changed();
+            rollback.context("恢复原代理模式失败 · Mode rollback failed")?;
+            return Err(err);
+        }
+        self.cleanup_all();
+        self.publish(next);
+        self.route_changed();
+        Ok(())
+    }
+    pub(super) fn log_level(&mut self, level: String) -> Result<()> {
+        let mut next = (*self.state).clone();
+        next.network.log_level = level;
+        next.network.validate()?;
+        self.runtime.set_log_level(&next.network.log_level)?;
+        if let Err(err) = self.store.save_routing(&next) {
+            self.runtime.set_log_level(&self.state.network.log_level)?;
+            return Err(err);
+        }
+        self.publish(next);
+        Ok(())
+    }
+    pub(super) fn select(&mut self, group: String, node: Option<String>) -> Result<()> {
+        let api = self.runtime.api()?;
+        let current = self
+            .groups
+            .iter()
+            .find(|g| g.name == group)
+            .context("代理组不存在，请刷新 · Unknown group")?;
+        ensure!(current.selectable, "该组不能手动选择 · Automatic group");
+        let mut next = (*self.state).clone();
+        let profile = next.profile_mut(next.active)?;
+        if let Some(name) = &node {
+            ensure!(
+                current.nodes.iter().any(|n| n.name == *name),
+                "该节点已不可用 · Node unavailable"
+            );
+            profile.selected.insert(group.clone(), name.clone());
+        } else {
+            profile.selected.remove(&group);
+        }
+        let restore = rollback_target(current)?;
+        let change = match &node {
+            Some(name) => api.select(&group, name),
+            None => api.unpin(&group),
+        };
+        if let Err(err) = change.and_then(|()| self.store.save_routing(&next)) {
+            let rollback = match restore {
+                Some(name) => api.select(&group, name),
+                None => api.unpin(&group),
+            };
+            self.route_changed();
+            rollback.context("恢复原代理节点失败 · Selection rollback failed")?;
+            return Err(err);
+        }
+        let previous = cleanup::previous_target(
+            next.preferences.close_on_switch,
+            &current.now,
+            node.as_deref(),
+        );
+        self.runtime.remember(group.clone(), node.clone());
+        // A second click can arrive before the new Groups response. Its
+        // rollback target must be the most recently committed selection.
+        if let Some(current) = Arc::make_mut(&mut self.groups)
+            .iter_mut()
+            .find(|g| g.name == group)
+        {
+            current.record_selection(node.clone());
+        }
+        self.publish(next);
+        self.emit(Event::Selection(group, node));
+        self.route_changed();
+        if let Some(previous) = previous {
+            self.cleanup_target(previous);
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel_delays(&mut self) {
+        self.pending_delays.clear();
+        if self.active.contains(&(Kind::Delays, self.generation))
+            && !self.cancel.swap(true, Ordering::AcqRel)
+        {
+            self.emit(Event::Testing(false));
+        }
+    }
+
+    pub(super) fn receive_delay(&mut self, generation: u64, row: DelayRow) {
+        if generation == self.generation
+            && !self.cancel.load(Ordering::Acquire)
+            && self.active.contains(&(Kind::Delays, generation))
+        {
+            self.pending_delays.push(row);
+            if self.pending_delays.len() >= 100 {
+                self.flush_delays();
+            }
+        }
+    }
+
+    pub(super) fn delay(
+        &mut self,
+        ticket: u64,
+        manual: Option<(DelayTarget, Vec<String>)>,
+    ) -> Result<Dispatch> {
+        ensure!(
+            !self.active.contains(&(Kind::Delays, self.generation)),
+            "正在测速 · Test already running"
+        );
+        let api = self.runtime.api()?.clone();
+        let work = Arc::new(delay_jobs(&self.state, &self.groups, manual)?);
+        let timeout = self.state.preferences.timeout_ms;
+        let tx = self.tx.clone();
+        let generation = self.generation;
+        let cancellation = Arc::new(AtomicBool::new(false));
+        self.cancel = cancellation.clone();
+        let jobs = work.clone();
+        let result = self.submit(ticket, Kind::Delays, move || {
+            let index = std::sync::atomic::AtomicUsize::new(0);
+            thread::scope(|scope| {
+                for _ in 0..jobs.len().min(8) {
+                    scope.spawn(|| {
+                        while !cancellation.load(Ordering::Acquire) {
+                            let Some(job) = jobs.get(index.fetch_add(1, Ordering::Relaxed)) else {
+                                break;
+                            };
+                            let delay = match api.delay_with_timeout(&job.name, &job.url, timeout) {
+                                Ok(ms) => Delay::classify(i64::try_from(ms).ok(), timeout),
+                                Err(err) if err.to_string().contains("timed out") => Delay::Timeout,
+                                Err(_) => Delay::Error,
+                            };
+                            for group in &job.groups {
+                                if cancellation.load(Ordering::Acquire)
+                                    || tx
+                                        .send(Message::Delay(
+                                            generation,
+                                            (group.clone(), job.name.clone(), delay),
+                                        ))
+                                        .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            Ok(Output::Nothing)
+        })?;
+        self.emit(Event::Testing(true));
+        self.emit(Event::Delays(
+            work.iter()
+                .flat_map(|job| {
+                    job.groups
+                        .iter()
+                        .map(|group| (group.clone(), job.name.clone(), Delay::Testing))
+                })
+                .collect(),
+        ));
+        Ok(result)
+    }
+    pub(super) fn flush_delays(&mut self) {
+        if !self.pending_delays.is_empty() {
+            let values = std::mem::take(&mut self.pending_delays);
+            self.emit(Event::Delays(values));
+        }
+    }
+    pub(super) fn flush_logs(&mut self) {
+        self.pending_logs.extend(self.runtime.logs());
+        if self.pending_logs.is_empty() {
+            return;
+        }
+        let mut records = std::mem::take(&mut self.pending_logs);
+        let prefs = &self.state.preferences;
+        if self.journal.write(&records, prefs).is_err()
+            && prefs.log_app_level.allows(Level::Warning)
+        {
+            records.push(Record::new(
+                Level::Warning,
+                "无法保存本地日志 · Log storage unavailable",
+            ));
+        }
+        self.emit(Event::Logs(records));
+    }
+    fn retry_after_crash(&mut self) {
+        self.crashes
+            .retain(|t| t.elapsed() < Duration::from_secs(90));
+        if self.crashes.len() >= 3 {
+            self.emit(Event::Error(
+                "内核多次退出，已停止自动重试 · Repeated exits, auto-restart paused".into(),
+            ));
+            return;
+        }
+        let delay = Duration::from_secs(1 << self.crashes.len());
+        self.crashes.push_back(Instant::now());
+        self.retry = Some(Instant::now() + delay);
+    }
+    pub(super) fn tick(&mut self) {
+        self.flush_logs();
+        self.flush_delays();
+        if self.last_schedule.elapsed() >= Duration::from_secs(5) {
+            self.last_schedule = Instant::now();
+            self.schedule();
+        }
+        if let Some(at) = self.retry
+            && at <= Instant::now()
+        {
+            self.retry = None;
+            // A crash ends ownership of the system proxy. A user or another
+            // application may have changed it during backoff. Never reclaim it.
+            if !self.state.preferences.auto_restart
+                || self.last_status.running
+                || self.last_status.system
+                || self.last_status.recovery
+            {
+                return;
+            }
+            match self.start() {
+                Ok(()) => {
+                    self.emit(Event::Notice("Mihomo 已恢复运行 · Core restarted".into()));
+                }
+                Err(err) => {
+                    self.done(0, Err(err));
+                    self.retry_after_crash();
+                }
+            }
+        }
+        if !self.last_status.running {
+            return;
+        }
+        let status = self.last_status.clone();
+        let check_service = status.service && self.last_service.elapsed() >= Duration::from_secs(2);
+        if check_service {
+            self.last_service = Instant::now();
+        }
+        let health = if check_service {
+            self.runtime.poll_service()
+        } else if !status.service {
+            self.runtime.check_alive()
+        } else {
+            Ok(())
+        };
+        if let Err(err) = health {
+            if !status.tun_unknown || !self.runtime.status().running {
+                self.done(0, Err(err));
+            }
+            self.refresh_status();
+            if !self.last_status.running {
+                self.invalidate();
+                if status.system {
+                    self.emit(Event::Notice(
+                        "内核异常退出，请手动确认系统代理设置 · Check system proxy settings".into(),
+                    ));
+                }
+                if !status.service
+                    && !status.control_unavailable
+                    && self.state.preferences.auto_restart
+                {
+                    self.retry_after_crash();
+                }
+            }
+            return;
+        }
+        if check_service && self.runtime.status().instance != status.instance {
+            self.reloaded();
+            return;
+        }
+        if status.control_unavailable {
+            return;
+        }
+        let interval = if self.low_activity() { 30 } else { 5 };
+        if self.last_adapter.elapsed() >= Duration::from_secs(interval) {
+            self.last_adapter = Instant::now();
+            self.controller_read(Kind::Adapter);
+        }
+        let guard = self.state.network.guard_seconds;
+        if status.system && guard > 0 && self.last_guard.elapsed().as_secs() >= guard {
+            self.last_guard = Instant::now();
+            match self.runtime.guard() {
+                Ok(true) => self.emit(Event::Notice("已修复系统代理设置 · Proxy restored".into())),
+                Ok(false) => {}
+                Err(e) => self.done(0, Err(e)),
+            }
+            self.refresh_status();
+            if !self.last_status.running {
+                self.invalidate();
+                return;
+            }
+        }
+        if self.low_activity() {
+            return;
+        }
+        let interval = if self.watch == Watch::Proxies { 12 } else { 30 };
+        if self.last_groups.elapsed() >= Duration::from_secs(interval) {
+            self.lists(false);
+        }
+    }
+
+    pub(super) fn low_activity(&self) -> bool {
+        self.watch == Watch::Hidden || (!self.focused && self.state.preferences.pause_on_blur)
+    }
+
+    // Wake on the sample deadline itself, independently of housekeeping.
+    // A slow request is coalesced; missed intervals never cause catch-up bursts.
+    pub(super) fn sample_deadline(&mut self, limit: Duration) -> Duration {
+        let p = &self.state.preferences;
+        if self.last_status.usable_port().is_none() || (self.low_activity() && !p.tray_speed) {
+            return limit;
+        }
+        let ms = if !self.low_activity() && matches!(self.watch, Watch::Home | Watch::Connections) {
+            p.live_interval_ms
+        } else {
+            1000
+        };
+        let interval = Duration::from_millis(ms.max(250));
+        if self.last_sample.elapsed() >= interval {
+            self.poll();
+        }
+        interval
+            .saturating_sub(self.last_sample.elapsed())
+            .min(limit)
+    }
+}
+
+#[cfg(test)]
+mod latency_tests {
+    use super::*;
+
+    fn group(name: &str, url: Option<&str>) -> Group {
+        Group {
+            name: name.into(),
+            now: "shared".into(),
+            nodes: vec![crate::controller::Node {
+                name: "shared".into(),
+                kind: "Direct".into(),
+                delay: None,
+            }],
+            test_url: url.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn latency_plan_scopes_shared_nodes_and_clears_profile_override() -> Result<()> {
+        let mut state = State::default();
+        assert_eq!(state.preferences.auto_delay_minutes, 0);
+        state.preferences.test_url = "https://default.test/".into();
+        let groups = [group("A", Some("https://a.test/")), group("B", None)];
+        let jobs = delay_jobs(&state, &groups, None)?;
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(&*jobs[0].url, "https://a.test/");
+        assert_eq!(&*jobs[1].url, "https://default.test/");
+        assert_eq!(&*jobs[0].groups[0], "A");
+        assert_eq!(&*jobs[1].groups[0], "B");
+        let stale = DelayTarget::new(&state, &groups[0]);
+        state
+            .profile_mut(state.active)?
+            .set_group_test_url("A", " https://default.test/ ")?;
+        assert!(delay_jobs(&state, &groups, Some((stale, vec!["shared".into()]))).is_err());
+        let mut state = State::decode(&state.encode()?)?;
+        let jobs = delay_jobs(&state, &groups, None)?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].groups.len(), 2);
+        let target = DelayTarget::new(&state, &groups[0]);
+        let jobs = delay_jobs(
+            &state,
+            &groups,
+            Some((target.clone(), vec!["shared".into(); 2])),
+        )?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(&*jobs[0].url, "https://default.test/");
+        assert_eq!(jobs[0].groups.len(), 1);
+        assert!(
+            delay_jobs(
+                &state,
+                &groups,
+                Some((target.clone(), vec!["missing".into()]))
+            )
+            .is_err()
+        );
+        let first = state.active;
+        let other = Profile::local("other", "mode: rule");
+        state.active = other.id;
+        state.profiles.push(other);
+        assert_eq!(groups[0].latency_url(&state), "https://a.test/");
+        assert!(target.resolve(&state, &groups).is_err());
+        state.active = first;
+        state.profile_mut(first)?.set_group_test_url("A", "  ")?;
+        assert!(state.active().group_test_urls.is_empty());
+        assert_eq!(groups[0].latency_url(&state), "https://a.test/");
+        Ok(())
+    }
+
+    #[test]
+    fn latency_invalid_sources_never_fall_back() {
+        let mut state = State::default();
+        for invalid in [
+            "file:///secret",
+            "https://me:pw@host/",
+            "http:host",
+            "https:///host",
+            "http://a.test/\nb",
+            "http://a.test\\@b.test/",
+        ] {
+            let groups = [group("A", Some(invalid)), group("B", None)];
+            let target = DelayTarget::new(&state, &groups[0]);
+            assert!(delay_jobs(&state, &groups, Some((target, vec!["shared".into()]))).is_err());
+            let jobs = delay_jobs(&state, &groups, None).unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(&*jobs[0].groups[0], "B");
+            assert!(
+                state
+                    .profile_mut(state.active)
+                    .unwrap()
+                    .set_group_test_url("A", invalid)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn latency_cancel_discards_pending_and_rejects_late_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, state) = Store::open(dir.path().into())?;
+        let client = Client {
+            tx: mpsc::sync_channel(1).0,
+            ticket: Default::default(),
+            stopped: Default::default(),
+        };
+        let (events, _rx) = async_channel::bounded(32);
+        let (pool, _jobs) = async_channel::bounded(1);
+        let mut worker = Worker::new(store, Arc::new(state), &client, events, pool.clone(), pool);
+        let row = || ("A".into(), "shared".into(), Delay::Measured(12));
+        worker.active.insert((Kind::Delays, 0));
+        worker.receive_delay(0, row());
+        assert_eq!(worker.pending_delays.len(), 1);
+        worker.handle(0, Command::CancelDelay)?;
+        worker.receive_delay(0, row());
+        assert!(worker.pending_delays.is_empty());
+        worker.generation = 1;
+        worker.cancel = Default::default();
+        worker.active.insert((Kind::Delays, 1));
+        worker.receive_delay(0, row());
+        assert!(worker.pending_delays.is_empty());
+        worker.receive_delay(1, row());
+        assert_eq!(worker.pending_delays.len(), 1);
+        let mut next = (*worker.state).clone();
+        next.profile_mut(next.active)?
+            .set_group_test_url("A", "https://new.test/")?;
+        worker.publish(next);
+        worker.receive_delay(1, row());
+        assert!(worker.pending_delays.is_empty());
+        assert!(worker.cancel.load(Ordering::Acquire));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn rapid_switch_after_unpin_has_no_stale_cleanup_target() {
+        let mut group = Group {
+            kind: "URLTest".into(),
+            ..Group::default()
+        };
+        group.record_selection(Some("old".into()));
+        assert_eq!(rollback_target(&group).unwrap(), Some("old"));
+        group.record_selection(None);
+        assert!(!group.pinned);
+        assert_eq!(rollback_target(&group).unwrap(), None);
+        assert_eq!(
+            cleanup::previous_target(true, &group.now, Some("new")),
+            None
+        );
+        group.record_selection(Some("new".into()));
+        assert_eq!(rollback_target(&group).unwrap(), Some("new"));
+        assert_eq!(
+            cleanup::previous_target(true, &group.now, Some("next")).as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn both_selector_spellings_restore_the_previous_node_without_a_pin() {
+        for kind in ["Select", "sElEcToR"] {
+            let mut group = Group {
+                kind: kind.into(),
+                now: "previous".into(),
+                ..Group::default()
+            };
+            assert_eq!(rollback_target(&group).unwrap(), Some("previous"));
+            group.record_selection(None);
+            assert!(rollback_target(&group).is_err());
+        }
+    }
+}

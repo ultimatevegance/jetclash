@@ -1,0 +1,155 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod ui;
+mod verify_install;
+
+use gpui::{prelude::*, *};
+use jetclash::{
+    bridge,
+    data::{self, Store},
+    worker::Worker,
+};
+use std::{borrow::Cow, cell::Cell, path::Path, rc::Rc, sync::Arc};
+
+struct Assets;
+impl AssetSource for Assets {
+    fn load(&self, name: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let path = if name == "icons/x.svg" {
+            ui::icons::Icon::X.path()
+        } else {
+            name
+        };
+        match ui::icons::load(path) {
+            Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
+            None => gpui_kit::assets::Assets.load(name),
+        }
+    }
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
+fn window_size(file: &Path, cx: &App) -> Size<Pixels> {
+    let (width, height) = data::read_limited(file, 64)
+        .ok()
+        .and_then(|s| serde_json::from_slice::<(u32, u32)>(&s).ok())
+        .unwrap_or((1120, 742));
+    let available = cx
+        .primary_display()
+        .map(|d| d.bounds().size)
+        .unwrap_or_else(|| size(px(1440.), px(900.)));
+    let fit = |n: u32, limit: Pixels, min: f32| {
+        px((n as f32).min(f32::from(limit) - 64.).clamp(min, 8192.))
+    };
+    size(
+        fit(width, available.width, 820.),
+        fit(height, available.height, 560.),
+    )
+}
+
+fn main() -> anyhow::Result<()> {
+    if verify_install::dispatch()? {
+        return Ok(());
+    }
+    if jetclash::watchdog::dispatch()? {
+        return Ok(());
+    }
+    let initial = bridge::arguments()?;
+    let root = Store::location()?;
+    let session = Store::open(root.clone());
+    if let Err(err) = &session
+        && matches!(
+            err.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        )
+    {
+        return bridge::forward(&root, &initial);
+    }
+    let app = gpui_kit::application().with_assets(Assets);
+    #[cfg(target_os = "macos")]
+    app.on_open_urls(bridge::opened).on_reopen(|cx| {
+        if let Some(handle) = cx.windows().first().copied() {
+            let _ = handle.update(cx, |_, window, cx| ui::show_window(window, cx));
+        }
+    });
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let setup = session.and_then(|(store, state)| {
+            let server = bridge::Server::bind(&root)?;
+            let state = Arc::new(state);
+            let worker = Worker::spawn(store, state.clone())?;
+            Ok((state, server, worker))
+        });
+        let (state, server, (client, events, mut shutdown)) = match setup {
+            Ok(ready) => ready,
+            Err(err) => return ui::problem(root, err, cx),
+        };
+        let mut server = Some(server);
+        let (launch, scripts) = ui::startup::prepare();
+        ui::install(&state.preferences, cx);
+        let file = root.join("window.json");
+        let bounds = Bounds::centered(None, window_size(&file, cx), cx);
+        let last_size = Rc::new(Cell::new(bounds.size));
+        let saved = last_size.clone();
+        cx.on_app_quit(move |_| {
+            scripts.cancel();
+            drop(server.take());
+            let size = saved.get();
+            let dimensions = (f32::from(size.width) as u32, f32::from(size.height) as u32);
+            if let Ok(data) = serde_json::to_vec(&dimensions) {
+                let _ = data::atomic_write(&file, &data);
+            }
+            shutdown.stop();
+            async {}
+        })
+        .detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(820.), px(560.))),
+            window_background: ui::theme::background(&state.preferences),
+            app_owns_titlebar_drag: cfg!(target_os = "macos"),
+            titlebar: Some(TitlebarOptions {
+                title: Some("JetClash".into()),
+                appears_transparent: cfg!(target_os = "macos"),
+                traffic_light_position: Some(point(px(20.), px(19.))),
+            }),
+            app_id: Some("app.justus.JetClash".into()),
+            focus: !ui::driven(),
+            ..Default::default()
+        };
+        let activate = !state.preferences.silent || !initial.is_empty();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                cx.observe_window_bounds(window, move |_, w, _| {
+                    if let WindowBounds::Windowed(bounds) = w.window_bounds() {
+                        last_size.set(bounds.size);
+                    }
+                })
+                .detach();
+                ui::JetClash::new(
+                    ui::Session {
+                        state,
+                        root,
+                        client,
+                        events,
+                        initial,
+                        launch,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+        .detach_and_log_err(cx);
+        if activate && !ui::driven() {
+            cx.activate(true);
+        }
+    });
+    Ok(())
+}

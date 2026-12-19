@@ -1,0 +1,912 @@
+//! The overview reads the same snapshots as the tray, proxy list and inspector.
+//! Only an explicit click starts a latency probe.
+mod chart;
+mod diagnostics;
+#[cfg(test)]
+mod route_tests;
+
+use super::*;
+use gpui_kit::component::tooltip::Tooltip;
+use jetclash::{
+    data::now,
+    display::{bytes, traffic},
+};
+use std::{cell::Cell, rc::Rc};
+
+pub(super) struct Dashboard {
+    selection: Option<(Uuid, String)>,
+    seconds: u64,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    cursor: Option<f32>,
+}
+
+impl Default for Dashboard {
+    fn default() -> Self {
+        Self {
+            selection: None,
+            seconds: 60,
+            bounds: Default::default(),
+            cursor: None,
+        }
+    }
+}
+
+fn rule_group(g: &Group) -> bool {
+    !g.hidden && !g.now.is_empty() && g.name != "GLOBAL"
+}
+
+impl Dashboard {
+    fn route<'a>(
+        &self,
+        profile: Uuid,
+        mode: Mode,
+        groups: &'a [Group],
+        fallback: Option<&str>,
+    ) -> Option<&'a Group> {
+        match mode {
+            Mode::Direct => return None,
+            Mode::Global => {
+                return groups.iter().find(|g| {
+                    !g.hidden && !g.now.is_empty() && g.name.eq_ignore_ascii_case("GLOBAL")
+                });
+            }
+            Mode::Rule => {}
+        }
+        let mut candidates = groups.iter().filter(|g| rule_group(g));
+        let preferred = self.selection.as_ref().filter(|(id, _)| *id == profile);
+        preferred
+            .and_then(|(_, name)| candidates.clone().find(|g| g.name == *name))
+            .or_else(|| fallback.and_then(|name| candidates.clone().find(|g| g.name == name)))
+            .or_else(|| candidates.clone().find(|g| g.selectable))
+            .or_else(|| candidates.next())
+    }
+}
+
+fn clock(s: u64) -> String {
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn value(n: u64) -> String {
+    if n == 0 { "0 B".into() } else { bytes(n) }
+}
+
+fn speed(n: u64) -> (String, String) {
+    let (number, unit) = traffic(n);
+    (
+        if n == 0 { "0".into() } else { number },
+        format!("{unit}/s"),
+    )
+}
+
+impl JetClash {
+    // Process health and traffic capture are independent. In particular, on a
+    // fresh install a running core has not changed the user's routing.
+    fn network_scope(&self) -> (&'static str, &'static str) {
+        if self.core.recovery {
+            return (
+                t("需要恢复系统代理", "Proxy recovery needed"),
+                t(
+                    "恢复上次退出前的系统代理设置。",
+                    "Restore the original proxy settings after the last exit.",
+                ),
+            );
+        }
+        if !self.core.running {
+            return (
+                t("本地代理已停止", "Local proxy offline"),
+                t(
+                    "启动内核后即可使用本地代理。",
+                    "Start the core to use your local proxy.",
+                ),
+            );
+        }
+        if self.core.control_unavailable {
+            return (
+                t("无法确认内核状态", "Cannot confirm core status"),
+                t("请先停止正在运行的内核", "Stop the current core first"),
+            );
+        }
+        if self.core.tun_unknown {
+            return (t("TUN 状态未知", "TUN status unknown"), self.tun_hint());
+        }
+        match (self.core.system, self.core.tun) {
+            (true, true) => (
+                t("系统代理和 TUN 已开启", "System proxy and TUN are on"),
+                t(
+                    "两种方式同时生效，请留意路由规则。",
+                    "Both methods are active. Check your routing rules.",
+                ),
+            ),
+            (true, false) if self.state.network.pac => (
+                t("自动代理已开启", "Auto proxy is on"),
+                t(
+                    "支持自动代理的应用将按 PAC 脚本分流。",
+                    "Supported apps follow your PAC script.",
+                ),
+            ),
+            (true, false) => (
+                t("系统代理已开启", "System proxy is on"),
+                t(
+                    "遵循系统代理设置的应用将使用 JetClash。",
+                    "Apps that follow system settings use JetClash.",
+                ),
+            ),
+            (false, true) => (
+                t("TUN 模式已开启", "TUN mode is on"),
+                t(
+                    "流量按虚拟网卡的路由规则转发。",
+                    "Traffic follows the virtual adapter’s routes.",
+                ),
+            ),
+            (false, false) => (
+                t("系统代理已关闭", "System proxy is off"),
+                t(
+                    "仅手动配置了本地代理端口的应用会使用 JetClash。",
+                    "Only apps configured for the local port use JetClash.",
+                ),
+            ),
+        }
+    }
+
+    fn overview_heading(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
+        let (title, detail) = self.network_scope();
+        let mut line = row()
+            .gap(px(12.))
+            .flex_shrink_0()
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .when(i18n::rtl(), |s| s.items_end().text_right())
+                    .child(headline(title, p).truncate())
+                    .when(!short, |s| s.child(text(detail, 14., p.muted).truncate())),
+            );
+        if self.core.recovery {
+            line = line.child(
+                action(
+                    "proxy-recovery",
+                    t("恢复原设置", "Restore settings"),
+                    Some(Icon::History),
+                    true,
+                    p,
+                )
+                .on_click(cx.listener(|app, _, w, cx| app.setting("recover", w, cx))),
+            );
+        } else {
+            line = line.child(
+                action(
+                    "new-profile",
+                    t("导入订阅", "Import profile"),
+                    Some(Icon::Plus),
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|app, _, w, cx| app.import_dialog(None, w, cx))),
+            );
+        }
+        line
+    }
+
+    pub(super) fn route(&self) -> Option<&Group> {
+        self.core.usable_port()?;
+        self.home.route(
+            self.state.active,
+            self.state.network.mode,
+            &self.groups,
+            self.core.fallback.as_deref(),
+        )
+    }
+
+    pub(super) fn home_groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups
+            .iter()
+            .filter(|g| self.core.running && self.state.network.mode == Mode::Rule && rule_group(g))
+    }
+
+    pub(super) fn show_home_group(&mut self, profile: Uuid, name: &str) {
+        if profile == self.state.active && self.home_groups().any(|g| g.name == name) {
+            self.home.selection = Some((profile, name.to_owned()));
+        }
+    }
+
+    pub(super) fn dashboard(
+        &self,
+        p: Palette,
+        width: f32,
+        height: f32,
+        short: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let prefs = self.display_preferences();
+        let visible = |id| !prefs.hidden_cards.iter().any(|value| value == id);
+        let show_proxy = visible("proxy");
+        let show_profile = visible("profiles");
+        let show_graph = prefs.show_graph && visible("traffic");
+        let diagnostics = [prefs.home_ip, prefs.home_sites, prefs.home_system];
+        let extra = diagnostics.contains(&true);
+        let short = short || (extra && height < 800.);
+        let gap = 12.;
+        let control_width = ((width - 2. * gap) / 3.).clamp(244., 416.);
+        let mut body = col().flex_1().min_h_0().gap(px(gap)).child(
+            self.overview_heading(p, short, cx)
+                .when(!short, |s| s.mb(px(4.))),
+        );
+        if visible("overview") {
+            body =
+                body.child(
+                    self.summary(p, width, short, cx)
+                        .h(px(if short { 96. } else { 136. })),
+                );
+        }
+        if show_graph {
+            let plot_width = width - control_width - gap;
+            body = body.child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(gap))
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .child(self.chart(plot_width, short, p, cx))
+                    .child(
+                        self.controls(p, short, false, cx)
+                            .w(px(control_width))
+                            .h_full(),
+                    ),
+            );
+        } else {
+            body = body.child(self.controls(p, short, true, cx));
+        }
+        if show_proxy || show_profile {
+            body = body.child(
+                row()
+                    .gap(px(gap))
+                    .h(px(if short {
+                        72.
+                    } else {
+                        (height * 0.124).clamp(84., 108.)
+                    }))
+                    .flex_shrink_0()
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .when(show_proxy, |s| s.child(self.proxy_tile(p, short, cx)))
+                    .when(show_profile, |s| s.child(self.profile_tile(p, short, cx))),
+            );
+        }
+        if extra {
+            body = body.child(
+                self.diagnostic_cards(diagnostics, width, short, p, cx)
+                    .h(px(if short { 72. } else { 88. })),
+            );
+            // Keep all controls usable even at the 820 × 560 minimum size.
+            if height < 652. && show_graph && visible("overview") && (show_proxy || show_profile) {
+                return col().flex_1().min_h_0().child(
+                    col()
+                        .id("overview-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(body.min_h(px(536.)).flex_shrink_0()),
+                );
+            }
+        }
+        body
+    }
+
+    fn summary(&self, p: Palette, width: f32, short: bool, cx: &Context<Self>) -> Div {
+        use chart::Signal;
+        let live = &self.metrics.live;
+        let small = width < 740.;
+        let samples: Rc<[_]> = self.metrics.series(60, 60).into();
+        let observed = self.core.running && !samples.is_empty();
+        let metric = |glyph,
+                      label: &'static str,
+                      signal: Signal,
+                      (number, unit): (String, String),
+                      detail: String| {
+            let (color, stroke) = match signal {
+                Signal::Download => (p.ink, p.chart[0]),
+                Signal::Upload => (p.blue, p.chart[1]),
+                Signal::Connections => (p.green, p.green),
+            };
+            let inset = if short || small { 12. } else { 16. };
+            col()
+                .size_full()
+                .justify_between()
+                .min_w_0()
+                .relative()
+                .p(px(inset))
+                .when(observed && samples.len() > 1, |s| {
+                    s.child(
+                        chart::sparkline(samples.clone(), signal, stroke, short)
+                            .when(small, |d| d.w(relative(0.36))),
+                    )
+                })
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .when(i18n::rtl(), |r| r.flex_row_reverse())
+                        .child(icon_plate(glyph, color, p).when(short, |s| s.size(px(24.))))
+                        .child(
+                            text(label, 14., p.muted)
+                                .font_weight(FontWeight::MEDIUM)
+                                .min_w_0()
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    col()
+                        .gap(px(if short { 0. } else { 4. }))
+                        .when(i18n::rtl(), |s| s.items_end())
+                        .child(
+                            row()
+                                .gap(px(5.))
+                                .items_baseline()
+                                .child(
+                                    strong(
+                                        if observed { number } else { "—".into() },
+                                        if short { 20. } else { 24. },
+                                        p.ink,
+                                    )
+                                    .whitespace_nowrap(),
+                                )
+                                .when(observed && !unit.is_empty(), |s| {
+                                    s.child(text(unit, 14., p.dim).whitespace_nowrap())
+                                }),
+                        )
+                        .when(observed, |s| {
+                            s.child(
+                                text(detail, 12., p.muted)
+                                    .max_w(relative(if small { 0.67 } else { 0.53 }))
+                                    .truncate(),
+                            )
+                        }),
+                )
+        };
+        let surface = || card(p).h_full().flex_1();
+        let total = |n| format!("{} {}", t("累计", "Total"), value(n));
+        let details = live
+            .memory
+            .filter(|n| *n > 0 && self.display_preferences().show_memory)
+            .map(|n| format!("{} {}", t("内存", "Memory"), value(n)))
+            .unwrap_or_else(|| format!("{} {}", t("已关闭", "Closed"), self.metrics.history.len()));
+        row()
+            .flex_shrink_0()
+            .gap(px(12.))
+            .when(i18n::rtl(), |r| r.flex_row_reverse())
+            .child(surface().child(metric(
+                Icon::ArrowDown,
+                t("下载速度", "Download speed"),
+                Signal::Download,
+                speed(self.metrics.down),
+                total(live.download),
+            )))
+            .child(surface().child(metric(
+                Icon::ArrowUp,
+                t("上传速度", "Upload speed"),
+                Signal::Upload,
+                speed(self.metrics.up),
+                total(live.upload),
+            )))
+            .child(
+                surface().child(
+                    p.hit("live-count", t("查看连接", "View connections"))
+                        .size_full()
+                        .rounded(px(p.radius.card))
+                        .hover(move |s| s.bg(p.hover))
+                        .child(metric(
+                            Icon::Pulse,
+                            t("活动连接", "Active connections"),
+                            Signal::Connections,
+                            (live.items.len().to_string(), String::new()),
+                            details,
+                        ))
+                        .on_click(
+                            cx.listener(|app, _, w, cx| app.navigate(Watch::Connections, w, cx)),
+                        ),
+                ),
+            )
+    }
+
+    fn controls(&self, p: Palette, short: bool, horizontal: bool, cx: &Context<Self>) -> Div {
+        let core = &self.core;
+        let net = &self.state.network;
+        let busy = !self.pending.is_empty();
+        let toggle = |id: &'static str,
+                      label: &'static str,
+                      glyph,
+                      on: bool,
+                      detail: String,
+                      hint: &'static str| {
+            p.hit(id, label)
+                .role(Role::Switch)
+                .aria_toggled(on.into())
+                .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                .gap(px(8.))
+                .px(px(4.))
+                .rounded(px(p.radius.row))
+                .min_w_0()
+                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                .when(horizontal, |s| s.h(px(62.)).flex_1())
+                .when(!horizontal, |s| {
+                    s.w_full().flex_1().min_h(px(45.)).max_h(px(88.))
+                })
+                .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                .when(!busy, |s| s.hover(move |s| s.bg(p.soft)))
+                .child(
+                    icon_plate(glyph, if on { p.blue } else { p.ink }, p)
+                        .when(short || horizontal, |s| s.size(px(26.))),
+                )
+                .child(
+                    col()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(2.))
+                        .when(i18n::rtl(), |s| s.items_end())
+                        .child(
+                            text(label, 14., p.ink)
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
+                        )
+                        .when(!short || horizontal, |s| {
+                            s.child(text(detail, 12., p.muted).truncate())
+                        }),
+                )
+                .child(switch(on, p))
+        };
+        let proxy = if core.recovery {
+            p.hit("system-proxy", t("恢复原设置", "Restore settings"))
+                .min_h(px(46.))
+                .flex_1()
+                .px(px(8.))
+                .rounded(px(p.radius.row))
+                .gap(px(7.))
+                .bg(p.amber.alpha(0.11))
+                .child(icon(Icon::Warning, 18., p.amber))
+                .child(strong(
+                    t("恢复系统代理", "Restore system proxy"),
+                    13.,
+                    p.amber,
+                ))
+                .when(!busy, |s| {
+                    s.on_click(cx.listener(|app, _, w, cx| app.setting("recover", w, cx)))
+                })
+        } else {
+            toggle(
+                "system-proxy",
+                t("系统代理", "System proxy"),
+                Icon::Globe,
+                core.system,
+                if net.pac {
+                    "PAC".into()
+                } else {
+                    t("手动", "Manual").into()
+                },
+                t(
+                    "仅对遵循系统代理设置的应用生效",
+                    "Applies to apps that use the system proxy.",
+                ),
+            )
+            .when(!busy, |s| {
+                s.on_click(cx.listener(|app, _, w, cx| app.setting("system", w, cx)))
+            })
+        };
+        let tun = toggle(
+            "toggle-tun",
+            t("TUN 模式", "TUN mode"),
+            Icon::Shield,
+            core.tun,
+            if core.tun_unknown {
+                t("未知", "Unknown").into()
+            } else if !core.service && !core.tun && net.tun {
+                t("未运行", "Inactive").into()
+            } else {
+                net.tun_stack.to_uppercase()
+            },
+            self.tun_hint(),
+        )
+        .when(!busy, |s| {
+            s.on_click(cx.listener(|app, _, w, cx| app.toggle_tun(w, cx)))
+        });
+        let modes = col()
+            .min_w_0()
+            .gap(px(8.))
+            .px(px(4.))
+            .when(horizontal, |s| s.flex_1())
+            .when(!short && !horizontal, |s| {
+                s.child(
+                    text(t("代理模式", "Proxy mode"), 14., p.muted)
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(i18n::rtl(), |s| s.text_right()),
+                )
+            })
+            .child(self.mode_switch(p, cx));
+        let title = row()
+            .gap(px(8.))
+            .px(px(4.))
+            .flex_shrink_0()
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .child(
+                headline(t("代理控制", "Proxy controls"), p)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(spacer())
+            .child(
+                tool(
+                    "network-settings",
+                    t("网络与代理", "Network"),
+                    Icon::Settings,
+                    p,
+                )
+                .on_click(cx.listener(|app, _, w, cx| app.network_settings(w, cx))),
+            );
+        let frame = card(p)
+            .px(px(if short { 8. } else { 12. }))
+            .pt(px(if short { 8. } else { 12. }))
+            .pb(px(if short { 12. } else { 16. }))
+            .child(title);
+        if horizontal {
+            return frame.child(
+                row()
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .gap(px(12.))
+                    .child(proxy)
+                    .child(tun)
+                    .child(modes),
+            );
+        }
+        frame
+            .justify_between()
+            .child(proxy)
+            .child(divider(p))
+            .child(tun)
+            .child(divider(p).mb(px(if short { 9. } else { 12. })))
+            .child(modes)
+    }
+
+    fn proxy_tile(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
+        let current = self.route();
+        let name = if !self.core.running {
+            t("内核已停止", "Core stopped")
+        } else if self.state.network.mode == Mode::Direct {
+            t("直连模式", "Direct mode")
+        } else {
+            current
+                .map(|g| g.now.as_str())
+                .unwrap_or(t("跟随规则", "Follow rules"))
+        };
+        let caption = if let Some(g) = current {
+            format!("{}  ·  {}", t("当前节点", "Current proxy"), g.name)
+        } else {
+            t("当前节点", "Current proxy").to_string()
+        };
+        let switch = t("切换节点", "Switch proxy");
+        let mut body = row()
+            .size_full()
+            .when(i18n::rtl(), |s| s.flex_row_reverse());
+        if let Some(g) = current.filter(|_| self.home_groups().nth(1).is_some()) {
+            let choose = t("选择代理组", "Choose proxy group");
+            let hint = format!("{choose} · {}", g.name);
+            body = body
+                .px(px(10.))
+                .gap(px(6.))
+                .child(
+                    tool("quick-groups", hint, Icon::List, p)
+                        .on_click(cx.listener(|app, _, w, cx| app.quick_groups(w, cx))),
+                )
+                .child(
+                    p.hit("quick-switch", switch)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap(px(4.))
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .hover(move |s| s.bg(p.hover))
+                        .child(tile_text(g.name.clone(), name, short, p))
+                        .child(chevron(p))
+                        .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
+                );
+        } else {
+            body = body.child(
+                tile("quick-switch", switch, Icon::World, short, p)
+                    .flex_1()
+                    .min_w_0()
+                    .child(tile_text(caption, name, short, p))
+                    .child(chevron(p))
+                    .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
+            );
+        }
+        if let Some(g) = current
+            && let Some(node) = g
+                .nodes
+                .iter()
+                .find(|n| n.name == g.now && !n.kind.is_empty())
+        {
+            let (label, color) = latency(self.delay_for(g, node), p);
+            let reading = text(label, 12., color).min_w_0().truncate();
+            if self.testing {
+                body = body.child(reading.max_w(px(76.)).mx(px(6.)));
+            } else {
+                let target = jetclash::worker::DelayTarget::new(&self.state, g);
+                let group = g.name.clone();
+                let proxy = node.name.clone();
+                let test = t("测试当前节点延迟", "Test current proxy latency");
+                body = body.child(
+                    p.hit("current-proxy-delay", test)
+                        .tooltip(move |w, cx| Tooltip::new(test).build(w, cx))
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .max_w(px(88.))
+                        .h(px(32.))
+                        .px(px(6.))
+                        .gap(px(3.))
+                        .rounded(px(p.radius.pill))
+                        .hover(move |s| s.bg(p.hover))
+                        .child(icon(Icon::Bolt, 15., p.blue))
+                        .child(reading)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if !app.testing
+                                && app
+                                    .route()
+                                    .is_some_and(|g| g.name == group && g.now == proxy)
+                            {
+                                app.send(Command::Delay(target.clone(), vec![proxy.clone()]), cx);
+                            }
+                        })),
+                );
+            }
+        }
+        card(p).flex_1().h_full().child(body)
+    }
+
+    fn profile_tile(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
+        let profile = self.state.active();
+        let remote = profile.source.as_ref();
+        let quota = remote
+            .and_then(|s| s.usage.as_ref())
+            .filter(|u| u.total > 0);
+        let caption = match quota {
+            Some(usage) => format!(
+                "{}  ·  {} / {}",
+                t("当前订阅", "Profile"),
+                value(usage.download.saturating_add(usage.upload)),
+                value(usage.total)
+            ),
+            None if remote.is_some() => t("当前订阅", "Profile").into(),
+            None => t("当前配置", "Active profile").into(),
+        };
+        let id = profile.id;
+        let busy = self.updating.contains(&id);
+        let failed = self.refresh_failed.contains_key(&id);
+        let action = tile(
+            "current-profile",
+            t("管理当前配置", "Manage profile"),
+            Icon::Profiles,
+            short,
+            p,
+        )
+        .flex_1()
+        .min_w_0()
+        .child(
+            tile_text(caption, &profiles::display_name(profile), short, p).when_some(
+                quota,
+                |s, usage| {
+                    s.child(usage_bar(
+                        usage.upload.saturating_add(usage.download),
+                        usage.total,
+                        p,
+                    ))
+                },
+            ),
+        )
+        .when(remote.is_none(), |s| {
+            s.child(badge(t("本地", "Local"), p.dim, p))
+                .child(chevron(p))
+        })
+        .on_click(cx.listener(|app, _, w, cx| app.navigate(Watch::Profiles, w, cx)));
+        card(p)
+            .flex_1()
+            .h_full()
+            .flex_row()
+            .items_center()
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .child(action)
+            .when(remote.is_some(), |s| {
+                let label = if busy {
+                    t("刷新中…", "Refreshing…")
+                } else if failed {
+                    t("重试", "Retry")
+                } else {
+                    t("刷新", "Refresh")
+                };
+                s.child(
+                    tool(
+                        "refresh-current",
+                        label,
+                        if busy { Icon::Clock } else { Icon::Refresh },
+                        p,
+                    )
+                    .when(i18n::rtl(), |s| s.ml(px(12.)))
+                    .when(!i18n::rtl(), |s| s.mr(px(12.)))
+                    .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                    .when(failed, |s| s.bg(p.red.alpha(0.12)))
+                    .when(!busy, |s| {
+                        s.on_click(
+                            cx.listener(move |app, _, _, cx| app.refresh_profiles(Some(id), cx)),
+                        )
+                    }),
+                )
+            })
+    }
+
+    pub(super) fn status_bar(
+        &self,
+        p: Palette,
+        width: f32,
+        short: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let core = &self.core;
+        let running = core.running;
+        let busy = !self.pending.is_empty();
+        let label = if core.recovery {
+            t("需要恢复系统代理", "Proxy recovery needed")
+        } else if core.control_unavailable {
+            t("无法确认内核状态", "Cannot confirm core status")
+        } else if running {
+            t("内核运行中", "Core running")
+        } else {
+            t("内核已停止", "Core stopped")
+        };
+        let color = if core.recovery || core.control_unavailable {
+            p.amber
+        } else if running {
+            p.green
+        } else {
+            p.muted
+        };
+        let power = if running {
+            t("停止内核", "Stop core")
+        } else {
+            t("启动内核", "Start core")
+        };
+        let mut strip = row()
+            .h(px(if short { 38. } else { 46. }))
+            .flex_shrink_0()
+            .gap(px(9.))
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .child(
+                p.hit("core-details", t("查看系统信息", "System information"))
+                    .gap(px(7.))
+                    .rounded(px(p.radius.row))
+                    .h(px(28.))
+                    .min_w_0()
+                    .hover(move |s| s.bg(p.soft))
+                    .child(dot(color, 7.))
+                    .child(text(label, 12., p.dim).truncate())
+                    .when(running && width > 710., |s| {
+                        s.child(
+                            text(format!("Mihomo {}", core.version), 12., p.muted)
+                                .whitespace_nowrap(),
+                        )
+                    })
+                    .on_click(cx.listener(|app, _, _, cx| app.probe(Probe::System, cx))),
+            )
+            .child(
+                tool(
+                    "toggle-core",
+                    power,
+                    if busy { Icon::Clock } else { Icon::Power },
+                    p,
+                )
+                .size(px(28.))
+                .when(!busy, |s| {
+                    s.on_click(cx.listener(|app, _, w, cx| app.setting("run", w, cx)))
+                }),
+            )
+            .child(spacer());
+        if !running {
+            return strip.child(
+                action("start-core", power, Some(Icon::Play), true, p)
+                    .h(px(30.))
+                    .when(!busy, |s| {
+                        s.on_click(cx.listener(|app, _, _, cx| app.send(Command::Start, cx)))
+                    }),
+            );
+        }
+        let Some(port) = core.usable_port() else {
+            return strip;
+        };
+        let address = format!("127.0.0.1:{port}");
+        if self.page == Watch::Home && width > 650. {
+            strip = strip
+                .child(icon(Icon::Clock, 15., p.muted))
+                .child(
+                    text(clock(now().saturating_sub(core.since)), 12., p.dim).whitespace_nowrap(),
+                )
+                .child(div().h(px(13.)).w(px(1.)).mx(px(4.)).bg(p.line));
+        } else if self.page != Watch::Home {
+            if core.system {
+                strip = strip.child(badge(
+                    if self.state.network.pac {
+                        "PAC"
+                    } else {
+                        t("系统代理", "System proxy")
+                    },
+                    p.green,
+                    p,
+                ));
+            }
+            if core.tun {
+                strip = strip.child(badge("TUN", p.green, p));
+            } else if core.tun_unknown {
+                strip = strip.child(badge("TUN ?", p.amber, p));
+            }
+        }
+        strip
+            .child(
+                p.hit(
+                    "copy-port",
+                    t("复制本地代理地址", "Copy local proxy address"),
+                )
+                .tooltip(|w, cx| {
+                    Tooltip::new(t("复制本地代理地址", "Copy local proxy address")).build(w, cx)
+                })
+                .h(px(28.))
+                .rounded(px(p.radius.row))
+                .gap(px(6.))
+                .px(px(4.))
+                .hover(move |s| s.bg(p.soft))
+                .child(icon(Icon::Server, 15., p.muted))
+                .child(text(address.clone(), 12., p.dim).whitespace_nowrap())
+                .child(icon(Icon::Copy, 14., p.muted))
+                .on_click(cx.listener(move |app, _, _, cx| app.copy(address.clone(), cx))),
+            )
+            .child(
+                tool(
+                    "env",
+                    t("复制环境变量", "Copy shell command"),
+                    Icon::Terminal,
+                    p,
+                )
+                .size(px(28.))
+                .on_click(cx.listener(|app, _, _, cx| app.copy_env(cx))),
+            )
+    }
+}
+
+fn tile(id: &'static str, label: &'static str, glyph: Icon, short: bool, p: Palette) -> Button {
+    p.hit(id, label)
+        .size_full()
+        .px(px(if short { 12. } else { 16. }))
+        .gap(px(12.))
+        .rounded(px(p.radius.card))
+        .when(i18n::rtl(), |s| s.flex_row_reverse())
+        .hover(move |s| s.bg(p.hover))
+        .child(icon_plate(
+            glyph,
+            if glyph == Icon::Profiles {
+                p.ink
+            } else {
+                p.blue
+            },
+            p,
+        ))
+}
+
+fn tile_text(caption: String, name: &str, short: bool, p: Palette) -> Div {
+    col()
+        .gap(px(if short { 2. } else { 4. }))
+        .min_w_0()
+        .flex_1()
+        .when(i18n::rtl(), |s| s.items_end())
+        .child(text(caption, 12., p.muted).truncate())
+        .child(strong(name.to_owned(), 16., p.ink).truncate())
+}
+
+fn chevron(p: Palette) -> Svg {
+    icon(
+        if i18n::rtl() { Icon::Left } else { Icon::Right },
+        14.,
+        p.muted,
+    )
+}

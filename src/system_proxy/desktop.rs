@@ -1,0 +1,827 @@
+//! GNOME and WinINet have one mode switch for the entire desktop. Restoring
+//! individual protocols while a different proxy is active could turn dormant
+//! values into live proxies. Treat the active server set as one ownership unit.
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const LIMIT: u64 = 128 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Platform {
+    Windows,
+    Gnome,
+}
+
+impl Platform {
+    fn journal(self) -> &'static str {
+        match self {
+            Self::Windows => "system-proxy-wininet-v1.json",
+            Self::Gnome => "system-proxy-gnome-v1.json",
+        }
+    }
+
+    pub(super) fn defaults(self) -> &'static str {
+        match self {
+            Self::Gnome => "localhost,127.0.0.1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,::1",
+            Self::Windows => concat!(
+                "localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;",
+                "172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;",
+                "172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;<local>"
+            ),
+        }
+    }
+
+    fn bypass(self, input: Option<&str>) -> Result<Vec<String>> {
+        let input = input
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.defaults());
+        ensure!(input.len() <= 8192, "Proxy bypass exceeds 8192 bytes");
+        let mut entries = Vec::new();
+        for entry in input
+            .split([',', ';', '\r', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ensure!(
+                self != Self::Gnome || !entry.eq_ignore_ascii_case("<local>"),
+                "GNOME requires explicit bypass hosts instead of <local>"
+            );
+            ensure!(
+                self != Self::Windows || !entry.contains('/'),
+                "Use Windows wildcard bypass patterns instead of CIDR"
+            );
+            if !entries.iter().any(|s| s == entry) {
+                entries.push(entry.to_owned());
+            }
+        }
+        ensure!(!entries.is_empty(), "Empty proxy bypass list");
+        Ok(entries)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Mode {
+    None,
+    Manual,
+    Auto,
+    Other,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Config {
+    Pac {
+        url: String,
+    },
+    Windows {
+        server: String,
+        bypass: String,
+    },
+    Gnome {
+        servers: [(String, u16); 3],
+        bypass: Vec<String>,
+        same: bool,
+    },
+}
+
+fn safe_text(value: &str) -> bool {
+    !value.contains(['@', '?', '#', '\\'])
+        && !value.contains("://")
+        && !value.chars().any(char::is_control)
+}
+
+impl Config {
+    fn desired(
+        platform: Platform,
+        port: u16,
+        bypass: Option<&str>,
+        pac: Option<&str>,
+    ) -> Result<Self> {
+        ensure!(port != 0, "Invalid mixed port");
+        if let Some(url) = pac {
+            let valid = url
+                .strip_prefix("http://127.0.0.1:")
+                .or_else(|| url.strip_prefix("http://[::1]:"))
+                .and_then(|s| s.split_once('/'))
+                .is_some_and(|(p, _)| {
+                    p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+                });
+            ensure!(
+                valid
+                    && url.len() <= 1024
+                    && url
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() && !b"\\#".contains(&b)),
+                "Invalid loopback PAC URL"
+            );
+            return Ok(Self::Pac { url: url.into() });
+        }
+        let bypass = platform.bypass(bypass)?;
+        ensure!(
+            bypass.len() <= 1024 && bypass.iter().all(|s| s.len() <= 1024 && safe_text(s)),
+            "Invalid bypass list"
+        );
+        Ok(match platform {
+            Platform::Windows => {
+                let addr = format!("127.0.0.1:{port}");
+                Self::Windows {
+                    server: format!("http={addr};https={addr};socks={addr}"),
+                    bypass: bypass.join(";"),
+                }
+            }
+            Platform::Gnome => Self::Gnome {
+                servers: std::array::from_fn(|_| ("127.0.0.1".into(), port)),
+                bypass,
+                same: false,
+            },
+        })
+    }
+
+    fn mode(&self) -> Mode {
+        if matches!(self, Self::Pac { .. }) {
+            Mode::Auto
+        } else {
+            Mode::Manual
+        }
+    }
+
+    fn valid_original(&self) -> bool {
+        match self {
+            Self::Pac { url } => {
+                url.is_empty()
+                    || ((url.starts_with("http://") || url.starts_with("https://"))
+                        && url.len() <= 4096
+                        && !url.contains(['@', '?', '#', '\\'])
+                        && !url.chars().any(char::is_control))
+            }
+            Self::Windows { server, bypass } => {
+                server.len() <= 8192
+                    && bypass.len() <= 32768
+                    && safe_text(server)
+                    && safe_text(bypass)
+            }
+            Self::Gnome {
+                servers, bypass, ..
+            } => {
+                servers
+                    .iter()
+                    .all(|(host, _)| host.len() <= 1024 && safe_text(host))
+                    && bypass.len() <= 1024
+                    && bypass.iter().all(|s| s.len() <= 1024 && safe_text(s))
+            }
+        }
+    }
+
+    fn same_servers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Windows { server: a, .. }, Self::Windows { server: b, .. }) => a == b,
+            (Self::Gnome { servers: a, .. }, Self::Gnome { servers: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+
+    // Rebase the restore snapshot only for fields that are no longer ours.
+    // Also used when disabling: preserve independently edited bypass values.
+    fn merge(&mut self, target: &Self, now: &Self) -> Result<()> {
+        match (self, target, now) {
+            (Self::Pac { url }, Self::Pac { url: t }, Self::Pac { url: n }) => {
+                if n != t {
+                    url.clone_from(n);
+                }
+            }
+            (
+                Self::Windows { server, bypass },
+                Self::Windows {
+                    server: ts,
+                    bypass: tb,
+                },
+                Self::Windows {
+                    server: ns,
+                    bypass: nb,
+                },
+            ) => {
+                if ns != ts {
+                    server.clone_from(ns);
+                }
+                if nb != tb {
+                    bypass.clone_from(nb);
+                }
+            }
+            (
+                Self::Gnome {
+                    servers,
+                    bypass,
+                    same,
+                },
+                Self::Gnome {
+                    servers: ts,
+                    bypass: tb,
+                    same: tm,
+                },
+                Self::Gnome {
+                    servers: ns,
+                    bypass: nb,
+                    same: nm,
+                },
+            ) => {
+                for ((original, target), now) in servers.iter_mut().zip(ts).zip(ns) {
+                    if now != target {
+                        original.clone_from(now);
+                    }
+                }
+                if nb != tb {
+                    bypass.clone_from(nb);
+                }
+                if nm != tm {
+                    *same = *nm;
+                }
+            }
+            _ => bail!("Proxy settings type changed"),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct State {
+    pub mode: Mode,
+    pub config: Config,
+}
+
+pub(super) trait Backend {
+    fn platform(&self) -> Platform;
+    /// Only query data for the requested mode, plus the actual mode switch.
+    fn read(&self, pac: bool) -> Result<State>;
+    /// Recheck `expected` immediately before applying the grouped changes.
+    fn replace(&self, expected: &State, desired: &State) -> Result<()>;
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backup {
+    platform: Platform,
+    port: u16,
+    target: Config,
+    original: Config,
+}
+
+impl Backup {
+    fn validate(&self, platform: Platform) -> Result<()> {
+        let (bypass, pac) = match &self.target {
+            Config::Pac { url } => (None, Some(url.as_str())),
+            Config::Gnome { bypass, .. } => (Some(bypass.join(",")), None),
+            Config::Windows { bypass, .. } => (Some(bypass.clone()), None),
+        };
+        ensure!(
+            self.platform == platform
+                && self.target == Config::desired(platform, self.port, bypass.as_deref(), pac)?
+                && std::mem::discriminant(&self.original) == std::mem::discriminant(&self.target)
+                && self.original.valid_original(),
+            "Unsafe or incompatible system proxy backup"
+        );
+        Ok(())
+    }
+
+    fn desired(&self) -> State {
+        State {
+            mode: self.target.mode(),
+            config: self.target.clone(),
+        }
+    }
+}
+
+struct Lease {
+    _lock: File,
+    backup: Backup,
+    guard_blocked: bool,
+}
+
+pub(super) struct Controller<B: Backend> {
+    root: PathBuf,
+    backend: B,
+    lease: Option<Lease>,
+    active: bool,
+}
+
+impl<B: Backend> Controller<B> {
+    pub fn new(root: &Path, backend: B) -> Self {
+        Self {
+            root: root.into(),
+            backend,
+            lease: None,
+            active: false,
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn needs_recovery(&self) -> bool {
+        !self.active && (self.lease.is_some() || self.pending().unwrap_or(true))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.root.join(self.backend.platform().journal())
+    }
+
+    fn pending(&self) -> Result<bool> {
+        match fs::symlink_metadata(self.path()) {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "Unexpected system proxy backup type");
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn lock(&self) -> Result<File> {
+        fs::create_dir_all(&self.root)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.root.join("system-proxy.lock"))?;
+        lock.try_lock()
+            .context("System proxy is busy in another instance")?;
+        Ok(lock)
+    }
+
+    fn load(&self) -> Result<Backup> {
+        ensure!(self.pending()?, "System proxy backup disappeared");
+        let file = File::open(self.path())?;
+        ensure!(file.metadata()?.len() <= LIMIT, "Oversized proxy backup");
+        let backup: Backup = serde_json::from_reader(file.take(LIMIT))
+            .map_err(|_| anyhow::anyhow!("Invalid system proxy backup"))?;
+        backup.validate(self.backend.platform())?;
+        if let Some(lease) = &self.lease {
+            ensure!(lease.backup == backup, "System proxy backup changed");
+        }
+        Ok(backup)
+    }
+
+    fn persist(&mut self, backup: &Backup) -> Result<()> {
+        backup.validate(self.backend.platform())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut tmp, backup)?;
+        ensure!(
+            tmp.as_file().metadata()?.len() <= LIMIT,
+            "Oversized proxy backup"
+        );
+        tmp.as_file().sync_all()?;
+        if self.lease.is_some() {
+            self.load()?;
+            tmp.persist(self.path())?;
+            if let Some(lease) = &mut self.lease {
+                lease.backup = backup.clone();
+            }
+        } else {
+            tmp.persist_noclobber(self.path())?;
+        }
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
+        Ok(())
+    }
+
+    fn write(&self, before: &State, after: &State) -> Result<()> {
+        self.backend.replace(before, after)?;
+        ensure!(
+            self.backend.read(after.config.mode() == Mode::Auto)? == *after,
+            "System proxy verification failed"
+        );
+        Ok(())
+    }
+
+    pub fn enable_with(
+        &mut self,
+        port: u16,
+        bypass: Option<&str>,
+        pac: Option<&str>,
+    ) -> Result<()> {
+        let platform = self.backend.platform();
+        // Config::desired also reconstructs old journals during recovery.
+        // Apply stricter entry syntax only to new manual settings.
+        if pac.is_none() {
+            use super::bypass::Rules;
+            let rules = match platform {
+                Platform::Windows => Rules::Windows,
+                Platform::Gnome => Rules::Gnome,
+            };
+            rules.validate(
+                bypass
+                    .map(super::bypass::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| platform.defaults()),
+            )?;
+        }
+        let target = Config::desired(platform, port, bypass, pac)?;
+        if let Some(lease) = &self.lease {
+            ensure!(
+                self.active && lease.backup.port == port && lease.backup.target == target,
+                "Disable system proxy first"
+            );
+            self.check_active(false)?;
+            return Ok(());
+        }
+        let lock = self.lock()?;
+        ensure!(!self.pending()?, "Recover the previous system proxy first");
+        let before = self.backend.read(pac.is_some())?;
+        ensure!(
+            before.mode == Mode::None,
+            "Another proxy, PAC or automatic discovery is enabled"
+        );
+        let backup = Backup {
+            platform,
+            port,
+            target,
+            original: before.config.clone(),
+        };
+        self.persist(&backup)?;
+        let desired = backup.desired();
+        self.lease = Some(Lease {
+            _lock: lock,
+            backup,
+            guard_blocked: false,
+        });
+        if let Err(error) = self.write(&before, &desired) {
+            if let Err(restore) = self.disable() {
+                bail!("System proxy failed: {error:#}; restore failed: {restore:#}");
+            }
+            return Err(error);
+        }
+        self.active = true;
+        Ok(())
+    }
+
+    pub fn guard(&mut self) -> Result<bool> {
+        if !self.active {
+            return Ok(false);
+        }
+        self.check_active(true)
+    }
+
+    fn check_active(&mut self, repair: bool) -> Result<bool> {
+        let lease = self.lease.as_ref().context("Missing system proxy lease")?;
+        ensure!(
+            !lease.guard_blocked,
+            "Proxy guard paused after external changes; disable first"
+        );
+        let mut backup = self.load()?;
+        let target = backup.desired();
+        let now = self.backend.read(target.mode == Mode::Auto)?;
+        if now == target {
+            return Ok(false);
+        }
+        if now.mode != Mode::None
+            && (now.mode != target.mode || !now.config.same_servers(&target.config))
+        {
+            self.lease
+                .as_mut()
+                .context("Missing system proxy lease")?
+                .guard_blocked = true;
+            bail!("Another system proxy is active; guard paused");
+        }
+        ensure!(repair, "System proxy changed; disable first");
+        backup.original.merge(&backup.target, &now.config)?;
+        if self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.backup != backup)
+        {
+            self.persist(&backup)?;
+        }
+        if let Err(error) = self.write(&now, &target) {
+            self.active = false;
+            return Err(error.context("Guard failed; restore system proxy"));
+        }
+        Ok(true)
+    }
+
+    pub fn disable(&mut self) -> Result<()> {
+        if self.lease.is_none() && !self.pending()? {
+            return Ok(());
+        }
+        self.active = false;
+        let _recovery_lock = if self.lease.is_none() {
+            Some(self.lock()?)
+        } else {
+            None
+        };
+        let backup = self.load()?;
+        let now = self.backend.read(backup.target.mode() == Mode::Auto)?;
+        // Once we have observed a competing proxy, even a later disabled
+        // configuration can contain its dormant values. Leave them intact.
+        let relinquished = self.lease.as_ref().is_some_and(|lease| lease.guard_blocked);
+        let owned = !relinquished
+            && (now.mode == Mode::None
+                || (now.mode == backup.target.mode() && now.config.same_servers(&backup.target)));
+        let mut restored = backup.original.clone();
+        if owned {
+            restored.merge(&backup.target, &now.config)?;
+            self.write(
+                &now,
+                &State {
+                    mode: Mode::None,
+                    config: restored.clone(),
+                },
+            )?;
+        }
+        // Don't let a later coincidental match restore a superseded snapshot.
+        self.load()?;
+        fs::remove_file(self.path())?;
+        self.lease = None;
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
+        ensure!(
+            owned && restored == backup.original,
+            "Preserved external system proxy changes"
+        );
+        Ok(())
+    }
+}
+
+impl<B: Backend> Drop for Controller<B> {
+    fn drop(&mut self) {
+        if self.lease.is_some() {
+            let _ = self.disable();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    const PLATFORMS: [Platform; 2] = [Platform::Windows, Platform::Gnome];
+    const PAC: &str = "http://127.0.0.1:49001/commands/pac?token=test";
+
+    struct Fixture {
+        state: State,
+        calls: usize,
+        writes: usize,
+        fail_after_commit: usize,
+        ignore_update: bool,
+        competing_write: Option<State>,
+    }
+
+    #[derive(Clone)]
+    struct Fake(Platform, Rc<RefCell<Fixture>>);
+
+    impl Backend for Fake {
+        fn platform(&self) -> Platform {
+            self.0
+        }
+        fn read(&self, _: bool) -> Result<State> {
+            let mut fixture = self.1.borrow_mut();
+            fixture.calls += 1;
+            Ok(fixture.state.clone())
+        }
+        fn replace(&self, expected: &State, desired: &State) -> Result<()> {
+            let mut fixture = self.1.borrow_mut();
+            if let Some(other) = fixture.competing_write.take() {
+                fixture.state = other;
+            }
+            ensure!(fixture.state == *expected, "Lost race");
+            if !fixture.ignore_update {
+                fixture.state = desired.clone();
+                fixture.writes += 1;
+            }
+            if fixture.fail_after_commit > 0 {
+                fixture.fail_after_commit -= 1;
+                bail!("Notification failed");
+            }
+            Ok(())
+        }
+    }
+
+    fn fixture(platform: Platform, pac: bool) -> (tempfile::TempDir, Fake, Controller<Fake>) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = match (pac, platform) {
+            (true, _) => Config::Pac {
+                url: "https://example.org/original.pac".into(),
+            },
+            (_, Platform::Windows) => Config::Windows {
+                server: "old.example:90".into(),
+                bypass: "localhost;<local>".into(),
+            },
+            (_, Platform::Gnome) => Config::Gnome {
+                servers: [
+                    ("old.example".into(), 90),
+                    ("".into(), 0),
+                    ("".into(), 1080),
+                ],
+                bypass: vec!["localhost".into()],
+                same: true,
+            },
+        };
+        let fake = Fake(
+            platform,
+            Rc::new(RefCell::new(Fixture {
+                state: State {
+                    mode: Mode::None,
+                    config,
+                },
+                calls: 0,
+                writes: 0,
+                fail_after_commit: 0,
+                ignore_update: false,
+                competing_write: None,
+            })),
+        );
+        let c = Controller::new(dir.path(), fake.clone());
+        (dir, fake, c)
+    }
+
+    #[test]
+    fn invalid_manual_bypass_stops_before_desktop_access() {
+        for platform in PLATFORMS {
+            let (dir, fake, mut c) = fixture(platform, false);
+            let merged = format!("{},bad..host", platform.defaults());
+            assert!(c.enable_with(7890, Some(&merged), None).is_err());
+            assert_eq!(fake.1.borrow().calls, 0);
+            assert_eq!(fake.1.borrow().writes, 0);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn manual_platform_mapping_and_owned_drop() {
+        for platform in PLATFORMS {
+            let (dir, fake, mut c) = fixture(platform, false);
+            let original = fake.1.borrow().state.clone();
+            assert!(!c.guard().unwrap());
+            c.disable().unwrap();
+            assert_eq!(fake.1.borrow().calls, 0);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+            c.enable_with(7890, Some("localhost,*.test;localhost"), None)
+                .unwrap();
+            assert!(c.active() && !c.needs_recovery());
+            assert!(fake.1.borrow().state.mode == Mode::Manual);
+            match &fake.1.borrow().state.config {
+                Config::Windows { server, bypass } => {
+                    assert_eq!(
+                        server,
+                        "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890"
+                    );
+                    assert_eq!(bypass, "localhost;*.test");
+                }
+                Config::Gnome {
+                    servers,
+                    bypass,
+                    same,
+                } => {
+                    assert!(
+                        servers
+                            .iter()
+                            .all(|(host, port)| host == "127.0.0.1" && *port == 7890)
+                    );
+                    assert_eq!(bypass, &["localhost", "*.test"]);
+                    assert!(!same);
+                }
+                _ => panic!("Expected manual proxy"),
+            }
+            assert!(!c.guard().unwrap());
+            let mut other = Controller::new(dir.path(), fake.clone());
+            assert!(other.disable().is_err());
+            assert!(other.enable_with(9000, None, None).is_err());
+            drop(other);
+            assert_eq!(fake.1.borrow().writes, 1);
+            drop(c);
+            assert!(fake.1.borrow().state == original);
+            assert!(!dir.path().join(platform.journal()).exists());
+        }
+    }
+
+    #[test]
+    fn pac_guard_and_explicit_crash_recovery_preserve_latest_external_url() {
+        for platform in PLATFORMS {
+            let (dir, fake, mut c) = fixture(platform, true);
+            c.enable_with(7890, None, Some(PAC)).unwrap();
+            let target = fake.1.borrow().state.clone();
+            assert!(target.mode == Mode::Auto);
+            assert!(matches!(&target.config, Config::Pac { url } if url == PAC));
+            let updated = State {
+                mode: Mode::None,
+                config: Config::Pac {
+                    url: "https://changed.example/pac".into(),
+                },
+            };
+            fake.1.borrow_mut().state = updated.clone();
+            assert!(c.guard().unwrap());
+            assert!(fake.1.borrow().state == target);
+            c.lease.take(); // simulate OS releasing handles after process termination
+            drop(c);
+            let mut recovery = Controller::new(dir.path(), fake.clone());
+            assert!(recovery.needs_recovery() && !recovery.active());
+            assert!(!recovery.guard().unwrap());
+            assert!(recovery.enable_with(7890, None, Some(PAC)).is_err());
+            assert!(fake.1.borrow().state == target);
+            recovery.disable().unwrap();
+            assert!(fake.1.borrow().state == updated);
+        }
+    }
+
+    #[test]
+    fn guard_updates_only_the_changed_bypass_snapshot() {
+        for platform in PLATFORMS {
+            let (_dir, fake, mut c) = fixture(platform, false);
+            let mut restored = fake.1.borrow().state.clone();
+            c.enable_with(7890, None, None).unwrap();
+            for config in [&mut restored.config, &mut fake.1.borrow_mut().state.config] {
+                match config {
+                    Config::Windows { bypass, .. } => *bypass = "changed.example".into(),
+                    Config::Gnome { bypass, .. } => *bypass = vec!["changed.example".into()],
+                    _ => unreachable!(),
+                }
+            }
+            assert!(c.guard().unwrap());
+            c.disable().unwrap();
+            assert!(fake.1.borrow().state == restored);
+        }
+    }
+
+    #[test]
+    fn active_takeover_stops_future_guard_repairs() {
+        for platform in PLATFORMS {
+            let (_dir, fake, mut c) = fixture(platform, false);
+            c.enable_with(7890, None, None).unwrap();
+            let other = Config::desired(platform, 9000, Some("different.test"), None).unwrap();
+            fake.1.borrow_mut().state.config = other.clone();
+            assert!(c.enable_with(7890, None, None).is_err());
+            fake.1.borrow_mut().state.mode = Mode::None;
+            assert!(c.guard().is_err());
+            assert_eq!(fake.1.borrow().writes, 1);
+            drop(c);
+            assert!(fake.1.borrow().state.config == other);
+        }
+    }
+
+    #[test]
+    fn competing_setting_between_read_and_commit_is_never_overwritten() {
+        for platform in PLATFORMS {
+            let (_dir, fake, mut c) = fixture(platform, false);
+            let mut other = fake.1.borrow().state.clone();
+            other.mode = Mode::Manual;
+            fake.1.borrow_mut().competing_write = Some(other.clone());
+            assert!(c.enable_with(7890, None, None).is_err());
+            assert!(!c.active() && !c.needs_recovery());
+            assert!(fake.1.borrow().state == other);
+            assert_eq!(fake.1.borrow().writes, 0);
+            assert!(c.enable_with(7890, None, None).is_err());
+            fake.1.borrow_mut().state.mode = Mode::None;
+            c.enable_with(7890, None, None).unwrap();
+            fake.1.borrow_mut().state = other.clone();
+            assert!(c.guard().is_err());
+            assert!(c.disable().is_err());
+            assert!(fake.1.borrow().state == other);
+        }
+    }
+
+    #[test]
+    fn verifies_writes_and_keeps_recovery_until_notifications_succeed() {
+        for platform in PLATFORMS {
+            let (_dir, fake, mut c) = fixture(platform, false);
+            let original = fake.1.borrow().state.clone();
+            fake.1.borrow_mut().ignore_update = true;
+            assert!(c.enable_with(7890, None, None).is_err());
+            assert!(!c.active() && !c.needs_recovery());
+            fake.1.borrow_mut().ignore_update = false;
+            fake.1.borrow_mut().fail_after_commit = 2;
+            assert!(c.enable_with(7890, None, None).is_err());
+            assert!(c.needs_recovery());
+            assert!(fake.1.borrow().state == original);
+            c.disable().unwrap();
+            assert!(!c.needs_recovery());
+        }
+    }
+
+    #[test]
+    fn refuses_invalid_input_and_corrupted_journals_before_any_read() {
+        for platform in PLATFORMS {
+            let (_dir, fake, mut c) = fixture(platform, false);
+            assert!(c.enable_with(0, None, None).is_err());
+            assert!(c.enable_with(7890, Some("x\0y"), None).is_err());
+            assert!(
+                c.enable_with(7890, None, Some("http://127.0.0.1:123@host/pac"))
+                    .is_err()
+            );
+            fs::write(c.path(), b"invalid").unwrap();
+            assert!(c.disable().is_err());
+            assert!(c.enable_with(7890, None, None).is_err());
+            assert!(c.needs_recovery());
+            assert_eq!(fake.1.borrow().calls, 0);
+        }
+    }
+}

@@ -1,0 +1,1090 @@
+//! Serialized control plane with bounded queues. GPUI owns only view state.
+//! Long reads, transfers and tests hand results back with a generation; a
+//! result from a previous route must never update the current dashboard.
+mod background;
+mod cleanup;
+mod core_updates;
+mod memory;
+mod profiles;
+mod providers;
+mod routing;
+
+pub use core_updates::{CoreProgress, CoreTarget, InstallPhase};
+
+use crate::{
+    controller::{Connections, Group, Provider, RuleTable},
+    data::{Mode, Network, Preferences, Profile, State, Store, now},
+    display::Delay,
+    runtime::{
+        CoreStatus, Mihomo,
+        import::Import,
+        log::{Journal, Level, Record, scrub},
+        update,
+        vault::{self, Backup},
+    },
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use jetclash_backup::{Automatic, Entry, Snapshot, WebDav};
+use jetclash_diagnostics::{Check, Interface, IpInfo};
+use jetclash_enhance::Enhancement;
+use jetclash_subscription::Downloaded;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Watch {
+    #[default]
+    Home,
+    Proxies,
+    Profiles,
+    Connections,
+    Rules,
+    Logs,
+    Tests,
+    Settings,
+    Hidden,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Probe {
+    Ip,
+    Media(Option<String>),
+    /// Stable site ID, or all sites in preference order.
+    Sites(Option<String>),
+    Via(TestPath, Diagnostic),
+    Interfaces,
+    System,
+    Service,
+    CoreRelease,
+    HostProxy,
+}
+
+/// Capture the displayed listener at dispatch so a queued test cannot
+/// silently change between a local proxy and a direct connection.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TestPath {
+    Auto(Option<u16>),
+    Direct,
+    System,
+    Mihomo(Option<u16>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Diagnostic {
+    Ip,
+    Media(Option<String>),
+    Sites(Option<String>, Vec<crate::data::TestSite>),
+}
+
+#[derive(Clone)]
+pub struct DelayTarget {
+    profile: Uuid,
+    yaml: Arc<str>,
+    group: Arc<str>,
+    url: Arc<str>,
+    timeout: u64,
+}
+
+impl DelayTarget {
+    pub fn new(state: &State, group: &Group) -> Self {
+        Self {
+            profile: state.active,
+            yaml: state.active().yaml.clone(),
+            group: group.name.as_str().into(),
+            url: group.latency_url(state).into(),
+            timeout: state.preferences.timeout_ms,
+        }
+    }
+
+    fn resolve<'a>(&self, state: &State, groups: &'a [Group]) -> Result<&'a Group> {
+        groups
+            .iter()
+            .find(|g| {
+                g.name == self.group.as_ref()
+                    && self.profile == state.active
+                    && Arc::ptr_eq(&self.yaml, &state.active().yaml)
+                    && self.timeout == state.preferences.timeout_ms
+                    && self.url.as_ref() == g.latency_url(state)
+            })
+            .context("请刷新代理组 · Refresh group before switching")
+    }
+}
+
+type DelayRow = (Arc<str>, String, Delay);
+
+#[derive(Clone)]
+pub enum Command {
+    Start,
+    Stop,
+    Restart,
+    /// Explicit confirmation of the last manual CoreOffer. Consumed on submission.
+    InstallCore {
+        offer: update::Offer,
+        expected: Box<CoreTarget>,
+        progress: CoreProgress,
+    },
+    /// Explicit user request for the previous normal-mode stable engine.
+    RollbackCore(Box<CoreTarget>),
+    /// Discard a broken local selection while the normal core is stopped.
+    ResetCore(Box<CoreTarget>),
+    Reactivate,
+    #[cfg(unix)]
+    ExclusiveConfirmed(Arc<State>, bool),
+    Mode(Mode),
+    LogLevel(String),
+    System(bool),
+    Tun {
+        enabled: bool,
+        snapshot: Arc<State>,
+        expected: Box<CoreStatus>,
+    },
+    Network(Box<Network>),
+    Preferences(Box<Preferences>),
+    Select {
+        group: String,
+        node: Option<String>,
+    },
+    Delay(DelayTarget, Vec<String>),
+    GroupTestUrl(DelayTarget, String),
+    CancelDelay,
+    Close(Option<String>),
+    Refresh,
+    FetchRules {
+        snapshot: Arc<State>,
+        id: &'static str,
+        via: Option<(Uuid, u16)>,
+        cancel: Arc<AtomicBool>,
+    },
+    ApplyRules(
+        Arc<State>,
+        Vec<crate::rules::Binding>,
+        Option<crate::rules::Approval>,
+    ),
+    UpdateProvider(String, bool),
+    UpdateProviders(Vec<String>, bool),
+    UpdateGeo,
+    FlushDns,
+    Dashboard(String),
+    Import(Import),
+    Edit {
+        profile: Box<Profile>,
+        previous: Box<Profile>,
+    },
+    Activate(Uuid),
+    Delete(Uuid),
+    Duplicate(Uuid),
+    Move(Uuid, usize),
+    Update(Option<Uuid>),
+    UpdateDirect(Uuid, Arc<State>),
+    UpdateMihomo(Uuid, Arc<State>, u16),
+    UpdateSystem(Uuid, Arc<State>),
+    DeleteSelected(Arc<State>, HashSet<Uuid>),
+    MoveOnto(Arc<State>, Uuid, Uuid),
+    Enhance(Option<Uuid>, Box<Enhancement>),
+    Chain(Uuid, Option<Vec<String>>),
+    ConnectChain {
+        id: Uuid,
+        hops: Vec<String>,
+        group: String,
+    },
+    Preview(Uuid),
+    Validate(Uuid),
+    Export(Uuid, PathBuf),
+    Backup {
+        cloud: bool,
+        action: Backup,
+    },
+    Restore(Box<State>),
+    Probe(Probe),
+    Watch(Watch, bool),
+}
+
+pub enum Event {
+    State(Arc<State>),
+    Core(CoreStatus),
+    /// Normal-mode selection, independent of the running exclusive service.
+    CoreUpdateStatus(Option<update::Status>),
+    CoreAvailable(String),
+    CoreCurrent(String),
+    CoreSelected(String),
+    CoreProgress(u64),
+    /// Only an explicit check can open an installation confirmation.
+    CoreOffer(update::Offer),
+    Traffic(u64, Connections),
+    Groups(Arc<Vec<Group>>),
+    Selection(String, Option<String>),
+    Rules(Arc<RuleTable>),
+    RulePreview(u64, Arc<crate::rules::Snapshot>),
+    Providers(Arc<Vec<Provider>>),
+    ProviderProgress {
+        rules: bool,
+        done: usize,
+        total: usize,
+        failed: Vec<String>,
+    },
+    Logs(Vec<Record>),
+    Delays(Vec<DelayRow>),
+    Testing(bool),
+    Updating(Uuid, bool),
+    RetryImport(u64),
+    /// Terminal failure for a still-current subscription, in Unix seconds.
+    RefreshFailed(Uuid, u64),
+    Ip(IpInfo),
+    Media(Vec<Check>),
+    Sites(Vec<(String, Result<u64, String>)>),
+    Interfaces(Vec<Interface>),
+    Detail(String, String),
+    Yaml(String, String),
+    Dashboard(String),
+    Backups {
+        cloud: bool,
+        entries: Vec<Entry>,
+    },
+    WebDav {
+        connected: bool,
+        remembered: bool,
+    },
+    Restore(Box<State>, Vec<String>),
+    Notice(String),
+    Error(String),
+    Done(u64, Result<(), String>),
+}
+
+enum Output {
+    Event(Event),
+    Adapter(Uuid, Option<bool>),
+    Imported(Box<Profile>, bool),
+    Updated(Box<Profile>, Downloaded),
+    CoreChecked(update::Offer),
+    CoreDownloaded(update::Prepared, Box<CoreTarget>, CoreProgress),
+    Backup(bool, vault::Response),
+    ScheduledBackup(Snapshot),
+    ProvidersUpdated(bool, usize, Vec<String>),
+    Refresh,
+    Nothing,
+}
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+enum Kind {
+    Poll,
+    Adapter,
+    Groups,
+    Rules,
+    Providers,
+    Delays,
+    Update(Uuid, bool),
+    Import,
+    ProxyImport,
+    RetryImport,
+    Backup,
+    ScheduledBackup,
+    Maintenance,
+    UpdateProviders(bool),
+    FetchRules,
+    Probe,
+    StartupCheck,
+    CoreCheck,
+    CoreDownload,
+    Read,
+}
+impl Kind {
+    fn recurring(self) -> bool {
+        matches!(
+            self,
+            Self::Poll | Self::Groups | Self::Rules | Self::Providers | Self::Adapter
+        )
+    }
+}
+
+enum Message {
+    Run(u64, Command),
+    Cleanup(u64, Result<VecDeque<String>>),
+    Finish {
+        ticket: u64,
+        generation: u64,
+        kind: Kind,
+        cancelled: Arc<AtomicBool>,
+        result: Result<Output>,
+    },
+    Delay(u64, DelayRow),
+    ProviderProgress(u64, Event),
+    Wake,
+}
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+fn pool(
+    name: &str,
+    threads: usize,
+    capacity: usize,
+    stopped: &Arc<AtomicBool>,
+) -> Result<async_channel::Sender<Job>> {
+    let (pool, jobs) = async_channel::bounded::<Job>(capacity);
+    for i in 0..threads {
+        let (stop, jobs) = (stopped.clone(), jobs.clone());
+        thread::Builder::new()
+            .name(format!("jet-{name}-{i}"))
+            .spawn(move || {
+                while let Ok(job) = jobs.recv_blocking() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    job();
+                }
+            })?;
+    }
+    Ok(pool)
+}
+
+#[derive(Clone)]
+pub struct Client {
+    tx: mpsc::SyncSender<Message>,
+    ticket: Arc<AtomicU64>,
+    stopped: Arc<AtomicBool>,
+}
+impl Client {
+    pub fn send(&self, cmd: Command) -> Result<u64> {
+        ensure!(
+            !self.stopped.load(Ordering::Acquire),
+            "后台服务已停止 · Control worker stopped"
+        );
+        let ticket = self.ticket.fetch_add(1, Ordering::Relaxed);
+        self.tx
+            .try_send(Message::Run(ticket, cmd))
+            .map_err(|err| match err {
+                mpsc::TrySendError::Full(_) => {
+                    anyhow!("操作队列已满，请稍后重试 · Too many pending actions")
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    anyhow!("后台服务已停止 · Control worker stopped")
+                }
+            })?;
+        Ok(ticket)
+    }
+}
+
+pub struct Shutdown {
+    stopped: Arc<AtomicBool>,
+    tx: mpsc::SyncSender<Message>,
+    events: async_channel::Sender<Event>,
+    exited: mpsc::Receiver<()>,
+    handle: Option<JoinHandle<()>>,
+}
+impl Shutdown {
+    pub fn stop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        self.events.close();
+        let _ = self.tx.try_send(Message::Wake);
+        if let Some(worker) = self.handle.take() {
+            // Closing events unblocks a backpressured publisher. A synchronous
+            // controller call may still be inside its own timeout. In that
+            // case leave cleanup and the store lock with its sole owner.
+            if !matches!(
+                self.exited.recv_timeout(Duration::from_secs(4)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub struct Worker {
+    store: Store,
+    state: Arc<State>,
+    runtime: Mihomo,
+    tx: mpsc::SyncSender<Message>,
+    events: async_channel::Sender<Event>,
+    pool: async_channel::Sender<Job>,
+    monitor: async_channel::Sender<Job>,
+    memory: memory::Fallback,
+    active: HashSet<(Kind, u64)>,
+    // One entry per queued or in-flight subscription until Finish drains it.
+    refresh_cancel: HashMap<Uuid, Arc<AtomicBool>>,
+    core_updates: core_updates::Protocol,
+    pending_reads: HashSet<Kind>,
+    batch: Option<profiles::Batch>,
+    provider_tickets: HashMap<bool, u64>,
+    cleanup: Option<cleanup::Batch>,
+    route: Arc<AtomicBool>,
+    transfers: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    pending_delays: Vec<DelayRow>,
+    watch: Watch,
+    focused: bool,
+    journal: Journal,
+    pending_logs: Vec<Record>,
+    last_sample: Instant,
+    last_groups: Instant,
+    last_adapter: Instant,
+    last_service: Instant,
+    last_guard: Instant,
+    last_delay: Instant,
+    last_schedule: Instant,
+    backup_schedule: Option<vault::Schedule>,
+    last_status: CoreStatus,
+    retry: Option<Instant>,
+    crashes: VecDeque<Instant>,
+    failures: usize,
+    cooldown: HashMap<Uuid, Instant>,
+    remote: Option<Arc<WebDav>>,
+    backups_busy: bool,
+    groups: Arc<Vec<Group>>,
+}
+
+impl Worker {
+    pub fn spawn(
+        store: Store,
+        state: Arc<State>,
+    ) -> Result<(Client, async_channel::Receiver<Event>, Shutdown)> {
+        let (tx, rx) = mpsc::sync_channel(256);
+        let (events, receive) = async_channel::bounded(160);
+        let stopped = Arc::new(AtomicBool::new(false));
+        // At most one outstanding read of each kind. Transfers, diagnostics
+        // and maintenance must never occupy both controller readers.
+        let monitor = pool("monitor", 2, 4, &stopped)?;
+        let pool = pool("io", 4, 48, &stopped)?;
+        let client = Client {
+            tx: tx.clone(),
+            ticket: Arc::new(AtomicU64::new(1)),
+            stopped: stopped.clone(),
+        };
+        let mut worker = Self::new(store, state, &client, events.clone(), pool, monitor);
+        let (exit, exited) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name("jet-control".into())
+            .spawn(move || {
+                worker.run(rx);
+                drop(worker);
+                drop(exit);
+            })?;
+        Ok((
+            client,
+            receive,
+            Shutdown {
+                stopped,
+                tx,
+                events,
+                exited,
+                handle: Some(handle),
+            },
+        ))
+    }
+
+    fn new(
+        store: Store,
+        state: Arc<State>,
+        client: &Client,
+        events: async_channel::Sender<Event>,
+        pool: async_channel::Sender<Job>,
+        monitor: async_channel::Sender<Job>,
+    ) -> Self {
+        let time = Instant::now();
+        Self {
+            runtime: Mihomo::new(&store.root),
+            journal: Journal::new(&store.root),
+            store,
+            state,
+            tx: client.tx.clone(),
+            events,
+            pool,
+            monitor,
+            memory: Default::default(),
+            active: HashSet::new(),
+            refresh_cancel: HashMap::new(),
+            core_updates: Default::default(),
+            pending_reads: HashSet::new(),
+            batch: None,
+            provider_tickets: HashMap::new(),
+            cleanup: None,
+            route: Arc::new(AtomicBool::new(false)),
+            transfers: Arc::new(AtomicBool::new(false)),
+            stopped: client.stopped.clone(),
+            generation: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            pending_delays: vec![],
+            watch: Watch::Home,
+            focused: true,
+            pending_logs: vec![],
+            last_sample: time,
+            last_groups: time,
+            last_adapter: time,
+            last_service: time,
+            last_guard: time,
+            last_delay: time,
+            last_schedule: time,
+            backup_schedule: None,
+            last_status: CoreStatus::default(),
+            retry: None,
+            crashes: VecDeque::new(),
+            failures: 0,
+            cooldown: HashMap::new(),
+            remote: None,
+            backups_busy: false,
+            groups: Arc::new(vec![]),
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        // flush_logs always drains the core and writes the journal first.
+        if self.state.preferences.log_paused && matches!(event, Event::Logs(_)) {
+            return;
+        }
+        let _ = self.events.send_blocking(event);
+    }
+    fn log(&mut self, level: Level, text: &str) {
+        if self.state.preferences.log_app_level.allows(level) {
+            self.pending_logs.push(Record::new(level, text));
+        }
+    }
+    fn done(&mut self, ticket: u64, result: Result<()>) {
+        let output = result.map_err(|e| scrub(&format!("{e:#}")));
+        if let Err(reason) = &output {
+            self.log(Level::Error, reason);
+        }
+        if ticket != 0 {
+            self.emit(Event::Done(ticket, output));
+        } else if let Err(err) = output {
+            self.emit(Event::Error(err));
+        }
+    }
+    fn refresh_status(&mut self) {
+        self.publish_status(self.runtime.status());
+    }
+    fn publish_status(&mut self, current: CoreStatus) {
+        if current.control_unavailable && !self.last_status.control_unavailable {
+            // A failed health check can arrive without any foreground command.
+            // Supersede jobs holding the old listener before publishing the loss.
+            self.revoke_route();
+            self.clear_lists();
+        }
+        self.emit_status(current);
+    }
+    fn emit_status(&mut self, current: CoreStatus) {
+        if self.last_status != current {
+            self.last_status = current.clone();
+            self.emit(Event::Core(current));
+        }
+    }
+    fn run(&mut self, rx: mpsc::Receiver<Message>) {
+        self.emit(Event::WebDav {
+            connected: false,
+            remembered: vault::remembered(&self.store.root),
+        });
+        if self.state.preferences.start_core {
+            let result = self.start();
+            self.done(0, result);
+        }
+        self.refresh_status();
+        self.init_core_updates();
+        let mut tick = Instant::now();
+        while !self.stopped.load(Ordering::Acquire) && !self.events.is_closed() {
+            let period = if !self.pending_delays.is_empty() {
+                Duration::from_millis(75)
+            } else if self.low_activity() {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_millis(200)
+            };
+            if tick.elapsed() >= period {
+                self.tick();
+                tick = Instant::now();
+            }
+            let wait = self.sample_deadline(period.saturating_sub(tick.elapsed()));
+            // Never queue a long run of DELETEs ahead of a route change.
+            let message = rx.recv_timeout(
+                if self.cleanup.as_ref().is_some_and(cleanup::Batch::ready) {
+                    Duration::ZERO
+                } else {
+                    wait
+                },
+            );
+            if self.stopped.load(Ordering::Acquire) {
+                break;
+            }
+            match message {
+                Ok(Message::Cleanup(generation, result)) => {
+                    self.cleanup_snapshot(generation, result)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => self.cleanup_step(),
+                Ok(Message::Run(ticket, cmd)) => {
+                    let quiet = matches!(cmd, Command::Watch(..));
+                    let generation = self.generation;
+                    let outcome = self.handle(ticket, cmd);
+                    // Direct downloads can coexist with a sibling subscription
+                    // reload, but must not cross an explicit route change.
+                    if self.generation != generation {
+                        self.cancel_transfers();
+                    }
+                    self.refresh_status();
+                    if !quiet {
+                        match outcome {
+                            Ok(Dispatch::Immediate) => self.done(ticket, Ok(())),
+                            Ok(Dispatch::Deferred) => {}
+                            Err(error) => self.done(ticket, Err(error)),
+                        }
+                    }
+                }
+                Ok(Message::Finish {
+                    ticket,
+                    generation,
+                    kind,
+                    cancelled,
+                    result,
+                }) => self.finish(
+                    ticket,
+                    generation,
+                    kind,
+                    cancelled.load(Ordering::Acquire),
+                    result,
+                ),
+                Ok(Message::ProviderProgress(generation, progress))
+                    if generation == self.generation =>
+                {
+                    let _ = self.events.try_send(progress);
+                }
+                Ok(Message::Delay(generation, row)) => self.receive_delay(generation, row),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        self.cancel.store(true, Ordering::Release);
+        self.route.store(true, Ordering::Release);
+        self.transfers.store(true, Ordering::Release);
+        self.monitor.close();
+        self.pool.close();
+        if let Err(err) = self.runtime.stop() {
+            self.log(Level::Error, &format!("Shutdown: {err}"));
+        }
+        self.flush_logs();
+    }
+
+    fn handle(&mut self, ticket: u64, cmd: Command) -> Result<Dispatch> {
+        use Command::*;
+        match cmd {
+            Start => self.start()?,
+            InstallCore {
+                offer,
+                expected,
+                progress,
+            } => return self.install_core(ticket, offer, expected, progress),
+            RollbackCore(expected) => self.rollback_core(&expected)?,
+            ResetCore(expected) => self.reset_core(&expected)?,
+            Stop => {
+                self.retry = None;
+                let result = self.runtime.stop();
+                self.invalidate();
+                if self.last_status.running {
+                    self.lists(true);
+                }
+                result?;
+                self.log(Level::Info, "Mihomo stopped");
+            }
+            Restart | Reactivate => {
+                if self.runtime.status().running {
+                    let result = self
+                        .runtime
+                        .apply(&self.state, matches!(cmd, Restart), || Ok(()));
+                    self.reloaded();
+                    result?;
+                } else {
+                    self.start()?;
+                }
+            }
+            #[cfg(unix)]
+            ExclusiveConfirmed(confirmed, tun) => {
+                ensure!(
+                    Arc::ptr_eq(&confirmed, &self.state),
+                    "设置已更改，请重新确认 · State changed; confirm again"
+                );
+                let status = self.runtime.status();
+                ensure!(
+                    !status.running && !status.system && !status.recovery,
+                    "请先停止本地内核并恢复系统代理 · Stop the local core and restore the system proxy first"
+                );
+                self.retry = None;
+                self.runtime
+                    .start_exclusive_after_confirmation(&self.state, tun)?;
+                self.reloaded();
+            }
+            System(enabled) => {
+                self.retry = None;
+                if enabled && !self.runtime.status().running {
+                    self.start()?;
+                }
+                let disabling = !enabled && self.runtime.status().system;
+                self.runtime.set_proxy(enabled)?;
+                if disabling {
+                    self.cleanup_all();
+                }
+                self.route_changed();
+            }
+            Tun {
+                enabled,
+                snapshot,
+                expected,
+            } => self.set_tun(enabled, &snapshot, &expected)?,
+            Network(mut network) => {
+                ensure!(
+                    network.tun == self.state.network.tun,
+                    "设置已更改，请重新确认 · State changed; confirm again"
+                );
+                let old = &self.state.network;
+                if network.bypass != old.bypass
+                    || network.use_default_bypass != old.use_default_bypass
+                    || (old.pac && !network.pac)
+                {
+                    crate::system_proxy::validate_manual(
+                        &network.bypass,
+                        network.use_default_bypass,
+                    )?;
+                }
+                // A settings form can predate a newer Mode command.
+                network.mode = self.state.network.mode;
+                let mut next = (*self.state).clone();
+                next.network = *network;
+                self.commit(next, true, false)?;
+            }
+            Preferences(prefs) => {
+                prefs.validate()?;
+                jetclash_desktop::bindings(&prefs.hotkeys)?;
+                let mut next = (*self.state).clone();
+                next.preferences = *prefs;
+                self.commit(next, false, false)?;
+            }
+            Mode(mode) => self.mode(mode)?,
+            LogLevel(level) => self.log_level(level)?,
+            Select { group, node } => self.select(group, node)?,
+            Delay(target, names) => return self.delay(ticket, Some((target, names))),
+            GroupTestUrl(target, url) => {
+                let group = target.resolve(&self.state, &self.groups)?;
+                let mut next = (*self.state).clone();
+                next.profile_mut(next.active)?
+                    .set_group_test_url(&group.name, &url)?;
+                self.commit(next, false, false)?;
+            }
+            CancelDelay => self.cancel_delays(),
+            Close(id) => {
+                self.runtime.api()?.close(id.as_deref())?;
+                self.poll();
+            }
+            Refresh => self.lists(true),
+            FetchRules {
+                snapshot,
+                id,
+                via,
+                cancel,
+            } => {
+                ensure!(
+                    crate::rules::same_context(&snapshot, &self.state),
+                    "配置已变更，请重试 · Profiles changed, try again"
+                );
+                let source = crate::rules::source(id).context("Unknown rule source")?;
+                let verify = if let Some((instance, port)) = via {
+                    let status = self.runtime.status();
+                    ensure!(
+                        Some(instance) == status.instance && port == status.mixed,
+                        "下载路径已改变 · Download route changed"
+                    );
+                    Some((self.runtime.api()?.clone(), port))
+                } else {
+                    None
+                };
+                return self.submit_cancellable(ticket, Kind::FetchRules, move |cancelled| {
+                    let stop = || cancelled() || cancel.load(Ordering::Acquire);
+                    if let Some((api, expected)) = verify {
+                        ensure!(
+                            api.config()?.mixed_port == expected,
+                            "Mihomo 端口已变更 · Mihomo port changed"
+                        );
+                    }
+                    let rules = crate::rules::fetch(source, via.map(|(_, port)| port), &stop)?;
+                    ensure!(!stop(), "操作已取消 · Cancelled");
+                    Ok(Output::Event(Event::RulePreview(ticket, Arc::new(rules))))
+                });
+            }
+            ApplyRules(snapshot, bindings, approval) => {
+                ensure!(
+                    crate::rules::same_context(&snapshot, &self.state),
+                    "配置已变更，请重试 · Profiles changed, try again"
+                );
+                let mut next = (*self.state).clone();
+                next.profile_mut(next.active)?.rule_library = bindings;
+                self.commit_checked(next, true, true, approval.as_ref(), || Ok(()))?;
+                self.emit(Event::Notice(
+                    "已保存规则库设置 · Rule library saved".into(),
+                ));
+            }
+            UpdateProvider(name, rules) => return self.update_providers(ticket, vec![name], rules),
+            UpdateProviders(names, rules) => return self.update_providers(ticket, names, rules),
+            UpdateGeo | FlushDns => {
+                let api = self.runtime.api()?.clone();
+                return self.submit(ticket, Kind::Maintenance, move || {
+                    match cmd {
+                        UpdateGeo => api.update_geo()?,
+                        _ => api.flush_dns()?,
+                    }
+                    Ok(Output::Refresh)
+                });
+            }
+            Dashboard(url) => {
+                crate::data::web_url(&url)?;
+                ensure!(
+                    self.state.preferences.web_dashboards.contains(&url),
+                    "Unknown dashboard"
+                );
+                self.emit(Event::Dashboard(url));
+            }
+            Probe(probe) => return self.probe(ticket, probe),
+            Watch(page, focused) => {
+                let was_hidden = self.low_activity();
+                self.watch = page;
+                self.focused = focused;
+                if !focused || page != crate::worker::Watch::Home {
+                    self.memory.clear();
+                }
+                if self.last_status.running && focused && page != crate::worker::Watch::Hidden {
+                    if was_hidden || page == crate::worker::Watch::Connections {
+                        self.poll();
+                    }
+                    if was_hidden
+                        || matches!(
+                            page,
+                            crate::worker::Watch::Rules | crate::worker::Watch::Proxies
+                        )
+                    {
+                        self.lists(page == crate::worker::Watch::Rules);
+                    }
+                }
+            }
+            other => return self.profiles(ticket, other),
+        }
+        Ok(Dispatch::Immediate)
+    }
+
+    fn commit(&mut self, next: State, reload: bool, force_backup: bool) -> Result<()> {
+        self.commit_checked(next, reload, force_backup, None, || Ok(()))
+    }
+
+    fn set_tun(
+        &mut self,
+        enabled: bool,
+        snapshot: &Arc<State>,
+        expected: &CoreStatus,
+    ) -> Result<()> {
+        ensure!(
+            Arc::ptr_eq(snapshot, &self.state) && *expected == self.runtime.status(),
+            "设置已更改，请重新确认 · State changed; confirm again"
+        );
+        self.retry = None;
+        if expected.running {
+            self.runtime.check_alive()?;
+        }
+        #[cfg(unix)]
+        if expected.service {
+            let result = self.runtime.set_service_tun(&self.state, enabled);
+            self.reloaded();
+            return result;
+        }
+
+        let mut next = (*self.state).clone();
+        next.network.tun = enabled;
+        if expected.running {
+            self.commit(next, true, false)?;
+        } else if enabled {
+            // The overview switch promises an active adapter. A saved
+            // preference alone cannot satisfy it, even on a stopped core.
+            self.runtime.start(&next)?;
+            if let Err(error) = self.store.save(&next) {
+                self.runtime
+                    .stop()
+                    .context("无法停止内核 · Could not stop the core")?;
+                return Err(error);
+            }
+            self.publish(next);
+            self.reloaded();
+        } else {
+            // Always allow revoking a saved request, including when a bad
+            // engine selection or invalid profile prevents normal startup.
+            self.commit(next, false, false)?;
+        }
+        Ok(())
+    }
+
+    fn commit_checked(
+        &mut self,
+        next: State,
+        reload: bool,
+        force_backup: bool,
+        approval: Option<&crate::rules::Approval>,
+        verify: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        next.validate()?;
+        if next.global != self.state.global
+            || next.network.builtins != self.state.network.builtins
+            || next.network.dns_enabled != self.state.network.dns_enabled
+            || next.network.extra_yaml != self.state.network.extra_yaml
+        {
+            crate::rules::check_inactive(&next)?;
+        }
+        if force_backup || (reload && self.state.preferences.backup_on_change) {
+            let snapshot = vault::local(&self.store.root)
+                .create_automatic(&self.state.encode()?, Automatic::PreChange)
+                .context("无法备份原配置，未做更改 · Backup failed")?;
+            self.snapshot_created(snapshot);
+        }
+        // Revoke old requests before the store or core can commit an edit.
+        // On rollback the cancelled request can be retried safely.
+        self.cancel_changed_refreshes(&next);
+        if reload {
+            let result = self.runtime.apply_reviewed(&next, false, approval, || {
+                verify()?;
+                self.store.save(&next)
+            });
+            // Even a rollback can change process identity or clear connections.
+            if result.is_err() {
+                self.reloaded();
+            }
+            result?;
+        } else {
+            self.store.save(&next)?;
+        }
+        if self.state.active != next.active {
+            self.cancel_transfers();
+        }
+        self.publish(next);
+        if reload {
+            self.reloaded();
+        }
+        Ok(())
+    }
+    fn cancel_changed_refreshes(&self, next: &State) {
+        for (&id, cancel) in &self.refresh_cancel {
+            if !same_subscription(&self.state, next, id) {
+                cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+    fn publish(&mut self, next: State) {
+        if self.state.active != next.active
+            || self.state.preferences.test_url != next.preferences.test_url
+            || self.state.preferences.timeout_ms != next.preferences.timeout_ms
+            || self.state.active().group_test_urls != next.active().group_test_urls
+        {
+            self.cancel_delays();
+        }
+        // Also cover publications outside commit_checked. Never un-cancel a
+        // job if a later edit restores its original source before Finish.
+        self.cancel_changed_refreshes(&next);
+        if self.state.preferences.log_paused && !next.preferences.log_paused {
+            // The core pipe holds 1024 records; runtime.logs() takes up to
+            // 512 per call. Drain both halves under the old delivery policy
+            // without looping indefinitely on a busy core.
+            self.pending_logs.extend(self.runtime.logs());
+            self.flush_logs();
+        }
+        if !next.preferences.auto_restart {
+            self.retry = None;
+        }
+        if !next.preferences.close_on_switch {
+            self.cleanup = None;
+        }
+        if !next.preferences.show_memory {
+            self.memory.clear();
+        }
+        self.state = Arc::new(next);
+        self.emit(Event::State(self.state.clone()));
+    }
+}
+
+fn same_subscription(before: &State, after: &State, id: Uuid) -> bool {
+    matches!((before.profile(id), after.profile(id)), (Ok(old), Ok(new))
+        if old.source.is_some() && old.source == new.source && Arc::ptr_eq(&old.yaml, &new.yaml))
+}
+
+enum Dispatch {
+    Immediate,
+    Deferred,
+}
+
+#[test]
+fn log_app_threshold_keeps_core_records_and_filters_ui_and_disk() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, mut state) = Store::open(dir.path().into())?;
+    state.preferences.start_core = false;
+    state.preferences.log_app_level = Level::Warning;
+    let client = Client {
+        tx: mpsc::sync_channel(1).0,
+        ticket: Default::default(),
+        stopped: Default::default(),
+    };
+    let (tx, events) = async_channel::unbounded();
+    let (pool, _jobs) = async_channel::bounded(1);
+    let mut worker = Worker::new(store, Arc::new(state), &client, tx, pool.clone(), pool);
+    worker.log(Level::Info, "filtered");
+    worker.flush_logs();
+    assert!(events.is_empty());
+    worker.log(Level::Warning, "kept");
+    worker.pending_logs.push(Record::new(Level::Debug, "core"));
+    worker.flush_logs();
+    assert!(matches!(events.try_recv(), Ok(Event::Logs(rows))
+        if rows.len() == 2 && rows[0].message == "kept" && rows[1].message == "core"));
+    let mut journal = String::new();
+    for entry in std::fs::read_dir(dir.path().join("logs"))? {
+        journal.push_str(&std::fs::read_to_string(entry?.path())?);
+    }
+    assert!(journal.contains("kept") && journal.contains("core") && !journal.contains("filtered"));
+    Ok(())
+}
+
+#[test]
+fn log_view_pause_journals_without_delivery_or_resume_backfill() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, mut state) = Store::open(dir.path().into())?;
+    state.preferences.start_core = false;
+    state.preferences.log_paused = true;
+    let client = Client {
+        tx: mpsc::sync_channel(1).0,
+        ticket: Default::default(),
+        stopped: Default::default(),
+    };
+    let (tx, events) = async_channel::unbounded();
+    let (pool, _jobs) = async_channel::bounded(1);
+    let mut worker = Worker::new(store, Arc::new(state), &client, tx, pool.clone(), pool);
+    worker.log(Level::Info, "paused first");
+    worker.flush_logs();
+    assert!(events.is_empty());
+    worker.log(Level::Warning, "paused partial");
+    let mut next = (*worker.state).clone();
+    next.preferences.log_paused = false;
+    worker.publish(next);
+    assert!(matches!(events.try_recv(), Ok(Event::State(_))));
+    assert!(worker.pending_logs.is_empty());
+    let mut journal = String::new();
+    for entry in std::fs::read_dir(dir.path().join("logs"))? {
+        journal.push_str(&std::fs::read_to_string(entry?.path())?);
+    }
+    assert!(journal.contains("paused first") && journal.contains("paused partial"));
+    worker.log(Level::Info, "live");
+    worker.flush_logs();
+    assert!(matches!(events.try_recv(), Ok(Event::Logs(rows))
+        if rows.len() == 1 && rows[0].message == "live"));
+    assert!(events.is_empty());
+    Ok(())
+}

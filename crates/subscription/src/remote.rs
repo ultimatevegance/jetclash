@@ -1,0 +1,613 @@
+use super::{
+    MAX_BYTES, MAX_LINK, normalize,
+    uri::{base64_text, decode},
+};
+use anyhow::{Result, anyhow, bail, ensure};
+use reqwest::{blocking::Client, header::HeaderMap};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+/// Only transfer failures are eligible for an explicit retry using a different
+/// route. URL validation, redirect policy and parsing errors are final.
+#[derive(Debug)]
+pub enum TransferError {
+    Timeout,
+    Request,
+    Body,
+    Status(u16),
+}
+
+impl std::fmt::Display for TransferError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout => f.write_str("subscription timeout"),
+            Self::Request => f.write_str("subscription request failed"),
+            Self::Body => f.write_str("cannot read subscription body"),
+            Self::Status(status) => write!(f, "subscription HTTP status {status}"),
+        }
+    }
+}
+impl std::error::Error for TransferError {}
+
+const MAX_REDIRECTS: usize = 10;
+
+#[derive(Clone)]
+pub enum Proxy {
+    Direct,
+    Mihomo(u16),
+    /// Manual OS endpoints, in host:port form, per destination scheme.
+    System {
+        http: Option<String>,
+        https: Option<String>,
+    },
+}
+
+#[derive(Clone)]
+pub struct Options {
+    pub user_agent: String,
+    pub timeout_secs: u64,
+    pub proxy: Proxy,
+    /// Exact DNS names allowed as additional HTTPS redirect destinations on port 443.
+    pub trusted_redirect_hosts: Vec<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            user_agent: concat!("JetClash/", env!("CARGO_PKG_VERSION")).into(),
+            timeout_secs: 20,
+            proxy: Proxy::Direct,
+            trusted_redirect_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: Option<u64>,
+}
+
+#[derive(Clone)]
+pub struct Downloaded {
+    pub yaml: String,
+    pub name: Option<String>,
+    pub web_page: Option<String>,
+    pub usage: Option<Usage>,
+    pub interval_minutes: Option<u64>,
+}
+
+/// Untrusted provider metadata. Reject ambiguous browser URL spellings, including
+/// empty userinfo and missing authorities that the URL parser would repair.
+pub fn valid_web_page(s: &str) -> bool {
+    s.len() <= 8192
+        && !s.contains(|c: char| c.is_control() || c.is_whitespace() || c == '\\')
+        && s.split_once("://").is_some_and(|(scheme, rest)| {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+                && !authority.is_empty()
+                && !authority.contains('@')
+        })
+        && parse_http(s).is_ok()
+}
+
+fn valid_url(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str().len() <= MAX_LINK
+}
+
+fn parse_http(s: &str) -> Result<Url> {
+    ensure!(
+        !s.contains(['\r', '\n', '\t', '\\']) && s.contains("://"),
+        "invalid subscription URL"
+    );
+    let url = Url::parse(s).map_err(|_| anyhow!("invalid subscription URL"))?;
+    ensure!(
+        valid_url(&url),
+        "expected HTTP(S) subscription without userinfo"
+    );
+    Ok(url)
+}
+
+/// Parse one subscription, preserving query tokens (including literal `+`).
+pub fn parse_link(input: &str) -> Result<(String, Option<String>)> {
+    ensure!(input.len() <= MAX_LINK, "subscription URL too long");
+    let s = input.trim();
+    let link = Url::parse(s).map_err(|_| anyhow!("invalid link"))?;
+    if !matches!(link.scheme(), "jetclash" | "clash" | "clash-verge") {
+        parse_http(s)?;
+        return Ok((s.into(), None));
+    }
+    ensure!(
+        link.scheme() != "clash" || link.host_str() == Some("install-config"),
+        "unsupported deep link"
+    );
+    let name = link
+        .query_pairs()
+        .find(|(k, _)| k == "name")
+        .and_then(|(_, v)| display_name(&v));
+    let mut parts = link.query().unwrap_or_default().split('&');
+    let mut target = parts
+        .find_map(|p| p.strip_prefix("url="))
+        .ok_or_else(|| anyhow!("missing subscription URL"))?
+        .trim()
+        .to_string();
+    if parse_http(&target).is_ok() {
+        for part in parts.filter(|p| !p.starts_with("name=")) {
+            target.push('&');
+            target.push_str(part);
+        }
+    } else {
+        for _ in 0..2 {
+            target = decode(&target);
+            if parse_http(&target).is_ok() {
+                break;
+            }
+        }
+    }
+    parse_http(&target)?;
+    Ok((target, name))
+}
+
+fn display_name(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)).then(|| s.to_owned())
+}
+
+fn field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    s.split(';')
+        .filter_map(|f| f.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim().trim_matches('"'))
+}
+
+fn usage(headers: &HeaderMap) -> Option<Usage> {
+    let (_, v) = headers.iter().find(|(k, _)| {
+        k.as_str()
+            .strip_suffix("subscription-userinfo")
+            .is_some_and(|p| p.is_empty() || p.ends_with('-'))
+    })?;
+    let s = v.to_str().ok()?;
+    let number = |key| field(s, key)?.parse::<u64>().ok();
+    Some(Usage {
+        upload: number("upload").unwrap_or_default(),
+        download: number("download").unwrap_or_default(),
+        total: number("total").unwrap_or_default(),
+        expire: number("expire"),
+    })
+}
+
+fn profile_name(headers: &HeaderMap, url: &Url) -> Option<String> {
+    if let Some(v) = headers
+        .get("content-disposition")
+        .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
+        && let Some(name) = field(v, "filename*")
+            .and_then(|s| display_name(&decode(s.splitn(3, '\'').last()?)))
+            .or_else(|| field(v, "filename").and_then(display_name))
+    {
+        return Some(name);
+    }
+    if let Some(v) = headers
+        .get("profile-title")
+        .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
+    {
+        return match v.strip_prefix("base64:") {
+            Some(s) => base64_text(s).as_deref().and_then(display_name),
+            None => display_name(v),
+        };
+    }
+    // Avoid using opaque path tokens as display names.
+    let last = decode(url.path_segments()?.next_back()?);
+    display_name(&last).filter(|s| s.ends_with(".yaml") || s.ends_with(".yml"))
+}
+
+fn bounded(reader: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| TransferError::Body)?;
+    ensure!(bytes.len() <= MAX_BYTES, "subscription too large");
+    Ok(bytes)
+}
+
+/// Validate an ASCII DNS name for the redirect list. This checks the spelling
+/// only; DNS resolution may take place on the configured proxy.
+pub fn valid_redirect_host(s: &str) -> bool {
+    let Some((_, suffix)) = s.rsplit_once('.') else {
+        return false;
+    };
+    s.len() <= 253
+        && suffix.len() >= 2
+        && (suffix.bytes().all(|b| b.is_ascii_alphabetic())
+            || suffix.to_ascii_lowercase().starts_with("xn--"))
+        && !matches!(
+            suffix.to_ascii_lowercase().as_str(),
+            "localhost"
+                | "local"
+                | "lan"
+                | "home"
+                | "internal"
+                | "localdomain"
+                | "corp"
+                | "intranet"
+                | "arpa"
+                | "onion"
+                | "test"
+                | "invalid"
+                | "example"
+        )
+        && s.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && matches!(url::Host::parse(s), Ok(url::Host::Domain(_)))
+}
+
+fn allowed_redirect(from: &Url, to: &Url, trusted: &[String]) -> bool {
+    if !valid_url(to) {
+        return false;
+    }
+    if from.origin() == to.origin() {
+        return true;
+    }
+    if to.scheme() != "https" || to.port().is_some() {
+        return false;
+    }
+    if from.host() == to.host() {
+        return from.scheme() == "http" && from.port().is_none();
+    }
+    to.domain().is_some_and(|host| {
+        valid_redirect_host(host) && trusted.iter().any(|name| name.eq_ignore_ascii_case(host))
+    })
+}
+
+fn redirect_target(from: &Url, headers: &HeaderMap, trusted: &[String]) -> Result<Url> {
+    let mut locations = headers.get_all("location").iter();
+    let raw = locations
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| anyhow!("invalid redirect"))?;
+    ensure!(
+        locations.next().is_none()
+            && !raw.is_empty()
+            && raw.len() <= MAX_LINK
+            && !raw.contains(['\\', ','])
+            && !raw.contains(char::is_whitespace),
+        "invalid redirect"
+    );
+    // Check before URL normalization repairs slashes or drops empty userinfo.
+    let first = raw.split(['/', '?', '#']).next().unwrap_or_default();
+    let reference = if let Some((scheme, _)) = first.split_once(':') {
+        ensure!(
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"),
+            "unsafe subscription redirect"
+        );
+        let rest = &raw[scheme.len() + 1..];
+        ensure!(rest.starts_with("//"), "invalid redirect");
+        rest
+    } else {
+        raw
+    };
+    if let Some(rest) = reference.strip_prefix("//") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        ensure!(
+            !authority.is_empty() && !authority.contains(['@', '%']) && !authority.ends_with(':'),
+            "unsafe subscription redirect"
+        );
+    }
+    let next = from.join(raw).map_err(|_| anyhow!("invalid redirect"))?;
+    ensure!(
+        allowed_redirect(from, &next, trusted),
+        "unsafe subscription redirect"
+    );
+    Ok(next)
+}
+
+fn subscription_request(
+    client: &Client,
+    current: &Url,
+    original: &Url,
+    options: &Options,
+) -> Result<reqwest::blocking::RequestBuilder> {
+    let request = client
+        .get(current.clone())
+        .header("accept-encoding", "gzip");
+    if current.origin() == original.origin() {
+        return Ok(request.header("user-agent", &options.user_agent));
+    }
+    // A provider can supply a new signed query, but must not echo the
+    // subscription query to another origin, even on a later relative hop.
+    if original.query().is_some() && current.query().is_some() {
+        let original_pairs: std::collections::HashSet<_> = original.query_pairs().collect();
+        ensure!(
+            !current
+                .query_pairs()
+                .any(|pair| original_pairs.contains(&pair)),
+            "unsafe subscription redirect"
+        );
+    }
+    Ok(request)
+}
+
+/// Blocking I/O: call from a worker thread. Errors omit URLs and response data.
+pub fn fetch(url: &str, options: &Options) -> Result<Downloaded> {
+    fetch_cancellable(url, options, &|| false)
+}
+
+/// Blocking sends already underway may finish, but cancellation prevents
+/// starting another request (including following a redirect).
+pub fn fetch_cancellable(
+    url: &str,
+    options: &Options,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Downloaded> {
+    ensure!(!cancelled(), "subscription cancelled");
+    let (target, name) = parse_link(url)?;
+    let mut current = parse_http(&target)?;
+    if current.query().is_none()
+        && let Some((path, q)) = current.path().to_string().split_once('&')
+    {
+        current.set_path(path);
+        current.set_query(Some(q));
+    }
+    ensure!(
+        (1..=3600).contains(&options.timeout_secs) && options.user_agent.len() <= 1024,
+        "invalid download options"
+    );
+    let deadline = Instant::now() + Duration::from_secs(options.timeout_secs);
+    let mut builder = Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .no_gzip()
+        .no_brotli()
+        .no_zstd()
+        .no_deflate();
+    match &options.proxy {
+        Proxy::Direct => {}
+        Proxy::Mihomo(port) => {
+            ensure!(*port != 0, "invalid proxy port");
+            builder = builder.proxy(
+                reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+                    .map_err(|_| anyhow!("invalid proxy"))?,
+            );
+        }
+        Proxy::System { http, https } => {
+            for (secure, endpoint) in [(false, http), (true, https)] {
+                let Some(address) = endpoint else { continue };
+                ensure!(
+                    !address.contains(['/', '?', '#', '@', '\\'])
+                        && !address.contains(char::is_whitespace)
+                        && address
+                            .rsplit_once(':')
+                            .is_some_and(|(_, p)| { p.parse::<u16>().is_ok_and(|port| port > 0) }),
+                    "invalid system proxy"
+                );
+                let proxy = format!("http://{address}");
+                let proxy = if secure {
+                    reqwest::Proxy::https(proxy)
+                } else {
+                    reqwest::Proxy::http(proxy)
+                };
+                builder = builder.proxy(proxy.map_err(|_| anyhow!("invalid system proxy"))?);
+            }
+        }
+    }
+    let client = builder
+        .build()
+        .map_err(|_| anyhow!("invalid HTTP client options"))?;
+    let original = current.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        // A redirect can upgrade HTTP to HTTPS. Never let a missing
+        // endpoint turn that second request into a direct connection.
+        if let Proxy::System { http, https } = &options.proxy {
+            ensure!(
+                if current.scheme() == "https" {
+                    https
+                } else {
+                    http
+                }
+                .is_some(),
+                "系统代理不可用 · Required system proxy unavailable"
+            );
+        }
+        let request = subscription_request(&client, &current, &original, options)?;
+        let timeout = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(TransferError::Timeout)?;
+        ensure!(!cancelled(), "subscription cancelled");
+        let response = request.timeout(timeout).send().map_err(|e| {
+            if e.is_timeout() {
+                TransferError::Timeout
+            } else {
+                TransferError::Request
+            }
+        })?;
+        let h = response.headers();
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            current = redirect_target(&current, h, &options.trusted_redirect_hosts)?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(TransferError::Status(response.status().as_u16()).into());
+        }
+        ensure!(
+            response.content_length().unwrap_or_default() <= MAX_BYTES as u64,
+            "subscription too large"
+        );
+        let usage = usage(h);
+        let web_page = h
+            .get("profile-web-page-url")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| valid_web_page(s))
+            .map(str::to_owned);
+        let interval_minutes = h
+            .get("profile-update-interval")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .and_then(|n| n.checked_mul(60));
+        let name = name.or_else(|| profile_name(h, &current));
+        let gzip = match h.get("content-encoding").map(|v| v.as_bytes()) {
+            None | Some(b"identity") => false,
+            Some(v) if v.eq_ignore_ascii_case(b"gzip") => true,
+            _ => bail!("unsupported subscription encoding"),
+        };
+        let mut bytes = bounded(response)?;
+        if gzip {
+            bytes = bounded(flate2::read::MultiGzDecoder::new(&bytes[..]))?;
+        }
+        let yaml = normalize(
+            std::str::from_utf8(&bytes).map_err(|_| anyhow!("subscription is not UTF-8"))?,
+        )?;
+        return Ok(Downloaded {
+            yaml,
+            name,
+            web_page,
+            usage,
+            interval_minutes,
+        });
+    }
+    bail!("too many redirects")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirect_policy() {
+        let http = Url::parse("http://node.test").unwrap();
+        let https = Url::parse("https://node.test").unwrap();
+        assert!(allowed_redirect(&http, &https, &[]));
+        assert!(!allowed_redirect(&https, &http, &[]));
+        for target in [
+            "https://user@node.test",
+            "https://node.test:444",
+            "https://other.test",
+        ] {
+            assert!(!allowed_redirect(&https, &Url::parse(target).unwrap(), &[]));
+        }
+    }
+
+    #[test]
+    fn only_exact_public_dns_names_can_be_trusted() {
+        assert!(valid_redirect_host("CDN-1.example.com"));
+        for bad in [
+            "localhost",
+            "foo.localhost",
+            "proxy.local",
+            "router.lan",
+            "host.home.arpa",
+            "service.internal",
+            "node",
+            "127.0.0.1",
+            "127.1",
+            "0x7f.0x1",
+            "[::1]",
+            "a..com",
+            ".example.com",
+            "a.com.",
+            "-a.com",
+            "a-.com",
+            "a_b.com",
+            "*.example.com",
+            "a.com:443",
+            "a.com/path",
+            "https://a.com",
+            "user@a.com",
+            " a.com",
+        ] {
+            assert!(!valid_redirect_host(bad), "{bad}");
+        }
+        assert!(!valid_redirect_host(&format!("{}.com", "a".repeat(64))));
+        assert!(!valid_redirect_host(&format!("{}com", "a.".repeat(127))));
+    }
+
+    #[test]
+    fn trusted_redirects_require_unambiguous_https_authorities() {
+        let source = Url::parse("https://source.example.com/feed?token=secret").unwrap();
+        let trusted = [
+            "CDN.example.com".into(),
+            "*.example.com".into(),
+            "127.0.0.1".into(),
+            "node.local".into(),
+        ];
+        let resolve = |raw: &str, hosts: &[String]| {
+            let mut headers = HeaderMap::new();
+            headers.insert("location", raw.parse().unwrap());
+            redirect_target(&source, &headers, hosts)
+        };
+        for target in ["https://cdn.example.com:443/path", "//cdn.example.com/path"] {
+            assert!(resolve(target, &[]).is_err());
+            assert_eq!(
+                resolve(target, &trusted).unwrap().as_str(),
+                "https://cdn.example.com/path"
+            );
+        }
+        for target in [
+            "",
+            "http://cdn.example.com",
+            "https://cdn.example.com:8443",
+            "https://child.cdn.example.com",
+            "https://cdn.example.com.evil.com",
+            "https://127.0.0.1",
+            "https://node.local",
+            "https://@cdn.example.com",
+            "//user@cdn.example.com",
+            "https:///cdn.example.com",
+            "///cdn.example.com",
+            "https:cdn.example.com",
+            "https://cdn.example.com:",
+            "https://%63dn.example.com",
+            "https://cdn.example.com\\@evil.com",
+            "/one,https://cdn.example.com",
+        ] {
+            assert!(resolve(target, &trusted).is_err(), "{target}");
+        }
+    }
+
+    #[test]
+    fn new_origins_get_fresh_requests_even_on_later_relative_hops() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        let options = Options {
+            user_agent: "private-agent".into(),
+            ..Default::default()
+        };
+        let source = Url::parse("http://source.example.com/feed?token=secret").unwrap();
+        for host in ["source.example.com", "cdn.example.com"] {
+            let target = Url::parse(&format!("https://{host}/new?signature=abc")).unwrap();
+            for url in [&target, &target.join("/final").unwrap()] {
+                let request = subscription_request(&client, url, &source, &options)
+                    .unwrap()
+                    .build()
+                    .unwrap();
+                assert_eq!(request.url(), url);
+                for header in ["user-agent", "referer", "authorization", "cookie"] {
+                    assert!(!request.headers().contains_key(header), "{header}");
+                }
+            }
+            let echo = target.join("?other=x&token=%73ecret").unwrap();
+            assert!(subscription_request(&client, &echo, &source, &options).is_err());
+        }
+    }
+
+    #[test]
+    fn decoded_body_is_bounded_even_without_content_length() {
+        assert!(bounded(std::io::repeat(0)).is_err());
+    }
+}

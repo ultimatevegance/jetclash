@@ -1,0 +1,872 @@
+use super::*;
+use gpui_kit::base::motion::transition;
+use gpui_kit::component::tooltip::Tooltip;
+use jetclash::data::DesignTheme;
+
+pub(super) struct Notice {
+    pub value: String,
+    pub error: bool,
+    pub opened: Option<Instant>,
+}
+
+actions!(
+    jetclash,
+    [
+        Quit,
+        AddProfile,
+        Find,
+        ShowSettings,
+        ShowAbout,
+        CheckUpdates,
+        Submit,
+        CloseWindow,
+        QuickSwitch,
+        ToggleSidebar,
+        Reload
+    ]
+);
+
+pub(super) const PAGES: [Watch; 8] = [
+    Watch::Home,
+    Watch::Proxies,
+    Watch::Profiles,
+    Watch::Connections,
+    Watch::Rules,
+    Watch::Logs,
+    Watch::Tests,
+    Watch::Settings,
+];
+pub(super) fn info(page: Watch) -> (&'static str, &'static str, Icon) {
+    match page {
+        Watch::Home => ("home", t("概览", "Overview"), Icon::Home),
+        Watch::Proxies => ("proxies", t("代理节点", "Proxies"), Icon::Proxies),
+        Watch::Profiles => ("profiles", t("订阅管理", "Profiles"), Icon::Profiles),
+        Watch::Connections => ("connections", t("连接", "Connections"), Icon::Connections),
+        Watch::Rules => ("rules", t("规则", "Rules"), Icon::Rules),
+        Watch::Logs => ("logs", t("日志", "Logs"), Icon::Log),
+        Watch::Tests => ("tests", t("网络检测", "Diagnostics"), Icon::Tests),
+        Watch::Settings => ("settings", t("设置", "Settings"), Icon::Settings),
+        Watch::Hidden => ("hidden", "", Icon::Moon),
+    }
+}
+pub(super) fn page(name: &str) -> Option<Watch> {
+    PAGES.into_iter().find(|p| info(*p).0 == name)
+}
+fn order(p: &Preferences) -> Vec<Watch> {
+    let mut pages = Vec::with_capacity(7);
+    for page in p.menu_order.iter().filter_map(|n| page(n)).chain(PAGES) {
+        if page != Watch::Settings
+            && !p.hidden_pages.iter().any(|id| id == info(page).0)
+            && !pages.contains(&page)
+        {
+            pages.push(page);
+        }
+    }
+    pages
+}
+pub fn install(prefs: &Preferences, cx: &mut App) {
+    i18n::activate(&prefs.language, cx);
+    focus::bind_modal_tabs(cx);
+    let key = |mac, other| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
+    cx.bind_keys([
+        KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(key("cmd-n", "ctrl-n"), AddProfile, None),
+        KeyBinding::new(key("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(key("cmd-k", "ctrl-k"), QuickSwitch, None),
+        KeyBinding::new(key("cmd-b", "ctrl-b"), ToggleSidebar, None),
+        KeyBinding::new(key("cmd-,", "ctrl-,"), ShowSettings, None),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), CloseWindow, None),
+        KeyBinding::new(key("cmd-enter", "ctrl-enter"), Submit, None),
+        KeyBinding::new(key("cmd-r", "ctrl-r"), Reload, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    menus(cx);
+    theme::apply(Palette::new(prefs, cx.window_appearance()), cx);
+}
+pub(super) fn menus(cx: &mut App) {
+    cx.set_menus([
+        Menu::new("JetClash").items([
+            MenuItem::action(t("关于 JetClash", "About JetClash"), ShowAbout),
+            MenuItem::action(t("检查更新", "Check for Updates"), CheckUpdates),
+            MenuItem::Separator,
+            MenuItem::action(t("设置…", "Settings…"), ShowSettings),
+            MenuItem::Separator,
+            MenuItem::action(t("退出 JetClash", "Quit JetClash"), Quit),
+        ]),
+        Menu::new(t("文件", "File")).items([
+            MenuItem::action(t("导入订阅…", "Import Profile…"), AddProfile),
+            MenuItem::action(t("切换节点…", "Switch Proxy…"), QuickSwitch),
+            MenuItem::action(t("收起或展开侧栏", "Toggle sidebar"), ToggleSidebar),
+            MenuItem::action(t("刷新", "Refresh"), Reload),
+            MenuItem::Separator,
+            MenuItem::action(t("关闭窗口", "Close Window"), CloseWindow),
+        ]),
+        Menu::new(t("编辑", "Edit")).items([
+            MenuItem::action(t("撤销", "Undo"), input::Undo),
+            MenuItem::action(t("重做", "Redo"), input::Redo),
+            MenuItem::Separator,
+            MenuItem::action(t("剪切", "Cut"), input::Cut),
+            MenuItem::action(t("复制", "Copy"), input::Copy),
+            MenuItem::action(t("粘贴", "Paste"), input::Paste),
+            MenuItem::action(t("全选", "Select All"), input::SelectAll),
+            MenuItem::action(t("查找", "Find"), Find),
+        ]),
+    ]);
+}
+
+impl JetClash {
+    pub(super) fn navigate(&mut self, page: Watch, w: &mut Window, cx: &mut Context<Self>) {
+        if self.modal() {
+            return;
+        }
+        self.profile_menu = None;
+        if self.page == Watch::Rules && page != Watch::Rules {
+            self.inspect.leave_library();
+            self.inspect.release_rules();
+            self.rules = Arc::default();
+        }
+        self.page = page;
+        self.search.update(cx, |s, cx| s.set_value("", w, cx));
+        self.focus.focus(w, cx);
+        self.watch(w);
+        cx.notify();
+    }
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if !self.modal() {
+            self.prefs(cx, |p| p.collapsed = !p.collapsed);
+        }
+    }
+    fn nav_button(&self, page: Watch, small: bool, p: Palette, cx: &Context<Self>) -> Button {
+        let (key, label, glyph) = info(page);
+        let selected = self.page == page;
+        let fg = if selected { p.nav.foreground } else { p.dim };
+        let label_color = if selected { p.nav.foreground } else { p.ink };
+        let badge = if selected {
+            p.nav.badge
+        } else {
+            p.ink.alpha(0.06)
+        };
+        let count = match page {
+            Watch::Profiles => self.state.profiles.len(),
+            Watch::Rules => self.core.rule_count,
+            Watch::Proxies => self
+                .groups
+                .iter()
+                .filter(|g| {
+                    (!g.hidden || self.display_preferences().show_hidden_groups)
+                        && proxies::in_mode(&g.name, self.state.network.mode, false)
+                })
+                .count(),
+            _ => 0,
+        };
+        p.hit(key, label)
+            .aria_selected(selected)
+            .h(px(36.))
+            .px(px(8.))
+            .gap(px(12.))
+            .rounded(px(p.radius.pill))
+            .flex_shrink_0()
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .when(small, |s| {
+                s.justify_center()
+                    .px_0()
+                    .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+            })
+            .when(selected && page == Watch::Settings, |s| {
+                s.bg(p.nav.background)
+            })
+            .when(!selected, |s| s.hover(move |s| s.bg(p.hover)))
+            .child(icon(glyph, 20., fg))
+            .when(!small, |s| {
+                s.child(
+                    text(label, 14., label_color)
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        }),
+                )
+                .when(count > 0, |s| {
+                    s.child(spacer()).child(
+                        center()
+                            .min_w(px(20.))
+                            .h(px(20.))
+                            .px(px(5.))
+                            .rounded(px(p.radius.pill))
+                            .bg(badge)
+                            .flex_shrink_0()
+                            .child(
+                                text(
+                                    if count >= 10_000 {
+                                        format!("{}k", count / 1000)
+                                    } else {
+                                        count.to_string()
+                                    },
+                                    12.,
+                                    fg,
+                                )
+                                .font_weight(FontWeight::MEDIUM),
+                            ),
+                    )
+                })
+            })
+            .on_click(cx.listener(move |app, _, w, cx| app.navigate(page, w, cx)))
+    }
+    fn sidebar(&self, width: f32, short: bool, p: Palette, cx: &Context<Self>) -> Div {
+        let small = width < 152.;
+        let prefs = self.display_preferences();
+        let pages = order(prefs);
+        // A section label occupies the fourth position in the measured stack.
+        let selected = pages
+            .iter()
+            .position(|page| *page == self.page)
+            .map(|i| i + usize::from(i >= 3));
+        let mut nav = motion::navigation(p, selected).gap(px(2.));
+        for (i, page) in pages.into_iter().enumerate() {
+            if i == 3 {
+                nav = if small || !prefs.menu_order.is_empty() || !prefs.hidden_pages.is_empty() {
+                    nav.child(divider(p).my(px(if short { 6. } else { 12. })))
+                } else {
+                    nav.child(
+                        text(
+                            t("监控与诊断", "Monitoring"),
+                            12.,
+                            if p.base.a < 1. { p.dim } else { p.muted },
+                        )
+                        .font_weight(FontWeight::MEDIUM)
+                        .mx(px(8.))
+                        .mt(px(if short { 10. } else { 16. }))
+                        .mb(px(8.))
+                        .when(i18n::rtl(), |s| s.text_right()),
+                    )
+                };
+            }
+            nav = nav.child(self.nav_button(page, small, p, cx));
+        }
+        let menu = col()
+            .flex_shrink_0()
+            .pb(px(if short { 8. } else { 12. }))
+            .gap(px(if short { 8. } else { 12. }))
+            .child(divider(p))
+            .child(
+                col()
+                    .gap(px(2.))
+                    .child(self.nav_button(Watch::Settings, small, p, cx))
+                    .child(self.version_button(small, p, cx)),
+            );
+        let native_buttons = cfg!(target_os = "macos") && !i18n::rtl();
+        let stacked = native_buttons && width < 196.;
+        let brand = row()
+            .h(px(if stacked { 42. } else { 56. }))
+            .flex_shrink_0()
+            .when(native_buttons && !stacked, |s| {
+                s.child(drag_bar().w(px(73.)).h_full())
+            })
+            .when(!native_buttons || stacked, |s| s.px(px(8.)))
+            .when(small, |s| s.justify_center())
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .child(
+                p.hit("brand", t("关于 JetClash", "About JetClash"))
+                    .gap(px(8.))
+                    .rounded(px(p.radius.row))
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .child(art(Art::Mark, 24.))
+                    .when(!small, |s| {
+                        s.child(text("JetClash", 14., p.ink).font_weight(FontWeight::MEDIUM))
+                    })
+                    .on_click(cx.listener(|app, _, w, cx| app.about(w, cx))),
+            )
+            .when(!small, |s| s.child(drag_bar().flex_1().h_full()))
+            .when(
+                !small && (width >= 220. || stacked || !native_buttons),
+                |s| {
+                    s.child(
+                        tool("find-proxy", t("搜索节点", "Find proxies"), Icon::Search, p)
+                            .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
+                    )
+                },
+            );
+        col()
+            .h_full()
+            .w(px(width))
+            .bg(p.sidebar)
+            .flex_shrink_0()
+            .px(px(12.))
+            .overflow_hidden()
+            .when(i18n::rtl(), |s| s.border_l_1())
+            .when(!i18n::rtl(), |s| s.border_r_1())
+            .border_color(p.line)
+            .when(stacked, |s| s.child(drag_bar().h(px(36.)).flex_shrink_0()))
+            .child(brand.mb(px(4.)))
+            .child(scroll("navigation").child(nav))
+            .child(menu)
+    }
+    pub(super) fn mode_switch(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let spread = self.page == Watch::Home;
+        let mut modes = motion::track(p, "mode", Some(self.state.network.mode as usize))
+            .when(i18n::rtl(), |s| s.flex_row_reverse());
+        for mode in Mode::ALL {
+            modes = modes.child(
+                segment(
+                    mode.as_str(),
+                    mode_name(mode),
+                    self.state.network.mode == mode,
+                    p,
+                )
+                .when(spread, |s| s.flex_1().min_w_0().px(px(4.)))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if app.state.network.mode != mode {
+                        app.send(Command::Mode(mode), cx);
+                    }
+                })),
+            );
+        }
+        modes
+    }
+    fn search_field(&self, width: f32, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let query = self.query(cx);
+        let invalid = !query.is_empty() && matches!(self.matcher(cx), Matcher::Invalid);
+        let fg = if invalid { p.red } else { p.muted };
+        row()
+            .id("page-search")
+            .gap(px(6.))
+            .pl(px(13.))
+            .pr(px(6.))
+            .w(px((width * 0.39).clamp(216., 368.)))
+            .h(px(36.))
+            .rounded(px(p.radius.field))
+            .bg(p.soft)
+            .border_1()
+            .border_color(if invalid {
+                p.red
+            } else {
+                transparent_black().into()
+            })
+            .in_focus(move |s| s.border_color(if invalid { p.red } else { p.blue }))
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .child(icon(Icon::Search, 15., fg))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search)
+                        .aria_label(t("搜索", "Search"))
+                        .appearance(false)
+                        .text_size(px(14.)),
+                ),
+            )
+            .when(!query.is_empty(), |s| {
+                s.child(
+                    tool("clear-query", t("清空搜索", "Clear search"), Icon::X, p)
+                        .size(px(24.))
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            // The clear button leaves the focus tree as soon as
+                            // the query is empty. Keep keyboard navigation live.
+                            app.search.update(cx, |s, cx| {
+                                s.set_value("", w, cx);
+                                s.focus(w, cx);
+                            })
+                        })),
+                )
+            })
+            .when(
+                self.page != Watch::Settings
+                    && (!query.is_empty()
+                        || self.search_options.match_case
+                        || self.search_options.match_whole_word
+                        || self.search_options.use_regular_expression),
+                |s| {
+                    s.children(
+                        [
+                            (
+                                "Aa",
+                                self.search_options.match_case,
+                                t("区分大小写", "Match case"),
+                            ),
+                            (
+                                "ab",
+                                self.search_options.match_whole_word,
+                                t("全字匹配", "Whole word"),
+                            ),
+                            (
+                                ".*",
+                                self.search_options.use_regular_expression,
+                                t("正则表达式", "Regular expression"),
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (name, active, label))| {
+                            p.hit(("matcher", i), label)
+                                .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                                .aria_toggled(active.into())
+                                .rounded(px(p.radius.sm))
+                                .size(px(24.))
+                                .justify_center()
+                                .when(active, |s| s.bg(p.tint))
+                                .hover(move |s| s.bg(p.hover))
+                                .child(
+                                    strong(name, 12., if active { p.blue } else { fg })
+                                        .when(i == 1, |s| s.underline()),
+                                )
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    let state = match i {
+                                        0 => &mut app.search_options.match_case,
+                                        1 => &mut app.search_options.match_whole_word,
+                                        _ => &mut app.search_options.use_regular_expression,
+                                    };
+                                    *state = !*state;
+                                    app.revision = app.revision.wrapping_add(1);
+                                    cx.notify();
+                                }))
+                        }),
+                    )
+                },
+            )
+            .when(
+                query.is_empty()
+                    && (self.page == Watch::Settings
+                        || !(self.search_options.match_case
+                            || self.search_options.match_whole_word
+                            || self.search_options.use_regular_expression)),
+                |s| s.child(shortcut("F", p)),
+            )
+    }
+    fn header(&self, p: Palette, width: f32, pad: f32, cx: &Context<Self>) -> Div {
+        let page = self.page;
+        let collapsed = self.display_preferences().collapsed;
+        let label = if collapsed {
+            t("展开侧栏", "Expand sidebar")
+        } else {
+            t("收起侧栏", "Collapse sidebar")
+        };
+        row()
+            .h(px(49.))
+            .border_b_1()
+            .border_color(p.line)
+            .when(p.design == DesignTheme::Glass, |s| {
+                s.bg(p.panel.alpha(if p.dark { 0.38 } else { 0.46 }))
+            })
+            .flex_shrink_0()
+            .gap(px(12.))
+            .pl(px(8.))
+            .pr(px(pad))
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .when(i18n::rtl(), |s| {
+                s.pr(px(8.))
+                    .pl(px(if cfg!(target_os = "macos") { 88. } else { pad }))
+            })
+            .child(
+                tool("collapse", label, Icon::Collapse, p)
+                    .on_click(cx.listener(|app, _, _, cx| app.toggle_sidebar(cx))),
+            )
+            .child(
+                drag_bar()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .when(i18n::rtl(), |s| s.justify_end())
+                    .child(
+                        text(info(page).1, 14., p.ink)
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate(),
+                    ),
+            )
+            .when(page == Watch::Home && (collapsed || width < 800.), |s| {
+                s.child(
+                    p.hit("quick-search", t("搜索节点", "Find proxies"))
+                        .gap(px(10.))
+                        .h(px(36.))
+                        .w(px((width * 0.3).clamp(185., 250.)))
+                        .rounded(px(p.radius.field))
+                        .pl(px(14.))
+                        .pr(px(10.))
+                        .bg(p.soft)
+                        .hover(move |s| s.bg(p.hover))
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .child(icon(Icon::Search, 16., p.muted))
+                        .child(text(t("搜索节点", "Find proxies"), 14., p.muted).truncate())
+                        .child(spacer())
+                        .child(shortcut("K", p))
+                        .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
+                )
+            })
+            .when(page != Watch::Home, |s| {
+                s.child(self.search_field(width, p, cx))
+            })
+            .when(page == Watch::Profiles, |s| {
+                s.child(
+                    action(
+                        "new-profile",
+                        t("导入订阅", "Import profile"),
+                        Some(Icon::Plus),
+                        true,
+                        p,
+                    )
+                    .on_click(cx.listener(|app, _, w, cx| app.import_dialog(None, w, cx))),
+                )
+            })
+            .when(
+                matches!(
+                    page,
+                    Watch::Connections | Watch::Rules | Watch::Proxies | Watch::Logs
+                ),
+                |s| {
+                    s.child(
+                        tool("refresh", t("刷新", "Refresh"), Icon::Refresh, p)
+                            .bg(p.soft)
+                            .on_click(cx.listener(|app, _, _, cx| app.send(Command::Refresh, cx))),
+                    )
+                },
+            )
+    }
+    fn toast(&mut self, p: Palette, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let opened = self.notice.as_ref().and_then(|n| n.opened);
+        let Some(animation) = motion::Toast::sample(opened.is_some(), p, w, cx) else {
+            self.notice = None;
+            return None;
+        };
+        let notice = self.notice.as_ref()?;
+        let pos = &self.display_preferences().notice_position;
+        let color = if notice.error { p.red } else { p.green };
+        let mut anchor = div().absolute().opacity(animation.alpha);
+        anchor = if pos.starts_with("top") {
+            anchor.top(px(61. - animation.offset))
+        } else {
+            anchor.bottom(px(50. - animation.offset))
+        };
+        anchor = if pos.ends_with("left") {
+            anchor.left(px(25.))
+        } else if pos.ends_with("center") {
+            anchor.left_0().right_0().flex().justify_center()
+        } else {
+            anchor.right(px(26.))
+        };
+        Some(
+            anchor.child(
+                row()
+                    .occlude()
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.edge)
+                    .shadow(overlay_shadows(p))
+                    .rounded(px(p.radius.card))
+                    .max_w(px(525.))
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .child(icon(
+                        if notice.error {
+                            Icon::Warning
+                        } else {
+                            Icon::CheckCircle
+                        },
+                        18.,
+                        color,
+                    ))
+                    .child(
+                        text(notice.value.clone(), 14., p.ink)
+                            .min_w_0()
+                            .whitespace_normal(),
+                    )
+                    .when(opened.is_some(), |s| {
+                        s.child(tool("dismiss", t("关闭", "Dismiss"), Icon::X, p).on_click(
+                            cx.listener(move |app, _, w, cx| {
+                                cx.stop_propagation();
+                                if let Some(n) = &mut app.notice
+                                    && n.opened == opened
+                                {
+                                    n.opened = None;
+                                    if !app.modal() {
+                                        app.focus.focus(w, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                    })
+                    .when(opened.is_none(), |s| {
+                        s.child(center().size(px(32.)).child(icon(Icon::X, 18., p.dim)))
+                    }),
+            ),
+        )
+    }
+}
+
+fn shortcut(key: &'static str, p: Palette) -> Div {
+    text(
+        format!(
+            "{} {key}",
+            if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            }
+        ),
+        11.5,
+        p.muted,
+    )
+    .font_weight(FontWeight::MEDIUM)
+    .flex_shrink_0()
+    .whitespace_nowrap()
+    .px(px(6.))
+    .py(px(1.))
+    .rounded(px(p.radius.sm))
+    .border_1()
+    .border_color(p.line)
+}
+
+impl Render for JetClash {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (width, height) = (
+            f32::from(w.viewport_size().width),
+            f32::from(w.viewport_size().height),
+        );
+        let prefs = self.display_preferences();
+        let p = Palette::with_glass(prefs, w.appearance(), self.window_glass());
+        let short = height < 676. || prefs.compact;
+        let folded = transition(
+            "sidebar",
+            f32::from(prefs.collapsed),
+            motion::glide(p, 250),
+            w,
+            cx,
+        );
+        let expanded = (width * 0.4 - 176.).clamp(172., 240.);
+        let compact = if cfg!(target_os = "macos") && !i18n::rtl() {
+            88.
+        } else {
+            64.
+        };
+        let side = (expanded + (compact - expanded) * folded).round();
+        let pad = if width < 1030. || short { 16. } else { 24. };
+        let area = width - side - pad * 2.;
+        let font = prefs.font.clone();
+        let body = match self.page {
+            Watch::Home | Watch::Hidden => self.dashboard(p, area, height, short, cx),
+            Watch::Profiles => self.profiles_page(p, area, cx),
+            Watch::Proxies => self.proxies_page(p, area, cx),
+            Watch::Connections => self.connections_page(p, area, cx),
+            Watch::Rules => self.rules_page(p, area, cx),
+            Watch::Logs => self.logs_page(p, area, cx),
+            Watch::Tests => self.tests_page(p, area, cx),
+            Watch::Settings => self.settings_page(p, area, cx),
+        };
+        let dialog = if self.dialog.is_some() {
+            Some(self.dialog_overlay(p, width, height, cx))
+        } else if self.chain_editor.is_some() {
+            Some(self.chain_overlay(p, width, height, cx))
+        } else if self.share.is_some() {
+            Some(self.share_overlay(p, width, height, cx))
+        } else if self.structured_editor.is_some() {
+            Some(self.structured_overlay(p, width, height, cx))
+        } else {
+            None
+        };
+        let overlay = self.modal_layer.render(dialog, p, w, cx);
+        let toast = self.toast(p, w, cx);
+        row()
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.base)
+            .when(p.design == DesignTheme::Glass, |s| {
+                s.child(theme::glass_tint(p))
+            })
+            .text_color(p.ink)
+            .text_size(px(14.))
+            .when(!font.is_empty(), |s| s.font_family(font))
+            .on_action(cx.listener(|app, _: &AddProfile, w, cx| {
+                if !app.modal() {
+                    app.import_dialog(None, w, cx)
+                }
+            }))
+            .on_action(
+                cx.listener(|app, _: &ShowSettings, w, cx| app.navigate(Watch::Settings, w, cx)),
+            )
+            .on_action(cx.listener(|app, _: &ShowAbout, w, cx| {
+                if !app.modal() {
+                    app.about(w, cx)
+                }
+            }))
+            .on_action(cx.listener(|app, _: &CheckUpdates, w, cx| app.check_app_updates(w, cx)))
+            .on_action(cx.listener(|app, _: &QuickSwitch, w, cx| {
+                if !app.modal() {
+                    app.quick(w, cx)
+                }
+            }))
+            .on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| app.toggle_sidebar(cx)))
+            .on_action(cx.listener(|app, _: &Submit, w, cx| app.submit_dialog(false, w, cx)))
+            .on_action(cx.listener(|app, _: &CloseWindow, w, cx| {
+                if app.should_close(w, cx) {
+                    w.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|app, _: &Reload, _, cx| {
+                if !app.modal() {
+                    if app.page == Watch::Profiles {
+                        app.refresh_profiles(None, cx);
+                    } else {
+                        app.send(Command::Refresh, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|app, _: &Find, w, cx| {
+                if app.modal() {
+                    return;
+                }
+                if app.page == Watch::Home {
+                    app.quick(w, cx);
+                } else {
+                    app.search.update(cx, |s, cx| s.focus(w, cx));
+                }
+            }))
+            .capture_key_down(cx.listener(|app, e: &KeyDownEvent, w, cx| {
+                // GPUI still calls the first capture listener after a keystroke
+                // interceptor consumed the event (including recorder Escape).
+                if w.default_prevented() {
+                    return;
+                }
+                let key = &e.keystroke;
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                if driven() && app.drive_lite(key, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if app.quick_key(&key.key, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if key.key == "escape" {
+                    if app.dialog.is_some() {
+                        app.close_dialog(w, cx);
+                    } else if app.chain_editor.is_some() {
+                        app.close_chain(w, cx);
+                    } else if app.share.is_some() {
+                        app.close_share(w, cx);
+                    } else if app.structured_editor.is_some() {
+                        app.close_structured(w, cx);
+                    } else if app.profile_menu.take().is_some() {
+                        cx.notify();
+                    } else if app.page == Watch::Rules && app.inspect.back_to_library() {
+                        app.focus.focus(w, cx);
+                        cx.notify();
+                    } else {
+                        app.search.update(cx, |s, cx| s.set_value("", w, cx));
+                        app.focus.focus(w, cx);
+                    }
+                    cx.stop_propagation();
+                } else if (key.modifiers.platform || key.modifiers.control)
+                    && !app.modal()
+                    && let Ok(i @ 1..=8) = key.key.parse::<usize>()
+                {
+                    app.navigate(PAGES[i - 1], w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_drop(cx.listener(|app, paths: &ExternalPaths, _, _| {
+                app.queued
+                    .extend(paths.paths().iter().take(32).cloned().map(Request::File));
+            }))
+            .child(self.sidebar(side, short, p, cx))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(p.main)
+                    .child(self.header(p, area, pad, cx))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(pad))
+                            .pt(px(if short { 12. } else { 16. }))
+                            .child(body)
+                            .child(self.status_bar(p, area, short, cx)),
+                    ),
+            )
+            .children(overlay.map(|layer| layer.key_context("JetClashModal")))
+            .children(toast)
+    }
+}
+
+struct StartupError {
+    root: PathBuf,
+    message: String,
+}
+impl Render for StartupError {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::new(&Preferences::default(), w.appearance());
+        let root = self.root.clone();
+        col()
+            .size_full()
+            .bg(p.panel)
+            .p(px(25.))
+            .gap(px(14.))
+            .child(row().gap(px(12.)).child(art(Art::Mark, 38.)).child(strong(
+                t("无法启动 JetClash", "JetClash couldn’t start"),
+                19.,
+                p.ink,
+            )))
+            .child(text(self.message.clone(), 14., p.dim))
+            .child(text(
+                t(
+                    "现有配置已保留。请检查文件权限和可用空间。",
+                    "Your configuration has been preserved. Check permissions and available space.",
+                ),
+                13.,
+                p.muted,
+            ))
+            .child(spacer())
+            .child(
+                row()
+                    .justify_end()
+                    .gap(px(12.))
+                    .child(
+                        action(
+                            "locate",
+                            t("打开数据目录", "Show data folder"),
+                            None,
+                            false,
+                            p,
+                        )
+                        .on_click(move |_, _, cx| cx.reveal_path(&root)),
+                    )
+                    .child(
+                        action("quit", t("退出", "Quit"), None, true, p)
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
+            )
+    }
+}
+pub fn problem(root: PathBuf, err: anyhow::Error, cx: &mut App) {
+    install(&Preferences::default(), cx);
+    let size = size(px(520.), px(275.));
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        window_min_size: Some(size),
+        ..Default::default()
+    };
+    gpui_kit::open_window(opts, cx, move |_, cx| {
+        cx.new(|_| StartupError {
+            root,
+            message: localized(&err.to_string()),
+        })
+    })
+    .detach_and_log_err(cx);
+    if !driven() {
+        cx.activate(true);
+    }
+}
