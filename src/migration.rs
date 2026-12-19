@@ -1390,7 +1390,9 @@ mod tests {
     #[test]
     fn privileged_settings_and_secrets_excluded() -> Result<()> {
         let mut input = fixture();
+        let pac = "function FindProxyForURL(url, host) { return 'PROXY %proxy_host%:%mixed-port%'; }\n// %unknown%\n";
         input.verge = json!({"enable_system_proxy":true,"enable_proxy_guard":true,"enable_tun_mode":true,
+            "pac_file_content":pac,
             "enable_external_controller":true,"verge_http_enabled":true,"verge_socks_enabled":true,
             "proxy_auto_config":true,"enable_global_hotkey":true,"hotkeys":["HIDDEN"],"enable_auto_launch":true,
             "enable_silent_start":true,"enable_auto_delay_detection":true,"enable_auto_backup_schedule":true,
@@ -1413,6 +1415,7 @@ mod tests {
         let n = &state.network;
         assert_eq!(n.ports().count(), 1);
         assert!(!n.allow_lan && !n.pac && !n.tun && n.controller_secret.is_empty());
+        assert_eq!(n.pac_script, pac);
         assert_eq!(n.guard_seconds, 0);
         let p = &state.preferences;
         assert!(!p.background && !p.start_core && !p.silent && !p.backup_on_change);

@@ -42,6 +42,11 @@ executes a script, reads browser storage, or registers a shortcut.
   replacements and custom scripts stay in their source documents without an
   overriding chain. Verge's interactive chain editor uses browser local storage,
   which its YAML backup does not include.
+- **PAC:** Import keeps the template unchanged if it contains `FindProxyForURL`
+  and is smaller than 1 MiB. Review it before enabling PAC.
+  The PAC server replaces `%proxy_host%` with `127.0.0.1`. It uses the active
+  mixed port for `%mixed-port%`, `%http-port%` and `%socks-port%`. Unknown
+  placeholders stay unchanged.
 - **Layout:** `/profile` maps to `profiles`, `/unlock` to diagnostics (`tests`),
   and `/` to `home`. Settings stays pinned. Sidebar collapse is separate from
   compact density. Home cards include proxy, profile, traffic and core
