@@ -833,7 +833,7 @@ impl Layout {
         let rows = if self.history {
             &app.metrics.history
         } else {
-            &app.metrics.live.items
+            &app.metrics.live().items
         };
         let Some(c) = rows.get(index) else {
             return div();
@@ -885,7 +885,7 @@ impl Layout {
                 let rows = if history {
                     &app.metrics.history
                 } else {
-                    &app.metrics.live.items
+                    &app.metrics.live().items
                 };
                 let Some(snapshot) = rows
                     .get(index)

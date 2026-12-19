@@ -71,7 +71,7 @@ impl Host {
                 "{phase}: timed out (nodes={}, rules={}, live={}, samples={})",
                 self.nodes,
                 self.rules,
-                self.metrics.live.items.len(),
+                self.metrics.live().items.len(),
                 self.times.len()
             );
             let event = match self.events.try_recv() {
@@ -233,9 +233,9 @@ fn subscription_and_connection_churn() -> Result<()> {
         let mut pairs = (0..WIDTH)
             .map(|_| tunnel(&listener, mixed))
             .collect::<Result<Vec<_>>>()?;
-        host.until("full wave", |h, _| h.metrics.live.items.len() == WIDTH)?;
+        host.until("full wave", |h, _| h.metrics.live().items.len() == WIDTH)?;
         let mut current = HashSet::new();
-        for row in &host.metrics.live.items {
+        for row in &host.metrics.live().items {
             ensure!(
                 row.destination == target && seen.insert(row.id.clone()),
                 "unexpected connection"
@@ -251,14 +251,14 @@ fn subscription_and_connection_churn() -> Result<()> {
             }
             let before = host.times.len();
             host.until("periodic sample", |h, _| h.times.len() > before)?;
-            ensure!(host.metrics.live.items.len() == WIDTH);
+            ensure!(host.metrics.live().items.len() == WIDTH);
         }
         ensure!(
-            host.metrics.live.items.iter().all(|r| r.download > 0),
+            host.metrics.live().items.iter().all(|r| r.download > 0),
             "missing sampled payload in wave {wave}"
         );
         host.run("close all", Command::Close(None))?;
-        host.until("drain", |h, _| h.metrics.live.items.is_empty())?;
+        host.until("drain", |h, _| h.metrics.live().items.is_empty())?;
         for (client, _) in &mut pairs {
             match client.read(&mut [0]) {
                 Ok(0) => {}

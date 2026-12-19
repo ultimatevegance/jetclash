@@ -213,7 +213,7 @@ pub(super) struct Overview {
 
 impl JetClash {
     pub(super) fn open_connection_overview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.metrics.live.items.iter().map(Sample::from).collect();
+        let rows = self.metrics.live().items.iter().map(Sample::from).collect();
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         let task = cx.spawn(async move |view, cx| {

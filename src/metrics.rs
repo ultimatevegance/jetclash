@@ -22,7 +22,7 @@ pub struct Sample {
 
 #[derive(Default)]
 pub struct Metrics {
-    pub live: Connections,
+    live: Connections,
     /// Newest closures first, including the last observed byte totals.
     pub history: Vec<Connection>,
     pub up: u64,
@@ -38,6 +38,11 @@ struct Active {
 }
 
 impl Metrics {
+    /// The order of this snapshot is also used by the per-connection speed index.
+    pub fn live(&self) -> &Connections {
+        &self.live
+    }
+
     /// Accept snapshots in timestamp order. A late or duplicate delivery
     /// cannot overwrite the baseline or produce a zero-length interval.
     pub fn observe(&mut self, timestamp_ms: u64, live: Connections) {
@@ -58,30 +63,63 @@ impl Metrics {
     }
 
     fn replace_live(&mut self, live: Connections, elapsed: u64) {
-        self.active.clear();
-        self.active
-            .extend(live.items.iter().enumerate().map(|(index, row)| {
-                (
-                    row.id.clone(),
-                    Active {
-                        index,
-                        speed: (0, 0),
-                    },
-                )
-            }));
+        if self.live.items.is_empty() && live.items.is_empty() {
+            self.live = live;
+            return;
+        }
 
-        // Reverse the previous snapshot's order within each batch of closures,
-        // matching the reverse of Verge's oldest-first closed list. Move rows
-        // into history without copying their metadata or chains.
-        let old_len = self.history.len();
-        for old in self.live.items.drain(..).rev() {
-            if let Some(active) = self.active.get_mut(&old.id) {
-                let new = &live.items[active.index];
-                active.speed = (
+        // Match by ID before moving any indices. A snapshot can arrive in a
+        // completely different order even if all connections are still open.
+        // For repeated IDs the last row supplies the counters on both sides.
+        let repeated_ids = self.active.len() != self.live.items.len();
+        let mut next = vec![None; self.live.items.len()];
+        let mut added = Vec::with_capacity(live.items.len().saturating_sub(self.active.len()));
+        for (index, row) in live.items.iter().enumerate() {
+            if let Some(entry) = self.active.get(&row.id) {
+                next[entry.index] = Some(index);
+            } else {
+                added.push(index);
+            }
+        }
+
+        // Reuse surviving keys and make room for new ones before inserting.
+        if added.len() == live.items.len() {
+            self.active.clear();
+            if self.live.items.len() >= HISTORY_LIMIT {
+                self.history.clear();
+            }
+        } else {
+            self.active.retain(|_, entry| {
+                let Some(index) = next[entry.index] else {
+                    return false;
+                };
+                let old = &self.live.items[entry.index];
+                let new = &live.items[index];
+                entry.index = index;
+                entry.speed = (
                     rate(new.upload, old.upload, elapsed),
                     rate(new.download, old.download, elapsed),
                 );
-            } else if self.history.len() - old_len < HISTORY_LIMIT {
+                true
+            });
+        }
+        self.active.extend(added.into_iter().map(|index| {
+            (
+                live.items[index].id.clone(),
+                Active {
+                    index,
+                    speed: (0, 0),
+                },
+            )
+        }));
+
+        // Preserve the previous snapshot's reverse order within each batch.
+        let old_len = self.history.len();
+        for (old, index) in self.live.items.drain(..).zip(next).rev() {
+            if index.is_none()
+                && self.history.len() - old_len < HISTORY_LIMIT
+                && (!repeated_ids || !self.active.contains_key(&old.id))
+            {
                 self.history.push(old);
             }
         }
@@ -268,6 +306,55 @@ mod tests {
     }
 
     #[test]
+    fn reordered_rows_keep_their_own_rates_and_reopened_ids_start_fresh() {
+        let rows = |data: &[(&str, u64, u64)]| Connections {
+            items: data
+                .iter()
+                .map(|&(id, upload, download)| Connection {
+                    id: id.into(),
+                    upload,
+                    download,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Connections::default()
+        };
+        let mut m = Metrics::default();
+        m.observe(0, rows(&[("a", 3, 7), ("b", 9, 4), ("c", 5, 1)]));
+        m.observe(500, rows(&[("c", 10, 8), ("d", 14, 2), ("a", 4, 11)]));
+        assert_eq!(m.speed("a"), (2, 8));
+        assert_eq!(m.speed("c"), (10, 14));
+        assert_eq!(m.speed("d"), (0, 0));
+        assert_eq!(m.history[0].id, "b");
+        m.observe(1500, rows(&[("d", 20, 3), ("b", 100, 110)]));
+        assert_eq!(m.speed("d"), (6, 1));
+        for id in ["a", "b", "c"] {
+            assert_eq!(m.speed(id), (0, 0), "stale rate for {id}");
+        }
+        assert_eq!(
+            m.history
+                .iter()
+                .map(|r| (r.id.as_str(), r.download))
+                .collect::<Vec<_>>(),
+            [("a", 11), ("c", 8), ("b", 4)]
+        );
+    }
+
+    #[test]
+    fn repeated_id_in_a_snapshot_cannot_close_an_active_connection() {
+        let mut m = Metrics::default();
+        let mut before = snapshot(1, 2, &["a", "b", "a"]);
+        before.items[0].upload = 100;
+        m.observe(0, before);
+        let mut after = snapshot(4, 7, &["a", "a"]);
+        after.items[0].download = 200;
+        m.observe(1000, after);
+        assert_eq!(m.speed("a"), (3, 5));
+        assert_eq!(m.history.len(), 1);
+        assert_eq!(m.history[0].id, "b");
+    }
+
+    #[test]
     fn history_tracks_disappearance_and_stop_without_restart_spikes() {
         let mut m = Metrics::default();
         m.observe(1000, snapshot(7, 8, &["a", "b", "c"]));
@@ -303,19 +390,16 @@ mod tests {
     #[test]
     fn large_closure_batches_keep_last_500_in_reverse_order() {
         let mut m = Metrics::default();
-        let items = (0..600)
-            .map(|n| Connection {
-                id: n.to_string(),
-                ..Connection::default()
-            })
-            .collect();
-        m.observe(
-            1,
-            Connections {
-                items,
-                ..Connections::default()
-            },
-        );
+        let batch = |start| Connections {
+            items: (start..start + 600)
+                .map(|n: usize| Connection {
+                    id: n.to_string(),
+                    ..Connection::default()
+                })
+                .collect(),
+            ..Connections::default()
+        };
+        m.observe(1, batch(0));
         m.observe(2, snapshot(0, 0, &["a"]));
         assert_eq!(m.history.len(), 500);
         assert_eq!(m.history[0].id, "599");
@@ -323,6 +407,11 @@ mod tests {
         m.observe(3, Connections::default());
         assert_eq!(m.history[0].id, "a");
         assert_eq!(m.history[499].id, "101");
+        m.observe(4, batch(600));
+        m.observe(5, snapshot(12, 18, &["other"]));
+        assert_eq!(m.history.len(), 500);
+        assert_eq!(m.history[0].id, "1199");
+        assert_eq!(m.history[499].id, "700");
     }
 
     #[test]

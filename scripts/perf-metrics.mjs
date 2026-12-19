@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { arch, cpus, loadavg, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,6 +19,21 @@ assert(Number(process.versions.node.split(".")[0]) >= 24, "Node 24+ required");
 process.env.TZ = "UTC";
 const pin = "85eb3931b9783ece4be2d6a4e0773c7807d61f2c";
 const exec = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
+const driver = fileURLToPath(new URL("./perf-metrics.rs", import.meta.url));
+// The standalone driver omits HTTP and serde. Fail before timing if its row
+// layout differs from the application's current public fields.
+function fields(file, name) {
+  const text = readFileSync(file, "utf8");
+  const body = text.match(new RegExp(`pub struct ${name} \\{([^}]*)\\}`))?.[1];
+  assert(body, `Missing ${name} definition`);
+  return [...body.matchAll(/^\s*pub\s+(\w+)\s*:\s*(.+),\s*$/gm)]
+    .map(([, field, type]) => `${field}: ${type}`);
+}
+for (const name of ["Connection", "Connections"]) {
+  const actual = fields(new URL("../src/controller.rs", import.meta.url), name);
+  assert(actual.length > 0);
+  assert.deepEqual(fields(driver, name), actual, `${name} benchmark fields differ from src/controller.rs`);
+}
 const source = path => exec("git", [
   "--no-replace-objects", "--no-lazy-fetch", "-C", resolve(checkout), "show", `${pin}:src/${path}`,
 ]);
@@ -83,9 +98,12 @@ function traffic(results) {
   }
 }
 
-function snapshot(t, churn) {
+function snapshot(t, churn, reorder) {
   const payload = { uploadTotal: 0, downloadTotal: 0, connections: [] };
-  for (let id = t * churn; id < t * churn + rows; id++) {
+  for (let i = 0; i < rows; i++) {
+    // Each stride is coprime to 1,000. Change both stride and offset each tick.
+    const slot = reorder ? (i * (t * 10 + 1) + t * 137) % rows : i;
+    const id = t * churn + slot;
     const upload = (id % 97 + 1) * (100 + t);
     const download = (id % 163 + 1) * (300 + t);
     payload.uploadTotal += upload;
@@ -93,11 +111,12 @@ function snapshot(t, churn) {
     payload.connections.push({
       id: `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`,
       metadata: {
-        host: `node-${id}.invalid`, network: "tcp", sourceIP: "127.0.0.1",
+        host: `node-${id}.invalid`, network: "tcp", type: "HTTP", sourceIP: "127.0.0.1",
         sourcePort: String(10000 + id), destinationIP: "192.0.2.1",
-        destinationPort: "443", process: "synthetic",
+        destinationPort: "443", process: "synthetic", processPath: "/demo/synthetic",
       },
-      upload, download, rule: "Match", chains: ["DIRECT"], start: "2026-01-01T00:00:00Z",
+      upload, download, rule: "DomainSuffix", rulePayload: "invalid",
+      chains: ["DIRECT"], start: "2026-01-01T00:00:00Z",
     });
   }
   return payload;
@@ -113,9 +132,9 @@ function fingerprint(state, h) {
   return h;
 }
 
-function connections(churn, verify) {
-  let state = mergeConnectionSnapshot(snapshot(0, churn));
-  const inputs = Array.from({ length: updates }, (_, i) => snapshot(i + 1, churn));
+function connections(churn, verify, reorder = false) {
+  let state = mergeConnectionSnapshot(snapshot(0, churn, reorder));
+  const inputs = Array.from({ length: updates }, (_, i) => snapshot(i + 1, churn, reorder));
   let hash = 0;
   const start = clock();
   for (let i = 0; i < updates; i++) {
@@ -132,6 +151,8 @@ function upstream(verify) {
   traffic(result);
   result.stable = connections(0, verify);
   result.churn = connections(100, verify);
+  result.reordered = connections(100, verify, true);
+  result.replace = connections(rows, verify);
   // Diagnostic only: isolate the 600 compressed labels in a one-hour query.
   const start = clock();
   let sum = 0;
@@ -165,7 +186,6 @@ const dir = mkdtempSync(join(tmpdir(), "jetclash-metrics-"));
 let child;
 try {
   const binary = join(dir, platform() === "win32" ? "metrics.exe" : "metrics");
-  const driver = fileURLToPath(new URL("./perf-metrics.rs", import.meta.url));
   exec("rustc", ["--edition=2024", "-O", driver, "-o", binary]);
   const env = {
     pin, node: process.version, v8: process.versions.v8, rustc: exec("rustc", ["-V"]),

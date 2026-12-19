@@ -294,7 +294,7 @@ impl JetClash {
 
     fn summary(&self, p: Palette, width: f32, short: bool, cx: &Context<Self>) -> Div {
         use chart::Signal;
-        let live = &self.metrics.live;
+        let live = self.metrics.live();
         let small = width < 740.;
         let samples: Rc<[_]> = self.metrics.series(60, 60).into();
         let observed = self.core.running && !samples.is_empty();

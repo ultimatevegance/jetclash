@@ -19,11 +19,15 @@ mod controller {
         pub id: String,
         pub host: String,
         pub network: String,
+        pub kind: String,
         pub source: String,
         pub destination: String,
+        pub destination_port: Option<u16>,
         pub rule: String,
+        pub rule_payload: String,
         pub chains: Vec<String>,
         pub process: String,
+        pub process_path: String,
         pub upload: u64,
         pub download: u64,
         pub start: String,
@@ -63,7 +67,7 @@ fn traffic() {
     println!(
         "append {ns} {} {}",
         TICKS + 1,
-        m.up + m.down + m.live.upload + m.live.download
+        m.up + m.down + m.live().upload + m.live().download
     );
 
     for (name, seconds, width, repeats) in [
@@ -95,10 +99,16 @@ fn mix(hash: &mut u32, n: u64) {
     *hash = hash.wrapping_mul(16777619) ^ n as u32;
 }
 
-fn snapshot(t: u64, churn: u64) -> Connections {
+fn snapshot(t: u64, churn: u64, reorder: bool) -> Connections {
     let mut input = Connections::default();
     input.items.reserve(ROWS as usize);
-    for id in t * churn..t * churn + ROWS {
+    for i in 0..ROWS {
+        let slot = if reorder {
+            (i * (t * 10 + 1) + t * 137) % ROWS
+        } else {
+            i
+        };
+        let id = t * churn + slot;
         let upload = (id % 97 + 1) * (100 + t);
         let download = (id % 163 + 1) * (300 + t);
         input.upload += upload;
@@ -107,11 +117,15 @@ fn snapshot(t: u64, churn: u64) -> Connections {
             id: format!("00000000-0000-4000-8000-{id:012}"),
             host: format!("node-{id}.invalid"),
             network: "tcp".into(),
+            kind: "HTTP".into(),
             source: format!("127.0.0.1:{}", 10000 + id),
             destination: "192.0.2.1:443".into(),
-            rule: "Match".into(),
+            destination_port: Some(443),
+            rule: "DomainSuffix".into(),
+            rule_payload: "invalid".into(),
             chains: vec!["DIRECT".into()],
             process: "synthetic".into(),
+            process_path: "/demo/synthetic".into(),
             upload,
             download,
             start: "2026-01-01T00:00:00Z".into(),
@@ -122,29 +136,29 @@ fn snapshot(t: u64, churn: u64) -> Connections {
 
 fn fingerprint(m: &Metrics, hash: &mut u32) {
     for n in [
-        m.live.upload,
-        m.live.download,
-        m.live.items.len() as u64,
+        m.live().upload,
+        m.live().download,
+        m.live().items.len() as u64,
         m.history.len() as u64,
     ] {
         mix(hash, n);
     }
-    for row in m.live.items.iter().chain(&m.history) {
+    for row in m.live().items.iter().chain(&m.history) {
         for n in [row.id[24..].parse().unwrap(), row.upload, row.download] {
             mix(hash, n);
         }
     }
-    for row in &m.live.items {
+    for row in &m.live().items {
         let (up, down) = m.speed(&row.id);
         mix(hash, up);
         mix(hash, down);
     }
 }
 
-fn connections(name: &str, churn: u64, verify: bool) {
+fn connections(name: &str, churn: u64, reorder: bool, verify: bool) {
     let mut m = Metrics::default();
-    m.observe(0, snapshot(0, churn));
-    let inputs: Vec<_> = (1..=UPDATES).map(|t| snapshot(t, churn)).collect();
+    m.observe(0, snapshot(0, churn, reorder));
+    let inputs: Vec<_> = (1..=UPDATES).map(|t| snapshot(t, churn, reorder)).collect();
     let mut hash = 0;
     let start = Instant::now();
     for (i, rows) in black_box(inputs).into_iter().enumerate() {
@@ -162,11 +176,13 @@ fn connections(name: &str, churn: u64, verify: bool) {
 
 fn run(verify: bool) {
     traffic();
-    connections("stable", 0, verify);
-    connections("churn", 100, verify);
+    connections("stable", 0, false, verify);
+    connections("churn", 100, false, verify);
+    connections("reordered", 100, true, verify);
+    connections("replace", ROWS, false, verify);
 
     // Diagnostic only: releasing the same volume of owned input, without merging.
-    let inputs: Vec<_> = (1..=UPDATES).map(|t| snapshot(t, 0)).collect();
+    let inputs: Vec<_> = (1..=UPDATES).map(|t| snapshot(t, 0, false)).collect();
     let start = Instant::now();
     drop(black_box(inputs));
     println!("drop {} {UPDATES} -", start.elapsed().as_nanos());

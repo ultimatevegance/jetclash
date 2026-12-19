@@ -351,7 +351,7 @@ fn connection_rows(
     let rows = if state.history {
         &metrics.history
     } else {
-        &metrics.live.items
+        &metrics.live().items
     };
     if matches!(matcher, Matcher::Invalid) {
         return Rows::default();
@@ -1414,7 +1414,7 @@ impl JetClash {
         let history = state.history;
         let compact = self.connection_prefs().connection_compact;
         let layout = Layout::new(self.connection_prefs(), width, history);
-        let active = self.metrics.live.items.len();
+        let active = self.metrics.live().items.len();
         let closed = self.metrics.history.len();
         let total = if history { closed } else { active };
         let n = state.index.rows.len;
@@ -1626,23 +1626,29 @@ mod tests {
     #[test]
     fn equivalent_live_values_stay_in_place_when_snapshots_reorder() {
         let mut m = Metrics::default();
-        m.live.items = ["b", "a"]
-            .map(|id| Connection {
-                id: id.into(),
-                ..Default::default()
-            })
-            .into();
         let mut state = Inspector::default();
+        let mut tick = 0;
         for field in [
             super::Column::Host,
             super::Column::Start,
             super::Column::Download,
         ] {
             state.sort = field;
-            for _ in 0..2 {
-                m.live.items.reverse();
+            for ids in [["a", "b"], ["b", "a"]] {
+                let items = ids.map(|id| Connection {
+                    id: id.into(),
+                    ..Default::default()
+                });
+                tick += 1;
+                m.observe(
+                    tick,
+                    jetclash::controller::Connections {
+                        items: items.into(),
+                        ..Default::default()
+                    },
+                );
                 let rows = connection_rows(&m, &mut state, &Matcher::All);
-                assert_eq!(m.live.items[rows.at(0)].id, "a");
+                assert_eq!(m.live().items[rows.at(0)].id, "a");
             }
         }
     }
@@ -1650,16 +1656,22 @@ mod tests {
     #[test]
     fn large_snapshots_reuse_timestamps_and_handle_changed_connections() {
         let mut m = Metrics::default();
-        m.live.items = (0..20_000)
-            .map(|i| Connection {
-                start: format!("2026-01-01T00:00:00.{i:05}Z"),
-                ..Default::default()
-            })
-            .collect();
+        let mut live = jetclash::controller::Connections {
+            items: (0..20_000)
+                .map(|i| Connection {
+                    id: i.to_string(),
+                    start: format!("2026-01-01T00:00:00.{i:05}Z"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        m.observe(1, live.clone());
         let mut state = Inspector::default();
         let rows = connection_rows(&m, &mut state, &Matcher::All);
         assert_eq!(rows.at(0), 19_999);
-        m.live.items[99].start = "2026-01-01T00:01:00Z".into();
+        live.items[99].start = "2026-01-01T00:01:00Z".into();
+        m.observe(2, live);
         let rows = connection_rows(&m, &mut state, &Matcher::All);
         assert_eq!((rows.at(0), rows.at(1)), (99, 19_999));
         assert_eq!(state.starts.len(), 20_001);
