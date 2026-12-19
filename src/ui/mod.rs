@@ -42,6 +42,7 @@ use std::{
 use theme::*;
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
 pub use desktop::show_window;
 pub use shell::{install, problem};
 
