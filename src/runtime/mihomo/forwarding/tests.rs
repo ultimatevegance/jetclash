@@ -7,6 +7,33 @@ use tokio_rustls::{
     },
 };
 
+#[tokio::test]
+async fn udp_bridge_skips_an_occupied_datagram_port_without_claiming_it() -> Result<()> {
+    let listener = TcpListener::bind((LOCAL, 0)).await?;
+    let (port, udp) = (0..32)
+        .find_map(|_| {
+            let tcp = std::net::TcpListener::bind((LOCAL, 0)).ok()?;
+            let addr = tcp.local_addr().ok()?;
+            Some((addr.port(), std::net::UdpSocket::bind(addr).ok()?))
+        })
+        .context("no free TCP/UDP pair")?;
+    let socket = udp_source(std::iter::once(port).chain([0; 16]))?;
+    let source = socket.local_addr()?;
+    assert_eq!(source.ip(), LOCAL);
+    assert_ne!(source.port(), port);
+    assert_ne!(source.port(), 0);
+    let _available = std::net::UdpSocket::bind(source)?;
+    let connection = socket.connect(listener.local_addr()?).await?;
+    assert_eq!(connection.local_addr()?, source);
+    assert_eq!(listener.accept().await?.1, source);
+    let error = udp_source([port; 4]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    // Discarded candidates must release their TCP binds without disturbing UDP.
+    let _tcp = TcpListener::bind((LOCAL, port)).await?;
+    assert_eq!(udp.local_addr()?.port(), port);
+    Ok(())
+}
+
 #[test]
 fn retirement_retries_failed_final_scans_and_acknowledges_only_covered_batches() {
     let now = Instant::now();
@@ -81,6 +108,7 @@ async fn verification_and_route_reject_a_replaced_loopback_identity() -> Result<
     let route = Route {
         gateway,
         request: b"synthetic request".to_vec(),
+        udp: false,
     };
     let serve = async |tls: TlsAcceptor| {
         let (socket, _) = listener.accept().await?;
@@ -141,6 +169,7 @@ impl Admission {
         let route = Arc::new(Route {
             gateway: Arc::new(Gateway::new(self.core.local_addr()?.port(), "")?),
             request: vec![0],
+            udp: true,
         });
         let socket = Arc::new(UdpSocket::bind((LOCAL, 0)).await?);
         let client = UdpSocket::bind((LOCAL, 0)).await?;

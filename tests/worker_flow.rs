@@ -1,6 +1,6 @@
 //! Run with `cargo test --test worker_flow -- --ignored --nocapture`.
 //! Each worker owns its own temporary store and stable Mihomo child. The test
-//! drives only the public command/event protocol and loopback HTTP endpoints.
+//! drives only the public command/event protocol and loopback endpoints.
 use anyhow::{Context, Result, bail, ensure};
 use jetclash::{
     controller::Controller,
@@ -358,12 +358,10 @@ fn select(group: &str, node: &str) -> Command {
     }
 }
 
-// Hold the final SOCKS reply so the core registers its tracker only after a
-// reload. All datagrams and handshakes stay on owned loopback sockets.
-fn pending_socks(proxy: &TcpListener, command: u8) -> Result<TcpStream> {
+fn accept_proxy(proxy: &TcpListener) -> Result<TcpStream> {
     proxy.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(4);
-    let mut handshake = loop {
+    let handshake = loop {
         match proxy.accept() {
             Ok((client, _)) => break client,
             Err(err)
@@ -377,6 +375,11 @@ fn pending_socks(proxy: &TcpListener, command: u8) -> Result<TcpStream> {
     handshake.set_nonblocking(false)?;
     handshake.set_read_timeout(Some(Duration::from_secs(4)))?;
     handshake.set_write_timeout(Some(Duration::from_secs(4)))?;
+    Ok(handshake)
+}
+
+fn pending_socks(proxy: &TcpListener, command: u8) -> Result<TcpStream> {
+    let mut handshake = accept_proxy(proxy)?;
     let mut greeting = [0; 3];
     handshake.read_exact(&mut greeting)?;
     assert_eq!(greeting, [5, 1, 0]);
@@ -387,6 +390,10 @@ fn pending_socks(proxy: &TcpListener, command: u8) -> Result<TcpStream> {
     Ok(handshake)
 }
 
+#[cfg(target_os = "macos")]
+#[path = "support/vless.rs"]
+mod vless;
+
 fn late_udp_tracker(pause: bool) -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     use std::net::UdpSocket;
@@ -395,31 +402,58 @@ fn late_udp_tracker(pause: bool) -> Result<()> {
     let target = UdpSocket::bind((HOST, 0))?;
     let local = UdpSocket::bind((HOST, 0))?;
     let sender = UdpSocket::bind((HOST, 0))?;
-    let mut worker = Session::start(vec![Profile::local(
-        "Loopback",
-        format!(
-            "proxies:\n  - {{name: Delayed, type: socks5, server: {HOST}, port: {}, udp: true}}\nrules: ['MATCH,REJECT']",
-            proxy.local_addr()?.port()
-        ),
-    )])?;
+    let port = proxy.local_addr()?.port();
+    let target_port = target.local_addr()?.port();
+    // Hold the TLS handshake on macOS, where even an IPv6 SOCKS destination
+    // could use an IPv4 UDP relay. Elsewhere hold the UDP ASSOCIATE reply.
+    #[cfg(target_os = "macos")]
+    let (node, pending, finish) = {
+        let fixture = vless::Fixture::new()?;
+        (
+            fixture.node(port),
+            || accept_proxy(&proxy),
+            move |stream, expected: &[u8]| fixture.receive(stream, target_port, expected),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (node, pending, finish) = {
+        target.set_read_timeout(Some(Duration::from_secs(4)))?;
+        let mut response = vec![5, 0, 0, 1, 127, 0, 0, 1];
+        response.extend(target_port.to_be_bytes());
+        let finish = move |mut stream: TcpStream, expected: &[u8]| -> Result<TcpStream> {
+            stream.write_all(&response)?;
+            let mut packet = [0; 64];
+            let size = target.recv(&mut packet)?;
+            let mut datagram = response.clone();
+            datagram[0] = 0;
+            datagram.extend(expected);
+            assert_eq!(&packet[..size], datagram);
+            Ok(stream)
+        };
+        (
+            format!("type: socks5, server: {HOST}, port: {port}, udp: true"),
+            || pending_socks(&proxy, 3),
+            finish,
+        )
+    };
+    let profile = format!("proxies:\n  - {{name: Delayed, {node}}}\nrules: ['MATCH,REJECT']");
+    let mut worker = Session::start(vec![Profile::local("Loopback", profile)])?;
     let mut entry = PortForward {
         enabled: true,
         protocol: ForwardProtocol::Udp,
         local_port: local.local_addr()?.port(),
         target_host: HOST.to_string(),
-        target_port: target.local_addr()?.port(),
+        target_port,
         proxy: "Delayed".into(),
     };
     drop(local);
     worker.run(Command::Forwards(worker.state.clone(), vec![entry.clone()]))?;
     let before = worker.core.clone();
     sender.send_to(b"already accepted", (HOST, entry.local_port))?;
-    let mut handshake = pending_socks(&proxy, 3)?;
+    let handshake = pending()?;
     // Mihomo has not created a tracker at the time of the first cleanup.
     assert!(worker.api().connections()?.items.is_empty());
     worker.client.send(Command::Watch(Watch::Hidden, false))?;
-    let mut response = vec![5, 0, 0, 1, 127, 0, 0, 1];
-    response.extend(entry.target_port.to_be_bytes());
     let mut keep_alive = None;
     let mut survivors = Vec::new();
     if pause {
@@ -429,34 +463,32 @@ fn late_udp_tracker(pause: bool) -> Result<()> {
     } else {
         worker.run(Command::Reactivate)?;
         sender.send_to(b"new", (HOST, entry.local_port))?;
-        let mut new = pending_socks(&proxy, 3)?;
-        new.write_all(&response)?;
-        target.set_read_timeout(Some(Duration::from_secs(4)))?;
-        let mut packet = [0; 64];
-        let size = target.recv(&mut packet)?;
-        assert!(packet[..size].ends_with(b"new"));
-        keep_alive = Some(new);
+        keep_alive = Some(finish(pending()?, b"new")?);
         let active = worker.api().connections()?.items;
         assert_eq!(active.len(), 1);
         survivors.push(active[0].id.clone());
     }
-    handshake.write_all(&response)?;
-    // Closing this UDP tracker must also close its SOCKS control channel.
-    assert!(
-        matches!(handshake.read(&mut [0]), Ok(0))
-            || worker
-                .api()
-                .connections()?
-                .items
-                .iter()
-                .all(|row| survivors.contains(&row.id)),
-        "a late UDP tracker survived reload"
-    );
+    // Receiving the entire datagram proves the old dial completed. Keep both
+    // streams open so only worker cleanup can remove the retired tracker.
+    let retired = finish(handshake, b"already accepted")?;
+    let api = worker.api();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let live = api.connections()?.items;
+        for id in &survivors {
+            assert!(live.iter().any(|row| row.id == *id), "lost new UDP tracker");
+        }
+        if live.len() == survivors.len() {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "a late UDP tracker survived reload"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
     assert_eq!(before, worker.core);
-    let live = worker.api().connections()?.items;
-    assert_eq!(live.len(), survivors.len());
-    assert!(live.iter().all(|row| survivors.contains(&row.id)));
-    drop(keep_alive);
+    drop((retired, keep_alive));
     worker.reopen()?;
     Ok(())
 }

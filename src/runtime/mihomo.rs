@@ -561,6 +561,8 @@ struct Live {
     process: Process,
     config_file: Option<file::RuntimeFile>,
     forwards: Option<forwarding::Server>,
+    #[cfg(target_os = "macos")]
+    udp_activated: bool,
     retired: forwarding::Retired,
     records: Receiver<Record>,
     api: Controller,
@@ -614,6 +616,8 @@ impl Live {
             process,
             config_file,
             forwards: None,
+            #[cfg(target_os = "macos")]
+            udp_activated: false,
             retired: Default::default(),
             records,
             api,
@@ -773,6 +777,15 @@ impl Live {
 
     fn activate(&mut self) {
         if let Some(forwards) = &mut self.forwards {
+            #[cfg(target_os = "macos")]
+            {
+                // Mark the process before the IO thread can accept any packets.
+                self.udp_activated |= self
+                    .plan
+                    .net
+                    .active_forwards()
+                    .any(|f| f.protocol.transports().contains(&"udp"));
+            }
             forwards.activate();
         }
     }
@@ -1332,6 +1345,13 @@ impl Mihomo {
         let rebind = self.proxy.active() && !same_proxy(&prev, &next);
         let hot =
             !restart && !rebind && can_reload(&prev.net, &next.net) && prev.engine == next.engine;
+        // Mihomo can resolve a datagram's policy after the listener is gone,
+        // before it has a visible tracker. Even a later reload after a pause
+        // must not assign that name to an IPv4 UDP relay. The compiled YAML
+        // excludes our ephemeral listeners, so pause and retarget stay hot.
+        #[cfg(target_os = "macos")]
+        let hot =
+            hot && (!self.live.as_ref().is_some_and(|l| l.udp_activated) || prev.yaml == next.yaml);
         prev.capture_route(self.api()?)?;
         // An engine-only update keeps the same profile and all live overrides.
         // A real profile switch must never inherit another profile's choices.

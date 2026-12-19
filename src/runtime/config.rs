@@ -6,6 +6,8 @@ use serde_json::{Map, Value, json};
 use std::path::{Component, Path};
 
 mod forward_hosts;
+#[cfg(any(target_os = "macos", test))]
+mod macos_udp;
 
 #[derive(Clone)]
 pub struct Endpoints {
@@ -344,6 +346,10 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
             }),
             "转发代理名称无效。 · Invalid forwarding proxy name."
         );
+        #[cfg(target_os = "macos")]
+        if item.protocol.transports().contains(&"udp") {
+            macos_udp::check(map, item)?;
+        }
     }
     Ok(())
 }
@@ -465,7 +471,12 @@ mod tests {
         s.network.forwards[1].proxy = "unknown".into();
         assert!(compile_test(&s).is_err());
         let item = &mut s.network.forwards[1];
-        item.protocol = ForwardProtocol::Udp;
+        // A hostname with DNS enabled is a TCP-only direct destination on Darwin.
+        item.protocol = if cfg!(target_os = "macos") {
+            ForwardProtocol::Tcp
+        } else {
+            ForwardProtocol::Udp
+        };
         item.proxy.clear();
         item.target_host = "service.invalid".into();
         assert!(compile_test(&s).is_ok());
@@ -498,7 +509,11 @@ mod tests {
         s.network.dns_yaml = "listen: ':37124'".into();
         let item = PortForward {
             enabled: true,
-            protocol: ForwardProtocol::Both,
+            protocol: if cfg!(target_os = "macos") {
+                ForwardProtocol::Tcp
+            } else {
+                ForwardProtocol::Both
+            },
             local_port: 37122,
             target_host: "Api.Example.Invalid.".into(),
             target_port: 443,

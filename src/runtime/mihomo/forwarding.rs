@@ -23,7 +23,7 @@ use std::{
 };
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, TcpSocket, TcpStream, UdpSocket},
     runtime::Builder,
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinSet,
@@ -76,6 +76,22 @@ struct Gateway {
     used: AtomicBool,
 }
 
+// Mihomo's UDP loop detector compares the VLESS TCP peer's port with
+// outbound UDP ports. Reject a collision before sending a request. This
+// probe is best effort: another flow can open after the UDP bind closes.
+fn udp_source(ports: impl IntoIterator<Item = u16>) -> io::Result<TcpSocket> {
+    for port in ports {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind((LOCAL, port).into())?;
+        match std::net::UdpSocket::bind(socket.local_addr()?) {
+            Ok(_) => return Ok(socket),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::AddrInUse.into())
+}
+
 impl Gateway {
     fn new(port: u16, proxy: &str) -> Result<Self> {
         let user = Uuid::new_v4();
@@ -109,8 +125,13 @@ impl Gateway {
         })
     }
 
-    async fn connect(&self) -> Result<TlsStream<TcpStream>> {
-        let socket = TcpStream::connect((LOCAL, self.port)).await?;
+    async fn connect(&self, udp: bool) -> Result<TlsStream<TcpStream>> {
+        let addr = (LOCAL, self.port);
+        let socket = if udp {
+            udp_source([0; 16])?.connect(addr.into()).await?
+        } else {
+            TcpStream::connect(addr).await?
+        };
         socket.set_nodelay(true)?;
         let name = ServerName::IpAddress(IpAddr::V4(LOCAL).into());
         Ok(self.connector.connect(name, socket).await?)
@@ -186,7 +207,7 @@ impl Gateways {
         let mut checks = JoinSet::new();
         for gateway in self.policies.values() {
             let gateway = gateway.clone();
-            checks.spawn(async move { gateway.connect().await.map(drop) });
+            checks.spawn(async move { gateway.connect(false).await.map(drop) });
         }
         while let Some(result) = checks.join_next().await {
             result??;
@@ -269,6 +290,7 @@ impl Retired {
 struct Route {
     gateway: Arc<Gateway>,
     request: Vec<u8>,
+    udp: bool,
 }
 
 impl Route {
@@ -294,12 +316,16 @@ impl Route {
                 request.extend(host.as_bytes());
             }
         }
-        Ok(Self { gateway, request })
+        Ok(Self {
+            gateway,
+            request,
+            udp,
+        })
     }
 
     async fn open(&self) -> Result<TlsStream<TcpStream>> {
         timeout(CONNECT, async {
-            let mut stream = self.gateway.connect().await?;
+            let mut stream = self.gateway.connect(self.udp).await?;
             // Readiness probes never set this flag. After the thread is joined
             // it tells the owner exactly which listeners could have trackers.
             self.gateway.used.store(true, Ordering::Relaxed);

@@ -193,6 +193,9 @@ mod tests {
         let mut state = State::default();
         state.profiles[0].yaml = "proxy-groups:\n  - {name: Route, type: select, proxies: [REJECT, DIRECT]}\nrules: ['MATCH,Route']".into();
         state.network.mixed_port = unused(&state.network, 0)?;
+        #[cfg(target_os = "macos")]
+        let target = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0))?;
+        #[cfg(not(target_os = "macos"))]
         let target = UdpSocket::bind((LOCAL, 0))?;
         let client = UdpSocket::bind((LOCAL, 0))?;
         let port = unused(&state.network, 0)?;
@@ -200,7 +203,7 @@ mod tests {
             enabled: true,
             protocol: ForwardProtocol::Udp,
             local_port: port,
-            target_host: LOCAL.to_string(),
+            target_host: target.local_addr()?.ip().to_string(),
             target_port: target.local_addr()?.port(),
             proxy: String::new(),
         });

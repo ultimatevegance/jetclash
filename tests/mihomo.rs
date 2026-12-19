@@ -2,6 +2,8 @@
 //! ephemeral loopback fixture; this suite never touches system networking.
 #[path = "mihomo/privacy.rs"]
 mod privacy;
+#[path = "support/vless.rs"]
+mod vless;
 
 use anyhow::{Result, bail, ensure};
 use jetclash::{
@@ -11,11 +13,17 @@ use jetclash::{
 };
 use std::{
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket},
     time::Duration,
 };
 
 const HOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
+// Public forward listeners and their clients are IPv4 on every platform.
+// Use an IPv6 destination on Darwin to avoid dual-stack UDP reply collisions.
+#[cfg(target_os = "macos")]
+const UDP_TARGET: IpAddr = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+#[cfg(not(target_os = "macos"))]
+const UDP_TARGET: IpAddr = IpAddr::V4(HOST);
 
 #[test]
 fn jetclash_core_supervisor() -> Result<()> {
@@ -30,10 +38,14 @@ fn state() -> Result<State> {
 }
 
 fn socket_pair() -> Result<(TcpListener, UdpSocket, u16)> {
+    socket_pair_on(HOST.into())
+}
+
+fn socket_pair_on(host: IpAddr) -> Result<(TcpListener, UdpSocket, u16)> {
     for _ in 0..64 {
-        let tcp = TcpListener::bind((HOST, 0))?;
+        let tcp = TcpListener::bind((host, 0))?;
         let port = tcp.local_addr()?.port();
-        if let Ok(udp) = UdpSocket::bind((HOST, port)) {
+        if let Ok(udp) = UdpSocket::bind((host, port)) {
             return Ok((tcp, udp, port));
         }
     }
@@ -220,14 +232,14 @@ fn local_tcp_udp_forwarding_rolls_back_and_releases_both_sockets() -> Result<()>
     let mut core = Mihomo::new(root.path());
     core.start(&s)?;
     let before = core.status();
-    let (server, echo, target_port) = socket_pair()?;
+    let (server, echo, target_port) = socket_pair_on(UDP_TARGET)?;
     let (tcp, udp, port) = socket_pair()?;
     drop(tcp);
     s.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Tcp,
         local_port: port,
-        target_host: HOST.to_string(),
+        target_host: UDP_TARGET.to_string(),
         target_port,
         proxy: "DIRECT".into(),
     });
@@ -298,13 +310,13 @@ fn forwarding_pause_reclaims_udp_and_half_closed_tcp_only() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut s = state()?;
     let mut core = Mihomo::new(root.path());
-    let (tcp, udp, target_port) = socket_pair()?;
+    let (tcp, udp, target_port) = socket_pair_on(UDP_TARGET)?;
     let (local_tcp, local_udp, port) = socket_pair()?;
     s.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Both,
         local_port: port,
-        target_host: HOST.to_string(),
+        target_host: UDP_TARGET.to_string(),
         target_port,
         proxy: String::new(),
     });
@@ -581,7 +593,7 @@ fn forwarding_never_delivers_to_an_uncommitted_target() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut s = state()?;
     let mut core = Mihomo::new(root.path());
-    let (tcp, udp, target_port) = socket_pair()?;
+    let (tcp, udp, target_port) = socket_pair_on(UDP_TARGET)?;
     let (local_tcp, local_udp, port) = socket_pair()?;
     let sender = UdpSocket::bind((HOST, 0))?;
     core.start(&s)?;
@@ -590,7 +602,7 @@ fn forwarding_never_delivers_to_an_uncommitted_target() -> Result<()> {
         enabled: true,
         protocol: ForwardProtocol::Both,
         local_port: port,
-        target_host: HOST.to_string(),
+        target_host: UDP_TARGET.to_string(),
         target_port,
         proxy: "Route".into(),
     });
@@ -658,7 +670,7 @@ fn forwarding_oversized_udp_does_not_break_the_next_packet_or_change_the_peer() 
     let mut core = Mihomo::new(root.path());
     let (local, reserved, port) = socket_pair()?;
     let client = UdpSocket::bind((HOST, 0))?;
-    let echo = UdpSocket::bind((HOST, 0))?;
+    let echo = UdpSocket::bind((UDP_TARGET, 0))?;
     // Allow a large local datagram even on macOS, where the default UDP
     // send buffer may only accommodate 9216 bytes.
     socket2::SockRef::from(&client).set_send_buffer_size(128 * 1024)?;
@@ -669,7 +681,7 @@ fn forwarding_oversized_udp_does_not_break_the_next_packet_or_change_the_peer() 
         enabled: true,
         protocol: ForwardProtocol::Udp,
         local_port: port,
-        target_host: HOST.to_string(),
+        target_host: UDP_TARGET.to_string(),
         target_port: echo.local_addr()?.port(),
         proxy: "DIRECT".into(),
     });
@@ -699,15 +711,16 @@ fn forwarding_oversized_udp_does_not_break_the_next_packet_or_change_the_peer() 
 #[test]
 #[ignore = "requires the verified native Mihomo executable"]
 fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<()> {
+    use anyhow::Context;
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
     let mut s = state()?;
     let mut core = Mihomo::new(root.path());
     let client = UdpSocket::bind((HOST, 0))?;
     client.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let echo = UdpSocket::bind((HOST, 0))?;
+    let echo = UdpSocket::bind((UDP_TARGET, 0))?;
     echo.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let blocked = UdpSocket::bind((HOST, 0))?;
+    let blocked = UdpSocket::bind((UDP_TARGET, 0))?;
     let first = UdpSocket::bind((HOST, 0))?;
     let other = UdpSocket::bind((HOST, 0))?;
     let a = first.local_addr()?;
@@ -717,7 +730,7 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
             enabled: true,
             protocol: ForwardProtocol::Udp,
             local_port: local.port(),
-            target_host: HOST.to_string(),
+            target_host: UDP_TARGET.to_string(),
             target_port: target.local_addr()?.port(),
             proxy: policy.into(),
         });
@@ -728,10 +741,12 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
         server.set_read_timeout(Some(Duration::from_secs(3)))?;
         let mut buf = [0; 16];
         client.send_to(b"request", local)?;
-        let (len, peer) = server.recv_from(&mut buf)?;
+        let (len, peer) = server
+            .recv_from(&mut buf)
+            .context("request at UDP target")?;
         assert_eq!(&buf[..len], b"request");
         server.send_to(b"response", peer)?;
-        let (len, source) = client.recv_from(&mut buf)?;
+        let (len, source) = client.recv_from(&mut buf).context("UDP reply at client")?;
         assert_eq!(source, local);
         assert_eq!(&buf[..len], b"response");
         Ok(())
@@ -746,16 +761,16 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
         );
         Ok(())
     };
-    exchange(a, &echo)?;
+    exchange(a, &echo).context("first DIRECT exchange")?;
     reject()?;
-    exchange(a, &echo)?;
+    exchange(a, &echo).context("original DIRECT session after REJECT")?;
     s.network.forwards[1].proxy = "DIRECT".into();
     core.apply(&s, false, || Ok(()))?;
-    exchange(b, &blocked)?;
+    exchange(b, &blocked).context("second port switched to DIRECT")?;
     s.network.forwards[1].proxy = "REJECT".into();
     core.apply(&s, false, || Ok(()))?;
     reject()?;
-    exchange(a, &echo)?;
+    exchange(a, &echo).context("first port after restoring REJECT")?;
     core.stop()?;
     Ok(())
 }
@@ -811,3 +826,8 @@ fn bad_profiles_port_conflicts_and_commit_errors_restore_previous_route() -> Res
 
 #[path = "mihomo/udp.rs"]
 mod udp;
+#[cfg(target_os = "macos")]
+#[path = "mihomo/udp_interop.rs"]
+mod udp_interop;
+#[path = "mihomo/udp_stream.rs"]
+mod udp_stream;
