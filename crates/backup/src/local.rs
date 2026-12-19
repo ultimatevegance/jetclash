@@ -61,6 +61,19 @@ impl Local {
         // A scheduled job can overlap a synchronous pre-change snapshot.
         static WRITER: Mutex<()> = Mutex::new(());
         let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+        // A rejected runtime change can leave a perfectly good snapshot.
+        // Only reuse the latest automatic file, after checking its contents.
+        // A missing or damaged file must never count as protection.
+        if matches!(trigger, Automatic::PreChange)
+            && let Ok(entries) = self.list()
+            && let Some(last) = entries.iter().find(|item| automatic(&item.name))
+            && last.size == data.len() as u64
+            && self.get(&last.name).is_ok_and(|bytes| bytes == data)
+        {
+            return Ok(Snapshot {
+                entries: Ok(entries),
+            });
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
         let trigger = match trigger {
             Automatic::Scheduled => "auto-scheduled",

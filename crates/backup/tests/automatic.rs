@@ -1,6 +1,40 @@
 use jetclash_backup::{Automatic, Backups, Local};
 
 #[test]
+fn a_retried_edit_cannot_evict_older_recovery_points() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = Local::new(dir.path());
+    local.create_automatic(b"original", Automatic::Scheduled)?;
+    let saved = local
+        .create_automatic(b"current", Automatic::PreChange)?
+        .entries?;
+    for _ in 0..24 {
+        let entries = local
+            .create_automatic(b"current", Automatic::PreChange)?
+            .entries?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, saved[0].name);
+        assert_eq!(local.restore(&entries[1].name)?, b"original");
+    }
+    // A damaged or missing file can never stand in for a good backup.
+    std::fs::write(
+        dir.path().join(&saved[0].name),
+        vec![0; saved[0].size as usize],
+    )?;
+    let repaired = local
+        .create_automatic(b"current", Automatic::PreChange)?
+        .entries?;
+    assert_eq!(repaired.len(), 3);
+    assert_eq!(local.restore(&repaired[0].name)?, b"current");
+    // Separate scheduled ticks retain their own timestamps.
+    let scheduled = local
+        .create_automatic(b"current", Automatic::Scheduled)?
+        .entries?;
+    assert_eq!(scheduled.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn automatic_retention_is_shared_and_protects_unmarked_archives() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let local = Local::new(dir.path());

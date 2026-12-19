@@ -15,6 +15,9 @@ pub(super) fn encode(state: &[u8]) -> Result<Vec<u8>> {
         NAME,
         SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
+            // The filename carries the timestamp. Keep the ZIP reproducible
+            // for pre-change retry detection even with zip's time feature.
+            .last_modified_time(zip::DateTime::default())
             .unix_permissions(0o600),
     )?;
     zip.write_all(state)?;
