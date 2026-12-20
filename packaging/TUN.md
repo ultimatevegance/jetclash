@@ -1,0 +1,129 @@
+# JetClash TUN 打包与验收
+
+本页供维护者在受控环境中构建候选包。下面的命令和检查项不代表已有发行包或通过了实机验收。发布时使用经过复核的新版本、提交和标签，禁止复用已撤销的标签或二进制文件。
+
+## 构建输入与信任边界
+
+- 从同一份受信源码、锁文件及经过校验的引擎快照构建。使用 Python 3.11+，先运行 `python3 scripts/prepare-engines.py --verify`。构建、静态验证和分发签名分开进行；普通 CI 不接触发布凭据。
+- `python3 -m unittest discover -s packaging` 使用合成包和模拟的系统调用测试拒绝路径。通过测试不能证明操作系统授权、流量接管或异常恢复有效。
+- 只在隔离的签名环境使用发行身份。对最终分发字节计算摘要，使用受信渠道签名并验证来源。Linux 应通过签名的 APT 仓库元数据或可独立验证的签名清单绑定 `.deb` 摘要。与包一起下载的无签名校验和不足以建立信任。
+
+## macOS
+
+分别在 arm64、x86_64 原生环境构建，使用含 macOS 13+ SDK 的 Xcode。每个架构使用独立输出目录或工作树。
+
+开发构建：
+
+```sh
+python3 scripts/package-jetclash.py
+python3 scripts/verify-package.py
+```
+
+默认 ad-hoc 包使用 `ADHOC` 作为启动清单的团队占位值。它不能满足运行时十位 Team ID、Developer ID 和公证要求，不可用于注册 TUN。普通验证允许此类开发包。
+
+正式候选包使用受信环境提供的完整 `Developer ID Application: 名称 (十位团队标识)` 作为 `DEVELOPER_ID`。预检：
+
+```sh
+python3 scripts/package-jetclash.py --developer-id "$DEVELOPER_ID"
+python3 scripts/verify-package.py --developer-id "$DEVELOPER_ID"
+```
+
+先核对并签名 Mihomo，将签名前后的两个 SHA-256 同时编入 `jetclash-service` 和桌面程序，签名 `jetclash-service`，最后签应用。禁止递归重签。签名预检核对团队、时间戳、Hardened Runtime、权限、启动清单和两个程序的核心绑定。此时还没有完成公证验收。
+
+由发布维护者另行完成 Apple 公证，将票据附加到 `JetClash.app`。**附加后重新生成同架构 ZIP**，保留 `Contents/CodeResources` 票据、签名和文件模式。以下示例只重建 ZIP，在受控构建目录运行，`ARCH` 取 `arm64` 或 `x86_64`：
+
+```sh
+python3 - "$ARCH" <<'PY'
+import runpy, sys, tempfile
+from pathlib import Path
+arch = sys.argv[1]
+if arch not in ("arm64", "x86_64"):
+    raise SystemExit("invalid architecture")
+dist = Path("dist")
+with tempfile.TemporaryDirectory(dir=dist) as tmp:
+    archive = Path(tmp) / f"JetClash-macos-{arch}.zip"
+    runpy.run_path("scripts/package-jetclash.py")["archive"](dist / "JetClash.app", archive)
+    archive.replace(dist / archive.name)
+PY
+```
+
+正式包验收指令：
+
+```sh
+python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch "$ARCH"
+```
+
+验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。若另行分发 DMG，仍需单独核验最终镜像的签名、公证及其所含应用。
+
+实机验收须另在可还原的测试系统进行：将最终副本放入 `/Applications`，测试首次明确授权、拒绝和撤销、系统设置审批、升级后的双方重新验证、异常退出及网络恢复。静态检查不验证运行中对端的身份、用户会话或系统授权状态。
+
+### macOS 升级、修复与卸载
+
+`SMAppService` 注册的 LaunchDaemon 使用包内程序和清单。升级涉及 daemon 或清单时，先关闭 TUN、退出旧客户端，再将通过验证的新应用放到**原路径**。打开新版的“设置 → 网络与代理”，检查服务；若旧服务仍在运行，选择“修复服务”，完成系统批准后再次检查。修复只重新注册服务。开启 TUN 仍须用户单独确认。
+
+普通通道 `app.justus.JetClash.tun` 双向限定同包对端的 Developer ID 身份和 CDHash。旧 daemon 不能为新版提供设备或续租。显式修复和卸载使用独立的 `app.justus.JetClash.tun.maintenance` 通道；该通道只接受 `Maintain`。daemon 从原安装位置离线验证当前应用及嵌套代码，并将连接限定到该应用的 CDHash。应用仅信任本包 daemon 和下述经复核的历史 daemon。
+
+**维护历史身份：** 首次发布前 `crates/tun/native/macos/management.h` 的 `previousHelpers()` 为空。每次增加兼容版本前：
+
+1. 从受信归档取得该版本最终分发包，核对来源和签名清单里的 SHA-256，逐架构通过该版本的签名、公证和离线校验。确认旧版已实现维护通道、会话隔离及失联清理。
+2. 在隔离验收机上从验证后的最终副本读取 daemon 的 `CDHash=`，例如 `codesign --display --verbose=4 --arch "$ARCH" /Applications/JetClash.app/Contents/MacOS/jetclash-service`。记录架构、版本、包摘要、团队、标识和对应的 40 位小写十六进制 CDHash。它与文件 SHA-256 用途不同。
+3. 通过源码评审逐个加入 `previousHelpers()`，最多保留 16 项；失去信任的版本立即移除。禁止从下载响应、可写文件、运行中的旧服务或未公证的临时包自动学习身份。常规通道不引入任何历史例外。
+
+仅空闲且没有待清理资源的 daemon 可以签发维护锁。锁绑定当前连接，最长 20 秒；连接断开立即释放。发起注销前要求系统状态不变、回执完整、剩余时间超过 10 秒。等待异步注销最多 8 秒，回执缺失、失败或超时均不可继续注册。此时先重新检查系统实际状态；如已注销，重新走安装授权。等待批准或同意已撤销的注册可由用户明确卸载。若历史身份未被认可，在原位置用仍受信的原版先完成卸载，再更换应用。不能确认原版本可信时停止操作，保留现场。
+
+**签名环境验收记录：**
+
+- 在两套原生架构上分别检查同版本修复、经复核版本的同路径升级、不同安装位置、错误团队或摘要、旧版缺少维护通道。失败时确认没有发起网络操作或替换现有注册。
+- 用两个真实客户端验证活动会话阻止维护，维护期间第二次维护和新建网卡均被拒绝；断开持锁客户端、超时和注销中断后，重查服务状态并确认没有延迟注册。
+- 在隔离网络中分别核对接管前、接管中、关闭后和异常退出后的普通与 scoped DNS、IPv4/IPv6 路由、utun 状态和出口。普通 DNS 的临时默认解析器应优先于原默认解析器；更具体的私有域和接口专用解析器应保留。只记录合成目标和验收结论。外部网络变化时确认停止接管并保留外部配置。
+
+`NATIVE_TARGET=aarch64-apple-darwin python3 scripts/ci-native.py tun-native`（Intel 使用 `x86_64-apple-darwin`）只运行合成检查及单进程匿名 XPC 测试。测试签名只约束临时端点，不会注册系统服务，不能替代上述签名环境验收。
+
+## Windows x64
+
+使用原生 x64 MSVC 工具链、Windows SDK 的 x64 `fxc.exe`、LLVM 和 NASM。以 `GPUI_FXC_PATH` 指向编译器，在干净的原生构建目录中运行以下命令：
+
+```powershell
+py -3.12 scripts/prepare-engines.py --verify
+py -3.12 scripts/package-jetclash.py
+py -3.12 scripts/verify-package.py
+py -3.12 scripts/smoke-package.py
+```
+
+先构建 `jetclash-service.exe`，再把该文件的最终 SHA-256 编入 `jetclash.exe`。服务若要签名，必须在计算此摘要之前完成。验包时核对三个 PE 文件的架构、内置服务和核心摘要，以及 GeoData、许可和 ZIP 内容。跨平台调试链接的空着色器不能用于验收。普通冒烟测试只在临时目录运行回环代理，不调用 UAC、SCM 或 Wintun。
+
+在可还原的 Windows 测试机上，用管理员账户将**完整目录内容**复制到 `%ProgramFiles%\JetClash`。检查目录和文件的所有者与 ACL，普通用户仅有读取和执行权限。保留 `engines` 的相对位置。不要将用户可写的目录直接移动到此处并保留原权限。用原交互账户在本机控制台以普通权限启动客户端。
+
+1. 在「设置 → 网络」中检查服务。先取消 UAC，确认未安装；再批准安装，检查 `JetClashTun` 为按需启动的 LocalSystem 独立进程，授权绑定发起请求的普通用户。使用另一管理员凭据批准时仍要验证这一点。确认服务安装后没有启动 TUN。
+2. 分别验证普通目录、可写安装、错误服务摘要、同名外部服务、其他账户和断开的交互会话均被拒绝。不能覆盖外部服务。确认控制管道仅在本机可用，未授权账户无法使用。私有核心管道只允许 LocalSystem。
+3. 先测试同名设备、冲突地址和端口。拒绝时原代理、所选节点和路由应保留。单独确认开启后，核验 Wintun 名称及 GUID、MTU、地址、双栈路由和接口 Metric、实际 DNS 解析器。手工路由、DNS 注册和数据包劫持要分开验证。
+4. 在自动路由下切换严格路由，验证动态 WFP 过滤器及其撤销。测试 `mixed`、`system`、`gvisor` 和 `mips`；确认只清理属于本次会话私有目录的防火墙规则。无关规则必须原样保留。核验核心随 Job Object 关闭，活动会话阻止修复或卸载。
+5. 关闭 TUN，在原版仍可运行时卸载服务，退出后再更换目录，随后重新授权。另测原路径文件已更新时的服务修复、旧摘要和清理未确认的拒绝路径。确认服务、私有目录及相关网络资源清理后再删除程序目录。不要手动删除恢复记录来解除阻止。
+
+## 两平台共用验收
+
+- 仅使用合成配置、可还原的测试系统和封闭测试链路。安装前记录网卡、路由、DNS、系统代理、PAC 以及防火墙的基线。分别验证 IPv4 和双栈、TCP/UDP、代理链、规则、Fake IP、物理出口和 DNS 实际采用情况。测试开启和关闭自动路由，DNS 的自动模式在两种情况下分别选择 `hijack` 和 `disabled`。
+- 服务以系统权限运行固定的内置 Mihomo。客户端传递校验后的 JSON，包含连接所需的节点凭据。核验受保护的临时目录，检查磁盘配置的 TUN 始终关闭，停止后无凭据残留。对代理集执行首次缓存、手动和定时刷新、选择丢失、失败回滚及重开检查。
+- 分别在启动、准备完成、提交中、接管后及重载时终止桌面、核心或服务。测试授权撤销、租约断开、睡眠唤醒、网络环境变化及重启。对照基线检查清理，外部更改必须保留。丢失停止回执时，关闭并重开桌面仍须阻止自动重启。仅在明确停止并确认清理后才允许新实例启动。
+- 每次记录候选提交、最终包 SHA-256、系统与架构、实际操作及结果。禁止保存真实订阅、原始配置或私有网络日志。`scripts/ci-native.py service-core` 的隔离测试不覆盖真实系统接管。
+
+## Linux amd64
+
+便携 ZIP 不安装系统单元或授权工具，无法用于 TUN 提权。Debian 系统包单独构建，需原生 Linux amd64、Rust 工具链、binutils 和默认 Cargo 输出路径：
+
+```sh
+python3 scripts/package-deb.py
+python3 scripts/package-deb.py --verify
+dpkg-deb --info dist/JetClash-linux-amd64.deb
+dpkg-deb --contents dist/JetClash-linux-amd64.deb
+```
+
+`--verify` 使用同一构建环境中的受信 release 二进制、资源、维护脚本和源码重建规范编码，逐字节核验候选包，不解包执行。保留对应构建产物及压缩工具环境。它不能独立为陌生二进制背书。
+
+- 包管理器维护 `/usr/lib/jetclash` 下的应用、核心、资源、daemon 和授权工具，以及 `/usr/share/applications/app.justus.JetClash.desktop` 和 hicolor SVG 图标。启动器只调用普通客户端。系统单元在 `/usr/lib/systemd/system`；初装 `/etc/jetclash-tund` 为空。
+- **TUN 要求系统已启用并正在使用 systemd-resolved 解析 DNS**。包只将其列为 `Suggests`，不代为启用、切换 DNS 或改写 `/etc/resolv.conf`。另需 Linux 6.5+、systemd、polkit 桌面认证代理、iproute2 和可用的 `/dev/net/tun`。具体限制见 [Linux 后端约定](../crates/tun/native/linux/README.md)。
+- 初装仅启用并启动 `jetclash-tund.path`。用户在应用中明确授权后，监视器依据授权记录触发 `.service`。维护脚本不直接启动 daemon，不写授权记录。
+- 升级前校验文件归属、权限、摘要和单元来源，先停监视器，再停服务，保留已核验的启用链接和授权。若旧 `prerm` 失败，新 `prerm failed-upgrade` 返回失败，要求 dpkg 回滚；旧 `postinst abort-upgrade` 按旧版摘要和实际单元重新检查，仅恢复原先已启用的监视器。遇到文件、链接、覆盖配置或单元冲突时停止，保留现场。不要强制覆盖或手动启动服务绕过检查。
+- 卸包时停止监视器，撤销经验证的本包授权，再停本包服务并移除对应启用链接。陌生授权目录内容会阻止操作。
+
+在隔离的 Linux 虚拟机内另验首次安装无授权、无 resolved 时普通客户端可用、授权取消、用户隔离、升级中断与回滚、单元冲突、卸载及重启。用合成网络检查 DNS、路由和接口在停止、超时和异常退出后恢复，确认其他服务和文件未受影响。不要在维护者主机或真实用户网络执行这些试验。

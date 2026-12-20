@@ -19,7 +19,13 @@ JetClash strips `dns.listen` from the profile. An enabled override also drops an
 - Use a specific local IPv4 or bracketed IPv6 address and a nonzero port. Hostnames, wildcards, multicast, broadcast, scoped IPv6 and IPv4-mapped IPv6 addresses are rejected. LAN sharing must be on for non-loopback addresses, which can expose DNS to other devices.
 - Reserve the port for both TCP and UDP. Avoid proxy, controller and forwarding port conflicts. Remove advanced inbound listeners and tunnels. On macOS, Windows and Linux, JetClash checks that the local core owns both sockets at the exact address. This check sends no DNS queries.
 - Changing an active listener address or its `listen-routing-mark` restarts the local core and interrupts its connections. JetClash ignores socket marks from subscriptions. If you need a mark on Linux, specify it alongside the listener in your local settings.
-- Remove the listener before using the exclusive service. Use the local core with TUN off. See [service and TUN limitations](../README.md#local-access-and-system-privileges).
+- Turn off TUN before a change that requires a restart. With TUN active, use an independent upstream resolver. Avoid `system`, `dhcp://`, the system stub, the local listener itself and the TUN address pools. These can send a lookup back to the same resolver.
 - [Direct UDP forwarding on macOS](port-forwarding.md#udp-on-macos) requires a native IPv6 target with Mihomo DNS and sniffing both off. Removing `listen` alone leaves DNS resolution enabled if the override is on.
 
 **Backup restore** removes DNS listeners from Advanced YAML and pauses enabled overrides containing a listener, including those on inactive profiles. Review the saved address and port on this computer before enabling each override again.
+
+## TUN and the system resolver
+
+In a [managed TUN session](../README.md#local-access-and-system-privileges) on macOS or Windows, **Automatic** DNS selects `hijack` with automatic routing and `disabled` otherwise. Disabling system DNS registration leaves the adapter’s packet interception settings separate. Review both **DNS mode** and **DNS hijack**.
+
+The adapter uses `198.18.0.1/30` and, for dual stack, `fdfe:dcba:9876::1/126`. The corresponding resolver addresses are `198.18.0.2` and `fdfe:dcba:9876::2`. Keep the default Fake IP pools (`198.18.0.1/16` and `fdfe:dcba:9876::1/64`). More specific private domains and applications with independent resolvers may follow other paths. On Linux the existing systemd-resolved stub must already be active. JetClash leaves `/etc/resolv.conf` in place.

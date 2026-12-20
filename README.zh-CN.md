@@ -41,9 +41,10 @@ JetClash 是用 Rust 和 GPUI 开发的独立桌面代理客户端。你可以�
 - **[端口转发](docs/port-forwarding.md)：** 在「设置 → 网络与代理 → 端口转发」中添加 TCP 或 UDP 转发，指定固定的目标主机和端口。新增和恢复的条目默认暂停。启用前请核对目标：仅监听 `127.0.0.1`，本机任何进程都能使用。选择节点时请检查 [UDP 传输兼容性](docs/port-forwarding.md#choosing-a-udp-proxy)。[macOS 上的 UDP 转发](docs/port-forwarding.md#udp-on-macos)需要指定支持的 TCP 传输节点，或直连原生 IPv6 地址。
 - **备份：** 新建的本地和 WebDAV 备份会排除应用的控制器密钥，恢复时保留本机现有密钥。备份仍包含订阅链接、节点凭据和原始 YAML，请妥善保管。
 - **访问控制：** 控制器密钥用于验证 Mihomo API 请求，不能限制对代理端口或本地转发端口的访问。
-- **服务与 TUN：** 建议使用本地内核并关闭 TUN。macOS 本地内核无法启用 TUN。启用 TUN 需要系统权限。各平台均未验证 TUN 的实际流量路由和 DNS 行为。
-  - JetClash 不提供特权服务的安装、修复或卸载功能，尚未验证任何服务发行包。macOS 和 Linux 上的独占会话为实验性功能，尚未验证。即使启动失败，也可能停止其他应用的内核并清除其系统代理。
-  - Windows 仅支持手动检查服务协议。macOS 和 Linux 会先检查[受保护的内核安装](crates/service/README.md#packaging)。协议兼容并不能证明服务能启动可信内核或接管流量。
+- **TUN（待系统验收）：** 请以普通用户身份运行 JetClash。先由管理员授权安装 JetClash 服务，再从概览、托盘或快捷键单独确认接管流量。macOS 和 Windows 开启 TUN 后，服务会以系统权限运行内置 Mihomo。虚拟网卡、路由和 DNS 变更可能影响本机其他用户。
+  - 在「设置 → 网络与代理 → JetClash TUN 服务」点击「检查」，按当前状态安装、修复或卸载。停止内核会结束本次接管，服务授权保留至主动撤销。下次启动内核时 TUN 仍然关闭。
+  - **配置：** 只使用可信配置。文件或 HTTPS 代理集请先在普通代理模式下刷新缓存。JetClash 会先检查节点，再交给服务。加密代理集或指定了独立下载代理的代理集请使用普通模式。
+  - **验证范围：** macOS 13 及以上要求应用通过 Developer ID 签名和公证、放入 `/Applications` 并获得系统批准。Windows 要求受保护的 `%ProgramFiles%\JetClash` 安装目录和 UAC 授权。两平台的实际安装、接管和恢复仍待隔离验收。详见[打包与验收说明](packaging/TUN.md)。
 
 ## 从源码构建
 

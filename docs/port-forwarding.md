@@ -42,7 +42,7 @@ Cleanup is best effort. An unusually long dial, an unavailable controller, or a 
 - Choose a port free of other listeners, including JetClash proxy, DNS, controller and forwarding ports. For TCP/UDP, both transports must be available.
 - If a local app continuously sends UDP traffic during a change, stop sending, then try again. JetClash can refuse to activate a forward if it cannot clear the old queue.
 - Avoid loops. JetClash rejects direct references to its own listeners via `localhost` or a loopback IP. Validation does no DNS lookups. Mihomo resolves domain names at runtime, so check that changing DNS records cannot route traffic back to a listener.
-- Pause active forwards before using advanced `inbounds` or `tunnels`, allowing sniffing to override the destination, or starting an exclusive service session.
+- Pause active forwards before using advanced `inbounds` or `tunnels` or allowing sniffing to override the destination. With TUN active, turn it off first if a configuration change requires a core restart.
 
 ## UDP and resource limits
 

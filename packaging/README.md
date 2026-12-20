@@ -1,4 +1,4 @@
-# JetClash portable builds
+# JetClash desktop builds
 
 Run from the repository root on the target OS and CPU with Python 3.11+,
 Rust/Cargo 1.100+, the project's native build dependencies and `assets/mark.svg`.
@@ -51,12 +51,23 @@ directory. Extract the complete directory, retaining Unix executable modes.
 | Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-linux-<arch>.zip` |
 | Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-windows-<arch>.zip` |
 
-macOS places `jetclash` and the single `mihomo` in `Contents/MacOS`.
+macOS places `jetclash`, `mihomo` and `jetclash-service` in `Contents/MacOS`
+and the service manifest in `Contents/Library/LaunchDaemons`.
 `Contents/Resources/engines` holds `Country.mmdb`, `geoip.dat`, `geosite.dat`,
 `MIHOMO-LICENSE` and `META-RULES-DAT-LICENSE`. On Windows and Linux,
 `engines/` next to the main executable contains these files and Mihomo.
-Native system libraries remain prerequisites. The portable directories
-do not provision the privileged service.
+Native system libraries remain prerequisites. Windows includes
+`jetclash-service.exe` next to `jetclash.exe`. Build the service first:
+the desktop embeds the SHA-256 of the exact service executable. Changing the
+helper, including its signature, requires rebuilding and rechecking the desktop.
+For TUN, install the complete verified directory as `%ProgramFiles%\JetClash`
+with administrator ownership and standard users limited to read and execute.
+Start the desktop without elevation. Installing the service requires UAC
+approval. The [acceptance checklist](TUN.md) covers system integration.
+The Linux ZIP cannot request privileged setup. On a native Linux amd64
+builder, `python3 scripts/package-deb.py` creates the separate system package
+`dist/JetClash-linux-amd64.deb`. Check it with `python3 scripts/package-deb.py
+--verify`. Package installation leaves the TUN grant empty.
 
 The app license and notices are at `Contents/Resources` on macOS or the
 portable directory root elsewhere. Root and asset license/notice text files,
@@ -94,22 +105,22 @@ Local builds use ad-hoc signing with no timestamp. If `codesign --verify
 script checks the core's SHA-256 again after signing JetClash and fails if
 the preserved payload changed. If the nested signature fails verification,
 the script signs the verified staged copy ad hoc. To explicitly use an
-existing Developer ID Application identity instead:
+existing Developer ID Application identity:
 
 ```sh
-python3 scripts/package-jetclash.py --developer-id 'Developer ID Application: Example Name (TEAMID)'
+python3 scripts/package-jetclash.py --developer-id "$DEVELOPER_ID"
 ```
 
 This option uses Keychain credentials, hardened runtime and Apple's secure
-timestamp service. It re-signs the nested executable first. For either
-signing mode, packaging verifies the original upstream payload, verifies
-the nested signature, then builds JetClash with the upstream and final
-Mihomo SHA-256 digests embedded in the service adapter. Packaging fails if
-the sealed executable lacks the matching pin or app signing changes Mihomo.
-Rebuild the package to change the nested signature. Service use also
-requires the fixed trusted installation path and permissions described in
-[the service guide](../crates/service/README.md); building under `dist/`
-does not satisfy those requirements.
+timestamp service. Packaging checks the upstream payload, signs the core,
+then builds both the service and desktop with the upstream and final
+Mihomo SHA-256 digests. The service is signed before the app. Packaging
+fails if either executable lacks the matching pin or signing changes a
+previously sealed executable.
+Rebuild the package to change the nested signature. TUN registration requires
+macOS 13+, an approved Developer ID signed and notarized copy in `/Applications`
+and system approval. Ad-hoc builds cannot register the daemon. Follow the
+[service packaging and acceptance checklist](TUN.md) before distribution.
 
 `Info.plist` declares `app.justus.JetClash`, URL schemes `jetclash`,
 `clash-verge`, `clash` and alternate viewer support for `.yaml` and `.yml`.
@@ -132,14 +143,16 @@ to check another output directory. It reads the ZIP without extracting
 it, compares entries, bytes and modes with the staged files, and checks
 the expected layout, notices, licenses and complete Geo snapshot.
 Linux and Windows also check the SVG, upstream Mihomo digest and the
-ELF64 or PE32+ machine architecture of both JetClash and Mihomo.
+ELF64 or PE32+ machine architecture of both JetClash and Mihomo. On Windows,
+it also checks the service architecture and desktop's embedded service hash.
 
-On macOS it checks both Mach-O architectures, the bundle metadata against
-`Cargo.toml` and the packaging script, ICNS decoding, strict core and app
-signatures, and the embedded upstream and signed Mihomo hashes. A re-signed
+On macOS it checks the app, core and daemon architectures, the bundle metadata
+against `Cargo.toml` and the packaging script, the launch manifest, ICNS
+decoding, strict signatures and the embedded upstream and signed Mihomo hashes. A re-signed
 core depends on the upstream verification performed before signing.
-This check accepts ad-hoc signatures; it does not establish publisher
-identity, notarization or Gatekeeper approval. No packaged code is run.
+The default check accepts ad-hoc signatures. For a signed release candidate,
+verify the stapled ticket and offline identities using `--release --developer-id
+"$DEVELOPER_ID"`. No packaged code is run during static verification.
 
 For a trusted package, `python3 scripts/smoke-package.py` repeats the
 static verification, extracts the ZIP into a fresh temporary directory,
@@ -197,9 +210,11 @@ its artifacts. Before approving a new release, verify helper installation,
 administrator approval and denial, TUN routing and DNS, shutdown and crash
 recovery, repair and removal in isolated test environments on the target OSes.
 
-1. Review the new version and release notes on `main`. Manually run
-   **Native CI and release** on that commit to test packaging and checksum
-   generation. A manual run does not publish.
+1. Review the new version and release notes. Run **Native CI and release**
+   manually on the candidate branch. Choose `check` for native tests or
+   `package` to also build, verify, smoke-test and hash each package on
+   its runner. Neither mode uploads packages. `assemble` additionally retains
+   CI artifacts for seven days. Manual runs cannot publish a release.
 2. After approval, pin the new version in the workflow's tag filter and
    publisher `RELEASE_REF`, rerun the checks, then tag the tested commit.
    Only that tag push triggers publication. Keep `scripts/release-assets.py`
@@ -212,6 +227,6 @@ recovery, repair and removal in isolated test environments on the target OSes.
    independent work. With the maintainer's approval, delete only that
    draft in GitHub Releases, keeping the tested tag, then rerun the failed
    publication job. Never delete or overwrite a public release as a retry.
-4. Confirm that the public release has six application downloads,
+4. Confirm that the public release has seven application downloads,
    `JetClash-engine-sources.tar.gz` and `SHA256SUMS.txt`. Only then enable
    downloads in the site generator, regenerate all pages and verify the links.

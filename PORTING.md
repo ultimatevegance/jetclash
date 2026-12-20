@@ -78,15 +78,19 @@ The desktop code handles tray actions, global shortcuts, autostart, single-insta
 
 | Platform | Implemented interfaces | Acceptance boundary |
 | --- | --- | --- |
-| macOS | SystemConfiguration proxy and PAC settings, Keychain, Unix service sessions. Enabling TUN requires a trusted service. | Native UI checks cover ARM64. Intel desktop behavior, live proxy/PAC changes, Keychain, TUN and exclusive service operation remain unverified. |
-| Windows | WinINet LAN proxy and PAC settings, current-user autostart, Windows credential storage and service status probe. WinHTTP is outside the adapter. | The full desktop session remains unverified. Exclusive service sessions are unavailable. Ordinary TUN depends on adapter availability and permissions. |
-| Linux | GNOME proxy and PAC settings through system Python and GIO, Secret Service, StatusNotifierItem tray and Unix service sessions. The tray has no menu-bar speed title. | Check the desktop session, tray host, shortcut support and TUN permissions separately. GNOME settings cover only that backend. |
+| macOS | SystemConfiguration proxy and PAC settings, Keychain. On macOS 13+, a dedicated `SMAppService` LaunchDaemon, authenticated XPC and a `utun` device. | ARM64 UI tests use simulated service replies. Anonymous XPC tests and synthetic route and resolver fixtures pass. Developer ID signing, notarization, approval, upgrade, live routing and recovery need isolated tests on both architectures. Live proxy/PAC changes and Keychain also need verification. |
+| Windows | WinINet LAN proxy and PAC settings, current-user autostart and Windows credential storage. TUN uses UAC, a demand-start LocalSystem service, a local named pipe and Wintun. WinHTTP is outside the adapter. | Native UAC, interactive user binding, Wintun, routing, DNS, strict-route filters, firewall cleanup and recovery need isolated acceptance. A saved setting cannot authorize a virtual adapter. |
+| Linux | GNOME proxy and PAC settings through system Python and GIO, Secret Service, StatusNotifierItem tray. TUN needs a protected system package, systemd, polkit, resolved and Linux 6.5+. | Isolated Ubuntu x86-64 guests exercised administrator approval and denial, the native GPUI window, tray and shortcut, dual-stack routing, DNS and failure recovery. Check GPU driver compatibility and the target desktop separately. The portable ZIP cannot authorize TUN. |
 
 Proxy restoration logic tracks the settings JetClash changed. Test ownership, external changes and crash recovery on a disposable system before accepting takeover. A loopback PAC response alone cannot establish that the desktop uses it.
 
-The controller bearer token authenticates API requests. Proxy listener access and service ownership are separate. The [service adapter](crates/service/README.md) uses `clash_verge_service_ipc` v2.6.1. Portable builds do not install privileged services. Manual diagnostics check the fixed engine installation first on Unix and send only a version query without owner credentials. A compatible reply leaves ownership, idle state and TUN unverified. Windows supports only this protocol check.
+The desktop and ordinary Mihomo run as the current standard user. The ordinary controller bearer token, proxy listener access and system service authorization are separate. On macOS and Windows, the [JetClash service](crates/tun/src/service/main.rs) starts the bundled Mihomo under its own system account. It validates the effective JSON document, including node credentials, and stages it in a private session directory. It accepts neither a caller-selected executable nor a profile path. The private controller uses a Unix socket or a LocalSystem-only named pipe. The desktop can perform a limited set of controller operations through the service.
 
-Exclusive start on macOS and Linux requires a compatible installed service, a trusted socket, the pinned packaged Mihomo v1.19.35 and fresh confirmation. **Starting can stop another active core, clear its system proxy and interrupt connections even if startup fails.** Ordinary core updates do not replace this privileged payload. TUN activation checks the controller's reported state; missing or conflicting status fails verification. Actual interface creation, routing, DNS behavior and cleanup require live tests.
+Installation and repair leave TUN off. After a separate confirmation, the service checks for conflicts while the ordinary core is still running. The replacement starts with TUN disabled. JetClash verifies the controller, listeners and route selections before committing the session, then compares the resulting network state with the requested adapter policy. A lease binds the session to the desktop. A missing cleanup receipt blocks another launch until an explicit stop and recovery check succeeds. Turn TUN off before changing adapters, restarting or switching core versions. Linux uses a separate helper that hands a device descriptor to a standard-user core. See the [packaging and acceptance checklist](packaging/TUN.md).
+
+For managed macOS and Windows sessions, the desktop reads file and HTTPS proxy providers from the user cache or an inline fallback. An empty cache without a fallback requires an initial refresh in ordinary mode. Later HTTPS requests use the running mixed listener, same-origin redirects and restricted headers. The desktop validates a complete batch of inline nodes, reloads once and verifies group choices before publishing downloaded caches. File changes are detected by modification time. Limits: 64 dynamic providers, 8 MiB per input and a 32 MiB aggregate budget. Encrypted sources, named download proxies, external key files and expression-based overrides are unsupported in this mode. Approved rule-library snapshots are inlined; separate HTTPS rule providers can use the core’s private cache.
+
+The Linux network tests used synthetic destinations on a closed virtual link. The GUI tests used X11 and a GNOME authentication agent. In-process software rendering with anonymous executable mappings prevented activation; the same session could still revoke access. A separate renderer using Mesa Venus allowed the full workflow to run. These tests do not establish general hardware, desktop or distribution support.
 
 ## Reproduce offline
 
@@ -112,7 +116,7 @@ cargo test --locked --offline --lib rules::tests::library_real_core_preserves_la
 cargo test --locked --offline --test worker_flow -- --ignored --test-threads=1
 ```
 
-These tests launch real child processes with temporary state. Local listeners and synthetic profiles exercise forwarding, reload, rule recovery, subscription responses and restore. The worker's stale exclusive confirmation case must fail before any service call. These commands do not authorize system proxy changes, TUN or service takeover. Avoid a blanket `--ignored` run: other targets include public network checks.
+These tests launch real child processes with temporary state. Local listeners and synthetic profiles exercise forwarding, reload, rule recovery, subscription responses and restore. The worker's stale TUN confirmation case must fail before any service call. These commands do not authorize system proxy changes, TUN or service installation. Avoid a blanket `--ignored` run: other targets include public network checks.
 
 ### 3. Native UI with synthetic data
 
@@ -122,9 +126,12 @@ Use a graphical session, Python 3 and the same local engine assets. The driver e
 cargo build --locked --offline --features ui-driver
 python3 scripts/verify-ui.py --lang en
 python3 scripts/verify-rule-impact.py --lang en
+python3 scripts/verify-tun-ui.py --all
 ```
 
 `verify-rule-impact.py` uses a disposable core and synthetic lists to compare real loopback connections before and after apply. It checks that unauthenticated controller reads fail. This check covers neither proxy listener access nor privileged service authorization.
+
+On macOS, `verify-tun-ui.py` drives confirmation, cancellation, approval, repair and removal dialogs in 13 languages using in-memory service replies. It cannot register a daemon, authorize an account or create a device.
 
 `verify-ui.py` starts the native debug application with a temporary `JETCLASH_HOME`, local subscription and echo servers, and simulated update checks. A disposable socket reserves a random loopback port for the first launch to test conflict handling. The driver reopens the app to check saved preferences. Screenshots remain in `target/ui/en/` after temporary state is removed. Add `--narrow` or `--themes` for extra coverage. `--extended` exercises the offline rule preview, profile selection, quick switching, dashboard cards, settings dialogs and connection overview. The captured surface excludes the desktop compositor and native titlebar controls.
 
