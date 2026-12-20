@@ -3,6 +3,14 @@ use gpui_kit::base::motion::transition;
 use gpui_kit::component::tooltip::Tooltip;
 use jetclash::data::DesignTheme;
 
+const EXPANDED_MIN: f32 = 172.;
+const MAC_CONTROLS: f32 = 88.;
+
+// AppKit places the traffic lights on the left even when the sidebar is on the right.
+fn sidebar_has_window_controls() -> bool {
+    cfg!(target_os = "macos") && !i18n::rtl()
+}
+
 pub(super) struct Notice {
     pub value: String,
     pub error: bool,
@@ -278,7 +286,7 @@ impl JetClash {
             .on_click(cx.listener(move |app, _, w, cx| app.navigate(page, w, cx)))
     }
     fn sidebar(&self, width: f32, short: bool, p: Palette, cx: &Context<Self>) -> Div {
-        let small = width < 152.;
+        let small = width < EXPANDED_MIN;
         let prefs = self.display_preferences();
         let pages = order(prefs);
         // A section label occupies the fourth position in the measured stack.
@@ -317,40 +325,26 @@ impl JetClash {
                 col()
                     .gap(px(2.))
                     .child(self.nav_button(Watch::Settings, small, p, cx))
-                    .child(self.version_button(small, p, cx)),
+                    .child(self.version_button(small, width < 200., p, cx)),
             );
-        let native_buttons = cfg!(target_os = "macos") && !i18n::rtl();
-        let stacked = native_buttons && width < 196.;
-        let brand = row()
-            .h(px(if stacked { 42. } else { 56. }))
+        let native_buttons = sidebar_has_window_controls();
+        let tools = row()
+            .h(px(52.))
+            .mb(px(8.))
             .flex_shrink_0()
-            .when(native_buttons && !stacked, |s| {
-                s.child(drag_bar().w(px(73.)).h_full())
-            })
-            .when(!native_buttons || stacked, |s| s.px(px(8.)))
             .when(small, |s| s.justify_center())
             .when(i18n::rtl(), |s| s.flex_row_reverse())
-            .child(
-                p.hit("brand", t("关于 JetClash", "About JetClash"))
-                    .gap(px(8.))
-                    .rounded(px(p.radius.row))
-                    .when(i18n::rtl(), |s| s.flex_row_reverse())
-                    .child(art(Art::Mark, 24.))
-                    .when(!small, |s| {
-                        s.child(text("JetClash", 14., p.ink).font_weight(FontWeight::MEDIUM))
-                    })
-                    .on_click(cx.listener(|app, _, w, cx| app.about(w, cx))),
-            )
-            .when(!small, |s| s.child(drag_bar().flex_1().h_full()))
-            .when(
-                !small && (width >= 220. || stacked || !native_buttons),
-                |s| {
-                    s.child(
-                        tool("find-proxy", t("搜索节点", "Find proxies"), Icon::Search, p)
-                            .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
-                    )
-                },
-            );
+            .when(!native_buttons, |s| s.child(self.sidebar_toggle(p, cx)))
+            .when(native_buttons && !small, |s| s.pr(px(36.)))
+            .when(!small || native_buttons, |s| {
+                s.child(drag_bar().flex_1().h_full())
+            })
+            .when(!small, |s| {
+                s.child(
+                    tool("find-proxy", t("搜索节点", "Find proxies"), Icon::Search, p)
+                        .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
+                )
+            });
         col()
             .h_full()
             .w(px(width))
@@ -361,8 +355,7 @@ impl JetClash {
             .when(i18n::rtl(), |s| s.border_l_1())
             .when(!i18n::rtl(), |s| s.border_r_1())
             .border_color(p.line)
-            .when(stacked, |s| s.child(drag_bar().h(px(36.)).flex_shrink_0()))
-            .child(brand.mb(px(4.)))
+            .child(tools)
             .child(scroll("navigation").child(nav))
             .child(menu)
     }
@@ -495,15 +488,19 @@ impl JetClash {
                 |s| s.child(shortcut("F", p)),
             )
     }
-    fn header(&self, p: Palette, width: f32, pad: f32, cx: &Context<Self>) -> Div {
-        let page = self.page;
-        let collapsed = self.display_preferences().collapsed;
-        let label = if collapsed {
+    fn sidebar_toggle(&self, p: Palette, cx: &Context<Self>) -> Button {
+        let label = if self.display_preferences().collapsed {
             t("展开侧栏", "Expand sidebar")
         } else {
             t("收起侧栏", "Collapse sidebar")
         };
+        tool("collapse", label, Icon::Collapse, p)
+            .on_click(cx.listener(|app, _, _, cx| app.toggle_sidebar(cx)))
+    }
+    fn header(&self, p: Palette, width: f32, pad: f32, side: f32, cx: &Context<Self>) -> Div {
+        let page = self.page;
         row()
+            .relative()
             .h(px(49.))
             .border_b_1()
             .border_color(p.line)
@@ -512,17 +509,24 @@ impl JetClash {
             })
             .flex_shrink_0()
             .gap(px(12.))
-            .pl(px(8.))
-            .pr(px(pad))
+            .px(px(pad))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
-            .when(i18n::rtl(), |s| {
-                s.pr(px(8.))
-                    .pl(px(if cfg!(target_os = "macos") { 88. } else { pad }))
+            .when(cfg!(target_os = "macos") && i18n::rtl(), |s| {
+                s.pl(px(MAC_CONTROLS))
             })
-            .child(
-                tool("collapse", label, Icon::Collapse, p)
-                    .on_click(cx.listener(|app, _, _, cx| app.toggle_sidebar(cx))),
-            )
+            .when(sidebar_has_window_controls(), |s| {
+                // Follow the divider until reaching the traffic lights, then
+                // stay put as the divider glides underneath the button.
+                let left = (-45_f32).max(MAC_CONTROLS + 8. - side);
+                s.pl(px(pad.max(left + 44.))).child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(10.))
+                        .occlude()
+                        .child(self.sidebar_toggle(p, cx)),
+                )
+            })
             .child(
                 drag_bar()
                     .flex()
@@ -537,7 +541,7 @@ impl JetClash {
                             .truncate(),
                     ),
             )
-            .when(page == Watch::Home && (collapsed || width < 800.), |s| {
+            .when(page == Watch::Home && side < EXPANDED_MIN, |s| {
                 s.child(
                     p.hit("quick-search", t("搜索节点", "Find proxies"))
                         .gap(px(10.))
@@ -724,9 +728,9 @@ impl Render for JetClash {
             w,
             cx,
         );
-        let expanded = (width * 0.4 - 176.).clamp(172., 240.);
-        let compact = if cfg!(target_os = "macos") && !i18n::rtl() {
-            88.
+        let expanded = (width * 0.4 - 176.).clamp(EXPANDED_MIN, 240.);
+        let compact = if sidebar_has_window_controls() {
+            MAC_CONTROLS
         } else {
             64.
         };
@@ -872,7 +876,7 @@ impl Render for JetClash {
                     .min_w_0()
                     .h_full()
                     .bg(p.main)
-                    .child(self.header(p, area, pad, cx))
+                    .child(self.header(p, area, pad, side, cx))
                     .child(
                         col()
                             .flex_1()

@@ -290,6 +290,51 @@ def launch_preferences(app, enabled):
         app.close_modal()
 
 
+def sidebar(app, collapsed):
+    """Check both layouts against the space reserved for native window controls."""
+    assert app.preferences()["collapsed"] is collapsed
+    about = app.element("about-app")
+    settings = app.element("settings")["bounds"]
+    assert "JetClash" in about["label"]
+    assert about["bounds"]["y"] >= settings["y"] + settings["height"]
+    assert about["bounds"]["x"] == settings["x"]
+    app.element("brand", False)
+    app.element("find-proxy", not collapsed)
+    app.element("quick-search", collapsed)
+    search_key = "quick-search" if collapsed else "find-proxy"
+    search = app.element(search_key)["bounds"]
+    toggle = app.element("collapse")["bounds"]
+    left, right = sorted((search, toggle), key=lambda b: b["x"])
+    assert left["x"] + left["width"] <= right["x"]
+    if sys.platform == "darwin":
+        assert left["x"] >= 88
+    app.click(search_key)
+    app.run("wait 350")
+    assert app.fields()
+    app.close_modal()
+    assert not app.fields()
+
+
+def sidebar_shortcuts(app):
+    modifier = "cmd" if sys.platform == "darwin" else "ctrl"
+    app.run(f"key {modifier}-b")
+    for delay in (30, 60, 80, 180):
+        app.run(f"wait {delay}")
+        button = app.element("collapse")["bounds"]
+        assert button["width"] >= 32 and button["height"] >= 32
+        if sys.platform == "darwin":
+            assert button["x"] >= 88
+    sidebar(app, True)
+    app.run(f"key {modifier}-k")
+    app.run("wait 350")
+    assert app.fields()
+    app.close_modal()
+    app.run(f"key {modifier}-b")
+    app.run("wait 350")
+    assert not app.preferences()["collapsed"]
+    app.element("find-proxy")
+
+
 def about(app, prefix=""):
     version = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
     assert app.element("about-app")["label"].endswith(f"v{version}")
@@ -1072,9 +1117,13 @@ def smoke(app, server, sink, seconds, themes, narrow, extended=False):
         dashboard_cards(app, server)
     with traffic(mixed, sink.server_address[1]):
         app.shot("mouve", seconds * 1000)
+        sidebar(app, False)
         app.click("collapse")
         app.shot("collapsed")
-        app.element("about-app")
+        sidebar(app, True)
+        app.click("about-app")
+        app.wait_visible("check-version")
+        app.close_modal()
         app.click("collapse")
         app.run("wait 320")
         for key in PAGES:
@@ -1101,6 +1150,8 @@ def smoke(app, server, sink, seconds, themes, narrow, extended=False):
                 app.click(key)
                 app.shot(f"narrow-{key}")
                 assert app.element(key)["selected"], key
+            sidebar(app, False)
+            sidebar_shortcuts(app)
             about(app, "narrow-")
     app.click("logs")
     app.click("pause-logs")

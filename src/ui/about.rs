@@ -127,12 +127,18 @@ fn diagnostic_versions(core: &CoreStatus, selected: Option<&update::Status>) -> 
 }
 
 impl JetClash {
-    pub(super) fn version_button(&self, small: bool, p: Palette, cx: &Context<Self>) -> Button {
+    pub(super) fn version_button(
+        &self,
+        small: bool,
+        stacked: bool,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Button {
         let available = self.app_update.offer().is_some();
         let label = format!("{}  {VERSION}", t("关于 JetClash", "About JetClash"));
         p.hit("about-app", label.clone())
             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
-            .h(px(36.))
+            .h(px(40.))
             .px(px(8.))
             .gap(px(12.))
             .rounded(px(p.radius.pill))
@@ -140,33 +146,28 @@ impl JetClash {
             .hover(move |s| s.bg(p.hover))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .when(small, |s| s.justify_center().px_0())
-            .child(icon(
-                if available {
-                    Icon::Download
-                } else {
-                    Icon::Info
-                },
-                20.,
-                if available { p.blue } else { p.dim },
-            ))
+            .when(small && available, |s| {
+                s.child(icon(Icon::Download, 20., p.blue))
+            })
+            .when(!small || !available, |s| s.child(art(Art::Mark, 20.)))
             .when(!small, |s| {
-                s.child(
-                    text(t("关于", "About"), 14., p.ink)
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .when(i18n::rtl(), |s| s.text_right()),
-                )
-                .child(
-                    flow()
-                        .gap(px(5.))
-                        .flex_shrink_0()
-                        .when(available, |s| s.child(dot(p.blue, 6.)))
-                        .child(
-                            text(VERSION, 12., if available { p.blue } else { p.muted })
-                                .font_weight(FontWeight::MEDIUM),
-                        ),
-                )
+                let name = text("JetClash", 14., p.ink)
+                    .font_weight(FontWeight::MEDIUM)
+                    .min_w_0()
+                    .truncate()
+                    .when(!stacked, |s| s.flex_1())
+                    .when(stacked, |s| s.line_height(px(17.)))
+                    .when(i18n::rtl(), |s| s.text_right());
+                let version = flow()
+                    .gap(px(5.))
+                    .flex_shrink_0()
+                    .when(available, |s| s.child(dot(p.blue, 6.)))
+                    .child(
+                        text(VERSION, 12., if available { p.blue } else { p.muted })
+                            .font_weight(FontWeight::MEDIUM),
+                    );
+                let labels = if stacked { col() } else { flow().gap(px(8.)) };
+                s.child(labels.flex_1().min_w_0().child(name).child(version))
             })
             .on_click(cx.listener(|app, _, w, cx| app.about(w, cx)))
     }
