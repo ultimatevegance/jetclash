@@ -6,22 +6,34 @@
 
 - 从同一份受信源码、锁文件及经过校验的引擎快照构建。使用 Python 3.11+，先运行 `python3 scripts/prepare-engines.py --verify`。构建、静态验证和分发签名分开进行；普通 CI 不接触发布凭据。
 - `python3 -m unittest discover -s packaging` 使用合成包和模拟的系统调用测试拒绝路径。通过测试不能证明操作系统授权、流量接管或异常恢复有效。
-- 只在隔离的签名环境使用发行身份。对最终分发字节计算摘要，使用受信渠道签名并验证来源。Linux 应通过签名的 APT 仓库元数据或可独立验证的签名清单绑定 `.deb` 摘要。与包一起下载的无签名校验和不足以建立信任。
+- 只在隔离的签名环境使用发行身份。对最终分发字节计算摘要，从可信渠道核对来源和预期值。与安装包一起下载的校验和只能帮助核对文件完整性。Linux 应通过签名的 APT 仓库元数据或可独立验证的签名清单绑定 `.deb` 摘要。
 
 ## macOS
 
 分别在 arm64、x86_64 原生环境构建，使用含 macOS 13+ SDK 的 Xcode。每个架构使用独立输出目录或工作树。
 
-开发构建：
+### 默认分发：本地签名
+
+无需购买证书。以下命令构建并检查正式优化配置，`--debug` 仅用于本地开发：
 
 ```sh
 python3 scripts/package-jetclash.py
-python3 scripts/verify-package.py
+python3 scripts/verify-package.py --release
+python3 scripts/smoke-package.py
+python3 scripts/package-dmg.py
 ```
 
-默认 ad-hoc 包使用 `ADHOC` 作为启动清单的团队占位值。它不能满足运行时十位 Team ID、Developer ID 和公证要求，不可用于注册 TUN。普通验证允许此类开发包。
+打包脚本先校验上游 Mihomo，再依次为核心、服务、应用添加 ad-hoc 签名和 Hardened Runtime。服务和桌面都绑定核心签名前后的 SHA-256；桌面还绑定最终服务文件的 SHA-256。`--release` 离线检查本地签名、嵌套代码、标识、权限和摘要。应用没有 Apple 公证，本地签名无法证明发布者身份。仅由打包脚本在编译时选择本地安装方式；普通 Cargo 构建不启用它。
 
-正式候选包使用受信环境提供的完整 `Developer ID Application: 名称 (十位团队标识)` 作为 `DEVELOPER_ID`。预检：
+1. 在可还原的 macOS 13+ 测试系统上核对下载来源和 SHA-256。将完整应用放在 `/Applications/JetClash.app`。若首次打开被拦截，只在确认来源可信后使用「系统设置 → 隐私与安全性」中该应用的「仍要打开」。保持 Gatekeeper 开启。
+2. 用普通账户打开「设置 → 网络与代理 → JetClash TUN 服务」，选择「检查」和「安装服务」。先取消系统认证，确认没有注册服务；再批准安装。系统提示时，在「登录项」中允许后台运行，返回应用后重新检查。安装结束时确认 TUN 仍关闭。
+3. 管理员批准后，安装器从受保护的临时副本运行。`/Library/PrivilegedHelperTools/app.justus.JetClash.tun.local` 存放由 root 控制的独立服务、核心、数据库和 `authorization.json`。记录绑定原用户 UID、桌面与服务的 CDHash 和服务 SHA-256。核验 `/Library/LaunchDaemons/app.justus.JetClash.tun.local.plist` 与内置清单一致，服务按需启动，客户端和服务相互验证 XPC 身份。应用和服务均不保存管理员密码。
+4. 关闭 TUN、退出应用，替换同路径应用。新版应要求「修复服务」并重新授权；拒绝时旧授权不能用于新程序。验证其他账户、错误摘要、额外写权限、过期请求和维护竞争均被拒绝。测试修复中断后能否恢复，检查服务目录、清单、后台状态与实际响应。撤销后台授权后确认接管结束，安装器不得自行恢复权限。
+5. 单独确认开启 TUN，按下文两平台共用清单检查。服务会话只使用 `/private/var/db/jetclash` 下的私有副本。关闭并确认清理后再卸载服务，最后删除应用。核对系统任务、授权、服务目录和私有会话目录均已移除。
+
+### 可选分发：Developer ID 与公证
+
+此路径使用另一套独立的服务身份。签名或公证失败即停止，不会改为本地授权。使用受信环境提供的完整 `Developer ID Application: 名称 (十位团队标识)` 作为 `DEVELOPER_ID`。预检：
 
 ```sh
 python3 scripts/package-jetclash.py --developer-id "$DEVELOPER_ID"
@@ -49,7 +61,7 @@ python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --ver
 
 实机验收须另在可还原的测试系统进行：将最终副本放入 `/Applications`，测试首次明确授权、拒绝和撤销、系统设置审批、升级后的双方重新验证、异常退出及网络恢复。静态检查不验证运行中对端的身份、用户会话或系统授权状态。
 
-### macOS 升级、修复与卸载
+### Developer ID 版本的升级、修复与卸载
 
 `SMAppService` 注册的 LaunchDaemon 使用包内程序和清单。升级涉及 daemon 或清单时，先关闭 TUN、退出旧客户端，再将通过验证的新应用放到**原路径**。打开新版的“设置 → 网络与代理”，检查服务；若旧服务仍在运行，选择“修复服务”，完成系统批准后再次检查。修复只重新注册服务。开启 TUN 仍须用户单独确认。
 
@@ -93,6 +105,15 @@ py -3.12 scripts/smoke-package.py
 3. 先测试同名设备、冲突地址和端口。另测已改网卡别名但保留同一 Wintun 设备名、设备名仅大小写不同、同一实例 GUID、已禁用但仍在场的设备。拒绝时原代理、所选节点、其他网卡和路由应保留。单独确认开启后，核验 Wintun 设备属性、实例 GUID、网卡别名、MTU、地址、双栈路由和接口 Metric、实际 DNS 解析器。手工路由、DNS 注册和数据包劫持要分开验证。
 4. 在自动路由下切换严格路由，验证动态 WFP 过滤器及其撤销。测试 `mixed`、`system`、`gvisor` 和 `mips`；确认只清理属于本次会话私有目录的防火墙规则。无关规则必须原样保留。核验核心随 Job Object 关闭，活动会话阻止修复或卸载。
 5. 关闭 TUN，在原版仍可运行时卸载服务，退出后再更换目录，随后重新授权。另测原路径文件已更新时的服务修复、旧摘要和清理未确认的拒绝路径。确认服务、私有目录及相关网络资源清理后再删除程序目录。不要手动删除恢复记录来解除阻止。
+
+## 一次性服务安装测试
+
+在仓库的 **Native CI and release** 中手动选择 `service`。仅允许指定分支和 GitHub 托管的全新虚拟机。测试使用独立的 libtest 客户端与普通发行配置的服务程序，不上传产物。测试前拒绝已有安装，不调用系统认证界面，不批准 TUN 接管。
+
+- macOS 使用运行器已有的管理员授权执行同一安装脚本，核对错误身份拒绝、受保护副本、系统后台许可、按需启动、双向 XPC、禁用 TUN 的核心、活动会话阻止修复及卸载。
+- Windows 使用运行器已有的管理员令牌执行 SCM 事务，核对程序目录权限、LocalSystem 身份、服务和私有目录 ACL、错误授权、拒绝提权客户端、修复及卸载。
+
+[首次通过的运行记录](https://github.com/ultimatevegance/jetclash/actions/runs/50650506021)对应 `dbbbf0d`，覆盖 macOS 15 arm64、macOS 15 x86_64 和 Windows Server 2025 x64。该记录不涵盖最终 GPUI 包、人工授权、真实设备、流量或异常恢复。
 
 ## 两平台共用验收
 

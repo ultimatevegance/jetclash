@@ -51,8 +51,9 @@ directory. Extract the complete directory, retaining Unix executable modes.
 | Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-linux-<arch>.zip` |
 | Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-windows-<arch>.zip` |
 
-macOS places `jetclash`, `mihomo` and `jetclash-service` in `Contents/MacOS`
-and the service manifest in `Contents/Library/LaunchDaemons`.
+macOS places `jetclash`, `mihomo` and `jetclash-service` in `Contents/MacOS`.
+The default build embeds the fixed local job definition in the binaries.
+Only the Developer ID build ships a manifest in `Contents/Library/LaunchDaemons`.
 `Contents/Resources/engines` holds `Country.mmdb`, `geoip.dat`, `geosite.dat`,
 `MIHOMO-LICENSE` and `META-RULES-DAT-LICENSE`. On Windows and Linux,
 `engines/` next to the main executable contains these files and Mihomo.
@@ -105,27 +106,30 @@ with the printed line. Include the updated icon and digest with the SVG change.
 
 ## macOS signing and integration
 
-Local builds use ad-hoc signing with no timestamp. If `codesign --verify
---strict` succeeds for the staged Mihomo, its signature is retained. The
-script checks the core's SHA-256 again after signing JetClash and fails if
-the preserved payload changed. If the nested signature fails verification,
-the script signs the verified staged copy ad hoc. To explicitly use an
-existing Developer ID Application identity:
+The default package needs no paid certificate. The script signs the verified
+Mihomo, service and application in that order with ad-hoc signatures,
+Hardened Runtime and no timestamp. Both consumers embed the upstream and
+packaged Mihomo digests. The desktop also pins the final service SHA-256.
+Signing again changes the approved identity. Rebuild the full package
+whenever nested code changes.
+
+For TUN, install the trusted app at `/Applications/JetClash.app` on macOS
+13 or later. System authorization installs a separate, root-owned service,
+core and geographic data. The grant covers the active user and this build
+only. An update requires **Repair service** and renewed approval. The app
+checks the system's background permission and verifies both XPC peers.
+Direct `cargo build` does not opt in to this installation method.
+
+To select a Developer ID Application identity explicitly:
 
 ```sh
 python3 scripts/package-jetclash.py --developer-id "$DEVELOPER_ID"
 ```
 
-This option uses Keychain credentials, hardened runtime and Apple's secure
-timestamp service. Packaging checks the upstream payload, signs the core,
-then builds both the service and desktop with the upstream and final
-Mihomo SHA-256 digests. The service is signed before the app. Packaging
-fails if either executable lacks the matching pin or signing changes a
-previously sealed executable.
-Rebuild the package to change the nested signature. TUN registration requires
-macOS 13+, an approved Developer ID signed and notarized copy in `/Applications`
-and system approval. Ad-hoc builds cannot register the daemon. Follow the
-[service packaging and acceptance checklist](TUN.md) before distribution.
+This option uses Keychain credentials and Apple's secure timestamp service.
+It selects the separate `SMAppService` job, which requires notarization for
+TUN registration and rejects a failed trust check. Follow the
+[service packaging and acceptance checklist](TUN.md) for both distributions.
 
 `Info.plist` declares `app.justus.JetClash`, URL schemes `jetclash`,
 `clash-verge`, `clash` and alternate viewer support for `.yaml` and `.yml`.
@@ -155,9 +159,11 @@ On macOS it checks the app, core and daemon architectures, the bundle metadata
 against `Cargo.toml` and the packaging script, the launch manifest, ICNS
 decoding, strict signatures and the embedded upstream and signed Mihomo hashes. A re-signed
 core depends on the upstream verification performed before signing.
-The default check accepts ad-hoc signatures. For a signed release candidate,
-verify the stapled ticket and offline identities using `--release --developer-id
-"$DEVELOPER_ID"`. No packaged code is run during static verification.
+For the default candidate, run `python3 scripts/verify-package.py --release`
+to check the local service policy with Security.framework. For a Developer ID
+candidate, use `--release --developer-id "$DEVELOPER_ID"` to verify the stapled
+ticket and Apple trust chain. The two checks reject each other's packages.
+No packaged code is run during static verification.
 
 For a trusted package, `python3 scripts/smoke-package.py` repeats the
 static verification, extracts the ZIP into a fresh temporary directory,
@@ -191,12 +197,15 @@ The check never writes to `/Applications`. No desktop session or
 preference changes are required. The image itself is unsigned.
 
 To install, open the DMG, drag `JetClash.app` onto `Applications`, then
-eject the image. macOS may block downloaded ad-hoc builds.
+eject the image. A local signature does not establish the publisher's identity.
+Verify the source and expected SHA-256 before first launch. If macOS blocks
+opening a trusted download, review **System Settings → Privacy & Security**
+for an app-specific **Open Anyway** option. Leave Gatekeeper enabled.
 
 Run the offline verification and image fixture tests with
 `python3 packaging/test_verify_package.py`.
 
-## Signed macOS distribution
+## Optional Developer ID distribution
 
 Use a trusted checkout on a dedicated macOS 14+ signing machine for each
 architecture. Prepare and verify the pinned engine, install Xcode, and provide
@@ -219,10 +228,14 @@ mounted app against the final ZIP. The three outputs replace the previous
 ones together after verification. Review the printed submission IDs on the
 signing machine if Apple rejects a submission or processing times out.
 
-For a future approved tag, configure two protected GitHub environments with
-required reviewers and deployment rules limited to that exact tag:
+## GitHub release approval
 
-- `macos-signing`: set the full `DEVELOPER_ID` variable and environment
+Pin each protected environment to the approved tag and require a reviewer.
+`MACOS_DISTRIBUTION` in `scripts/release-assets.py` defaults to `local`.
+Only an explicit source change to `developer-id` selects the signing jobs.
+Missing or rejected credentials fail that build.
+
+- `macos-signing` (Developer ID only): set the full `DEVELOPER_ID` variable and environment
   secrets `MACOS_CERTIFICATE_BASE64` (password-protected PKCS#12),
   `MACOS_CERTIFICATE_PASSWORD`, `NOTARY_KEY_BASE64` (Base64 of the App Store
   Connect team `.p8` file), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Use
@@ -234,8 +247,8 @@ required reviewers and deployment rules limited to that exact tag:
   [system acceptance records](TUN.md) before allowing the publishing job.
   It needs no certificate or notary credentials.
 
-Configure these protections before enabling a tag. Manual CI, including
-`assemble`, builds development packages and never uses signing credentials.
+Configure these protections before enabling a tag. Manual package checks,
+including `assemble`, use local signatures and no signing credentials.
 
 ## Tests
 
@@ -246,7 +259,7 @@ python3 packaging/test_package.py
 
 The packaging tests use dummy inputs and mock external processes, including
 Cargo and signing. They exercise the bundle layout, metadata, signature
-preservation, verified staging, profile selection and deterministic ZIPs
+policy, verified staging, profile selection and deterministic ZIPs
 without touching Keychain.
 
 ## Release hold (maintainers)
@@ -260,11 +273,13 @@ recovery, repair and removal in isolated test environments on the target OSes.
    manually on the candidate branch. Choose `check` for native tests or
    `package` to also build, verify, smoke-test and hash each package on
    its runner. Neither mode uploads packages. `assemble` additionally retains
-   CI artifacts for seven days. Manual runs cannot publish a release.
+   CI artifacts for seven days. The separate `service` scope tests installation
+   on disposable hosted VMs with an isolated client and no TUN activation.
+   Manual runs cannot publish a release.
 2. After approval, pin the new version in the workflow's tag filter and
    publisher `RELEASE_REF`, rerun the checks, then tag the tested commit.
-   Only that tag push triggers publication. Keep `scripts/release-assets.py`
-   identical on `main` and the tag. Leave release creation to the workflow:
+   Only that tag push triggers publication. The tag must point to the exact
+   commit at the tip of `main`. Leave release creation to the workflow:
    an existing release or draft for this tag stops publication.
 3. The workflow creates a draft, uploads and verifies the assets, then
    publishes it. If an upload fails, inspect any remaining draft before

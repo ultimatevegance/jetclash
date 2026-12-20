@@ -44,7 +44,9 @@ Screenshots show the native app with synthetic data.
 - **TUN (pending system tests):** Run JetClash as a standard user. Approve installation of the JetClash service, then confirm routing separately from **Overview**, the tray or a shortcut. During a TUN session on macOS and Windows, the service runs the bundled Mihomo with system privileges. The adapter, routes and DNS can affect other users of the computer.
   - **Settings → Network → JetClash TUN service → Check** shows available setup, repair or removal actions. Stopping the core ends the session. Authorization stays in place until revoked. Starting the core again leaves TUN off.
   - **Profiles:** Use trusted profiles. For a file or HTTPS proxy provider, refresh the cache in ordinary proxy mode first. JetClash checks the nodes before handing them to the service. Encrypted providers and providers with a separate download proxy need ordinary mode.
-  - **Validation:** macOS 13+ requires a Developer ID signed, notarized app in `/Applications` and system approval. Windows requires a protected `%ProgramFiles%\JetClash` installation and UAC approval. Live installation, routing and recovery still need isolated tests on both platforms. See the [platform checks](PORTING.md#desktop-and-system-integration).
+  - **macOS 13+:** Place the app at `/Applications/JetClash.app`. The default build is locally signed without Apple notarization. Check the download source and checksum before confirming the first launch in **Privacy & Security**. Approve service installation separately and allow background operation in **Login Items** if prompted. After replacing the app, use **Repair service** to authorize the new build.
+  - **Windows x64:** Copy the full verified package into a protected `%ProgramFiles%\JetClash` folder. Approve the service through UAC. Uninstall the service before removing the app.
+  - **Validation:** Interactive approval, routing and recovery still need [isolated system checks](PORTING.md#desktop-and-system-integration).
 
 ## Build from source
 

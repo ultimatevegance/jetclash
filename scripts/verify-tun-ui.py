@@ -271,6 +271,18 @@ def exercise(app, mode, narrow):
         app.click("submit")
         assert consent(app, "after-repair", width, height) != repair
         app.cancel()
+    elif mode in ("untrusted", "relocate"):
+        app.click("toggle-tun")
+        app.wait_visible("dismiss")
+        app.element("submit", False)
+        assert not app.element("toggle-tun")["checked"]
+        app.shot(mode)
+        app.dismiss()
+        settings(app)
+        check(app)
+        for name in ("tun-install", "tun-repair", "tun-uninstall", "tun-approve"):
+            app.element(name, False)
+        app.shot(mode + "-settings")
     else:
         raise ValueError(mode)
     network(app)
@@ -293,7 +305,7 @@ def main():
             if image.find(b"JETCLASH_DRIVER_TUN") < 0:
                 parser.error("Rebuild the native debug ui-driver")
         for lang in LANGUAGES if args.all else args.lang:
-            cases = ["install"]
+            cases = ["install", "untrusted", "relocate"]
             if lang in ("en", "zh-CN", "ar", "fa"):
                 cases.extend(["cancel", "ready", "incompatible", "repair"])
                 if sys.platform == "darwin":
@@ -305,7 +317,7 @@ def main():
                 seed(home, case == "cancel")
                 with patch.dict(os.environ, JETCLASH_DRIVER_TUN=case), \
                         UI["Driver"](home, lang, folder, program) as app:
-                    exercise(app, case, lang != "en" and case == "install")
+                    exercise(app, case, lang != "en" and case in ("install", "untrusted", "relocate"))
                 print("PASS", lang, case, flush=True)
 
 

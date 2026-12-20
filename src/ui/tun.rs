@@ -121,8 +121,8 @@ fn message(status: Status) -> &'static str {
             "Service ready. Use the TUN switch to control routing.",
         ),
         Status::NeedsRepair => t(
-            "服务连接异常。请在 TUN 关闭时修复服务。",
-            "Service connection lost. Repair the service with TUN off.",
+            "服务需要修复。请先关闭 TUN，再授权当前版本。",
+            "Service needs repair. Turn off TUN, then authorize this version.",
         ),
         Status::Unsupported if cfg!(target_os = "macos") => t(
             "请升级至 macOS 13 或更高版本，或使用系统代理。",
@@ -133,12 +133,12 @@ fn message(status: Status) -> &'static str {
             "TUN service is unavailable on this system. Use the system proxy.",
         ),
         Status::Untrusted if cfg!(target_os = "macos") => t(
-            "请安装经过 Developer ID 签名和公证的 JetClash。",
-            "Install a Developer ID signed and notarized build of JetClash.",
+            "请安装来源可信的 JetClash，并使用最初申请授权的 macOS 账户。",
+            "Install a trusted copy of JetClash and use the macOS account that requested access.",
         ),
         Status::Relocate if cfg!(target_os = "macos") => t(
-            "请将 JetClash 移至 /Applications 后重新打开。",
-            "Move JetClash to /Applications and reopen it.",
+            "请将应用放在 /Applications/JetClash.app，再重新打开。",
+            "Move JetClash to /Applications/JetClash.app and reopen it.",
         ),
         Status::Relocate if cfg!(windows) => t(
             "请将完整的 JetClash 文件夹安装到 %ProgramFiles%\\JetClash，再以普通用户身份重新打开。",
@@ -198,8 +198,8 @@ pub(super) fn consent(action: Action) -> (&'static str, &'static str, &'static s
                 "Repair the JetClash TUN service?",
             ),
             t(
-                "将重新配置系统服务，可能需要管理员授权。修复不会开启 TUN。",
-                "Reconfigure the system service. Administrator approval may be required. TUN will stay off.",
+                "将为当前版本的 JetClash 重新配置服务，可能需要管理员授权。修复不会开启 TUN。",
+                "Reconfigure the service for this version of JetClash. Administrator approval may be required. TUN will stay off.",
             ),
             t("修复服务", "Repair service"),
         ),
@@ -330,6 +330,8 @@ impl JetClash {
                 "approval" => Status::ApprovalRequired,
                 "ready" => Status::Ready,
                 "repair" => Status::NeedsRepair,
+                "untrusted" => Status::Untrusted,
+                "relocate" => Status::Relocate,
                 "incompatible" => Status::Incompatible,
                 _ => return None,
             };
