@@ -1469,13 +1469,19 @@ fn update_all_streams_past_queue_capacity_and_keeps_controller_reads_live() -> R
     w.client.send(Command::Watch(Watch::Home, true))?;
     w.samples.clear();
     w.run(Command::Refresh)?;
+    // Measure ten intervals so a brief scheduling delay on a busy runner
+    // cannot dominate the result. Keep all four downloads blocked throughout.
     w.until("controller reads under load", |s| {
-        s.samples.len() >= 5
+        s.samples.len() >= 11
             && s.group_reads > reads.0
             && s.rules.len() > reads.1
             && s.providers > reads.2
     })?;
     assert_eq!(w.updates.len(), 4);
+    assert_eq!(
+        feed.0.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert!(!w.done.contains_key(&ticket));
     let mut gaps = w
         .samples

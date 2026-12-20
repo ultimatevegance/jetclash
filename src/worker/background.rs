@@ -250,7 +250,7 @@ impl Worker {
         self.refresh_status();
     }
     pub(super) fn poll(&mut self) {
-        self.last_sample = Instant::now();
+        self.sample_anchor = Instant::now();
         self.controller_read(Kind::Poll);
     }
     pub(super) fn controller_read(&mut self, kind: Kind) {

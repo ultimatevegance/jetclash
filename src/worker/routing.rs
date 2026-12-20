@@ -62,6 +62,17 @@ pub(super) fn same_delay_sources(old: &[Group], new: &[Group]) -> bool {
     old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.same_delay_source(b))
 }
 
+fn periodic_sample(anchor: Instant, now: Instant, interval: Duration) -> Option<Instant> {
+    let late = now.duration_since(anchor).checked_sub(interval)?;
+    // Keep a late wake from shifting every later deadline. Leave at least
+    // half a period before the next attempt and skip any missed periods.
+    Some(if late >= interval {
+        now
+    } else {
+        now - late.min(interval / 2)
+    })
+}
+
 impl Worker {
     pub(super) fn port(&self) -> Option<u16> {
         self.runtime.status().usable_port()
@@ -504,11 +515,12 @@ impl Worker {
             1000
         };
         let interval = Duration::from_millis(ms.max(250));
-        if self.last_sample.elapsed() >= interval {
-            self.poll();
+        if let Some(anchor) = periodic_sample(self.sample_anchor, Instant::now(), interval) {
+            self.sample_anchor = anchor;
+            self.controller_read(Kind::Poll);
         }
         interval
-            .saturating_sub(self.last_sample.elapsed())
+            .saturating_sub(self.sample_anchor.elapsed())
             .min(limit)
     }
 }
@@ -516,6 +528,32 @@ impl Worker {
 #[cfg(test)]
 mod latency_tests {
     use super::*;
+
+    #[test]
+    fn sampling_corrects_late_wakes_without_replaying_missed_intervals() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut anchor = start;
+        let interval = ms(250);
+        for (late, expected) in [(100, 350), (155, 655), (100, 880), (155, 1185), (100, 1410)] {
+            let now = anchor + interval + ms(late);
+            assert_eq!(now, start + ms(expected));
+            anchor = periodic_sample(anchor, now, interval).unwrap();
+            let wait = anchor + interval - now;
+            assert!(wait >= interval / 2 && wait <= interval);
+            assert!(periodic_sample(anchor, now + wait - ms(1), interval).is_none());
+        }
+        // A long stall or a freshly dispatched manual read starts a new period.
+        let resumed = start + ms(5000);
+        assert_eq!(periodic_sample(anchor, resumed, interval), Some(resumed));
+        assert_eq!(periodic_sample(resumed, resumed + interval, ms(1000)), None);
+        let due = resumed + ms(1000);
+        assert_eq!(periodic_sample(resumed, due, ms(1000)), Some(due));
+        assert_eq!(
+            periodic_sample(resumed, resumed + interval * 2, interval),
+            Some(resumed + interval * 2)
+        );
+    }
 
     fn group(name: &str, url: Option<&str>) -> Group {
         Group {
