@@ -71,15 +71,28 @@ fn exercise(
     exercise_at(desktop.path(), adapter, ipv6, run)
 }
 
+// The two ephemeral port allocators are independent. Only retry a conflict
+// while allocating a fresh pair. Cleanup always rebinds the original port.
+pub(crate) fn port_pair() -> Result<(TcpListener, UdpSocket)> {
+    for _ in 0..32 {
+        let tcp = TcpListener::bind(("127.0.0.1", 0))?;
+        match UdpSocket::bind(tcp.local_addr()?) {
+            Ok(udp) => return Ok((tcp, udp)),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("No free loopback port pair")
+}
+
 fn exercise_at(
     root: &Path,
     mut adapter: Adapter,
     ipv6: bool,
     run: impl FnOnce(&mut Session, &Value) -> Result<()>,
 ) -> Result<()> {
-    let tcp = TcpListener::bind(("127.0.0.1", 0))?;
+    let (tcp, udp) = port_pair()?;
     let addr = tcp.local_addr()?;
-    let udp = UdpSocket::bind(addr)?;
     adapter.allocate()?;
     let mut document = json!({
         "mixed-port":addr.port(), "allow-lan":false, "bind-address":"127.0.0.1",

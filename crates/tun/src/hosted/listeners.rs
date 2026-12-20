@@ -112,21 +112,18 @@ pub fn owns_dns(pid: u32, address: SocketAddr) -> bool {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use std::net::{TcpListener, UdpSocket};
+    use std::net::TcpListener;
 
     #[test]
     fn tcp_and_udp_are_checked_together_across_gateway_rotation() -> Result<()> {
         let ip = Ipv4Addr::LOCALHOST;
         let bind = || TcpListener::bind((ip, 0));
-        let mixed = bind()?;
+        let (mixed, _mixed_udp) = crate::runner::port_pair()?;
         let http = bind()?;
-        let socks = bind()?;
+        let (socks, socks_udp) = crate::runner::port_pair()?;
         let forward = bind()?;
         let new_forward = bind()?;
-        let dns = bind()?;
-        let _mixed = UdpSocket::bind(mixed.local_addr()?)?;
-        let socks_udp = UdpSocket::bind(socks.local_addr()?)?;
-        let _dns = UdpSocket::bind(dns.local_addr()?)?;
+        let (dns, _dns_udp) = crate::runner::port_pair()?;
         let mut policy = Policy {
             adapter: Default::default(),
             ipv6: true,
