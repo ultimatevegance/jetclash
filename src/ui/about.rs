@@ -90,9 +90,9 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
-        "v0.0.1" => Some(t(
-            "支持订阅用量与自动刷新、分组测速和实时连接监控。可在「设置 → 外观」切换九套主题，调整窗口透明度与模糊效果。",
-            "Track subscription usage, schedule refreshes, test groups and monitor live connections. Choose from nine themes and adjust window transparency and blur in Settings → Appearance.",
+        "v0.1.0" => Some(t(
+            "在「设置 → 网络」中管理 TUN 服务。安装后，每次开启 TUN 都需单独确认。可在更新规则前预览受影响的目标，并在新连接中查看命中的规则和代理链。",
+            "Manage the TUN service in Settings → Network. Confirm each TUN session separately after installation. Preview which destinations a rule update affects, then check the matched rule and proxy chain on new connections.",
         )),
         _ => None,
     }
