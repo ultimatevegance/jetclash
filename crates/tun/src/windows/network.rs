@@ -1,0 +1,161 @@
+//! Read-only IP Helper observations shared by the desktop and the service.
+//! Never configure, flush or delete a pre-existing adapter.
+pub use super::snapshot::Interface;
+use super::{
+    INVALID,
+    snapshot::{self, Adapters},
+};
+use crate::hosted::Policy;
+use anyhow::{Result, bail, ensure};
+use ipnet::IpNet;
+use std::{
+    collections::BTreeSet,
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::ERROR_BUFFER_OVERFLOW,
+    NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
+    Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET},
+    Security::Cryptography::{BCRYPT_MD5_ALG_HANDLE, BCryptHash},
+};
+
+fn guid(name: &str) -> Result<[u8; 16]> {
+    // Interoperability only: sing-tun derives the requested Windows GUID
+    // from these 16 bytes. This is never a signature or a trust decision.
+    let input = format!("wintun{name}");
+    let mut out = [0; 16];
+    // SAFETY: use the system pseudo-handle and initialized byte slices.
+    ensure!(
+        unsafe {
+            BCryptHash(
+                BCRYPT_MD5_ALG_HANDLE,
+                null(),
+                0,
+                input.as_ptr(),
+                input.len().try_into()?,
+                out.as_mut_ptr(),
+                16,
+            )
+        } == 0,
+        INVALID
+    );
+    Ok(out)
+}
+
+struct Mib(*const std::ffi::c_void);
+impl Drop for Mib {
+    fn drop(&mut self) {
+        // SAFETY: the IP Helper table was successfully allocated by the OS.
+        unsafe {
+            FreeMibTable(self.0);
+        }
+    }
+}
+
+// The SDK models the variable-length trailing table as a one-element
+// array. Borrow the complete allocation only until FreeMibTable is called.
+macro_rules! rows {
+    ($get:ident,$arg:expr,$rows:ident:$ty:ty,$body:expr) => {{
+        let mut ptr = null_mut();
+        // SAFETY: the table pointer receives an OS allocation on success.
+        ensure!(
+            unsafe { $get($arg, &mut ptr) } == 0 && !ptr.is_null(),
+            INVALID
+        );
+        let _guard = Mib(ptr.cast());
+        // SAFETY: the count and trailing array belong to the same OS snapshot.
+        let $rows = unsafe {
+            let count = (*ptr).NumEntries as usize;
+            ensure!(count <= 1_048_576, INVALID);
+            std::slice::from_raw_parts((&raw const (*ptr).Table).cast::<$ty>(), count)
+        };
+        $body
+    }};
+}
+
+fn interface(name: &str, active: bool) -> Result<Option<Interface>> {
+    let wanted = guid(name)?;
+    rows!(GetIfTable2Ex,MibIfTableRaw,rows:MIB_IF_ROW2,
+        snapshot::interface(rows,name,wanted,active))
+}
+
+fn options(id: Interface, policy: &Policy) -> Result<()> {
+    for family in [AF_INET, AF_INET6] {
+        if family == AF_INET6 && !policy.ipv6 {
+            continue;
+        }
+        let mut row = MIB_IPINTERFACE_ROW {
+            Family: family,
+            InterfaceLuid: NET_LUID_LH { Value: id.luid },
+            ..Default::default()
+        };
+        // SAFETY: the row identifies the exact LUID and family to query.
+        ensure!(unsafe { GetIpInterfaceEntry(&mut row) } == 0, INVALID);
+        snapshot::options(&row, family, id, policy)?;
+    }
+    Ok(())
+}
+
+fn adapters() -> Result<Adapters> {
+    let flags = GAA_FLAG_INCLUDE_ALL_INTERFACES
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_UNICAST
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size = 15 * 1024u32;
+    for _ in 0..4 {
+        ensure!((1..=16 << 20).contains(&size), INVALID);
+        let mut words = vec![0u64; (size as usize).div_ceil(8)];
+        // SAFETY: the aligned buffer has room for size bytes and is
+        // never reallocated while the returned pointers are in use.
+        match unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC.into(),
+                flags,
+                null(),
+                words.as_mut_ptr().cast(),
+                &mut size,
+            )
+        } {
+            0 => return Ok(Adapters(words)),
+            ERROR_BUFFER_OVERFLOW => continue,
+            _ => bail!(INVALID),
+        }
+    }
+    bail!(INVALID)
+}
+
+fn best_route(socket: &SOCKADDR_INET) -> Result<MIB_IPFORWARD_ROW2> {
+    let mut route = MIB_IPFORWARD_ROW2::default();
+    let mut source = SOCKADDR_INET::default();
+    // SAFETY: query the actual unconstrained route without sending
+    // any packets, using two writable SDK result records.
+    ensure!(
+        unsafe { GetBestRoute2(null(), 0, null(), socket, 0, &mut route, &mut source) } == 0,
+        INVALID
+    );
+    Ok(route)
+}
+
+pub(super) fn dns(policy: &Policy, active: bool) -> Result<()> {
+    let id = interface(&policy.adapter.device, active)?;
+    snapshot::dns_on(&adapters()?, policy, id, best_route)
+}
+
+pub fn inspect(
+    policy: &Policy,
+    expected: &BTreeSet<IpNet>,
+    active: bool,
+) -> Result<Option<Interface>> {
+    let id = interface(&policy.adapter.device, active)?;
+    if let Some(id) = id {
+        options(id, policy)?;
+    }
+    rows!(GetUnicastIpAddressTable,AF_UNSPEC,rows:MIB_UNICASTIPADDRESS_ROW,
+        snapshot::addresses(rows,id,policy.ipv6))?;
+    rows!(GetIpForwardTable2,AF_UNSPEC,rows:MIB_IPFORWARD_ROW2,
+        snapshot::routes(rows,id,expected))?;
+    snapshot::dns_on(&adapters()?, policy, id, best_route)?;
+    ensure!(interface(&policy.adapter.device, active)? == id, INVALID);
+    Ok(id)
+}
