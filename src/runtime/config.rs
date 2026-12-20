@@ -334,24 +334,57 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
             !occupied.contains(&item.local_port),
             "端口已被占用。 · Port already in use."
         );
-        ensure!(
-            matches!(
-                item.proxy.as_str(),
-                "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "GLOBAL"
-            ) || ["proxy-groups", "proxies"].iter().any(|key| {
-                map.get(*key).and_then(Value::as_array).is_some_and(|rows| {
-                    rows.iter()
-                        .any(|row| row["name"].as_str() == Some(&item.proxy))
-                })
-            }),
-            "转发代理名称无效。 · Invalid forwarding proxy name."
-        );
+        let udp = item.protocol.transports().contains(&"udp");
+        let policy = item.proxy.as_str();
+        if !matches!(policy, "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "GLOBAL") {
+            let named = |key: &str| {
+                map.get(key)?
+                    .as_array()?
+                    .iter()
+                    .find(|row| row["name"] == policy)
+            };
+            if let Some(node) = named("proxies") {
+                if udp {
+                    check_udp_transport(node)?;
+                }
+            } else {
+                ensure!(
+                    named("proxy-groups").is_some(),
+                    "转发代理名称无效。 · Invalid forwarding proxy name."
+                );
+            }
+        }
         #[cfg(target_os = "macos")]
-        if item.protocol.transports().contains(&"udp") {
+        if udp {
             macos_udp::check(map, item)?;
         }
     }
     Ok(())
+}
+
+// Mihomo v1.19.35 can open two HTTP/2 streams on the first concurrent VLESS
+// read and write. The reply then stays on the request stream. Trojan falls
+// back to plain TCP/TLS for both HTTP transports. Never rewrite the node.
+fn check_udp_transport(node: &Value) -> Result<()> {
+    let uses = |transport: &str| {
+        node.as_object().is_some_and(|fields| {
+            fields.iter().any(|(key, value)| {
+                key.eq_ignore_ascii_case("network")
+                    && value
+                        .as_str()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(transport))
+            })
+        })
+    };
+    match node["type"].as_str() {
+        Some("vless") if uses("h2") => bail!(
+            "VLESS 通过 HTTP/2 转发 UDP 时可能丢失回包。请选择 TCP、WebSocket 或 gRPC。 · VLESS over HTTP/2 can lose UDP replies. Choose TCP, WebSocket or gRPC."
+        ),
+        Some("trojan") if uses("http") || uses("h2") => bail!(
+            "此处的 Trojan 不支持 HTTP 或 HTTP/2。请选择 TCP、WebSocket 或 gRPC。 · Trojan does not support HTTP or HTTP/2 here. Choose TCP, WebSocket or gRPC."
+        ),
+        _ => Ok(()),
+    }
 }
 
 fn apply_tun_dns(config: &mut Map<String, Value>, n: &Network) -> Result<()> {
@@ -496,6 +529,61 @@ mod tests {
             "silently overrode advanced tunnels"
         );
         assert!(s.active().yaml.contains("untrusted.invalid"));
+        Ok(())
+    }
+
+    #[test]
+    fn udp_forwarding_checks_the_selected_transport_after_overrides() -> Result<()> {
+        use crate::data::{ForwardProtocol, PortForward};
+        let mut s = State::default();
+        s.network.builtins = false;
+        s.profiles[0].yaml =
+            "proxies: [{name: Pin, type: vless, network: ws, udp: true}]\nrules: ['MATCH,REJECT']"
+                .into();
+        s.network.forwards.push(PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Udp,
+            local_port: 37123,
+            target_host: "service.invalid".into(),
+            target_port: 443,
+            proxy: "Pin".into(),
+        });
+        compile_test(&s)?;
+        for (kind, network, label) in [
+            ("vless", "h2", "VLESS"),
+            ("trojan", "http", "Trojan"),
+            ("trojan", "h2", "Trojan"),
+        ] {
+            s.network.extra_yaml =
+                format!("proxies: [{{name: Pin, type: {kind}, network: {network}, udp: true}}]");
+            for protocol in [ForwardProtocol::Udp, ForwardProtocol::Both] {
+                s.network.forwards[0].protocol = protocol;
+                s.network.forwards[0].enabled = true;
+                let message = compile_test(&s).unwrap_err().to_string();
+                assert!(message.contains(label) && message.contains("gRPC"));
+                assert!(!message.contains("service.invalid"));
+                s.network.forwards[0].enabled = false;
+                compile_test(&s)?;
+            }
+            s.network.forwards[0].protocol = ForwardProtocol::Tcp;
+            s.network.forwards[0].enabled = true;
+            compile_test(&s)?;
+        }
+        s.network.forwards[0].protocol = ForwardProtocol::Both;
+        s.network.extra_yaml = "proxies: [{name: Pin, type: vless, Network: h2, udp: true}]".into();
+        assert!(compile_test(&s).unwrap_err().to_string().contains("HTTP/2"));
+        for (kind, network) in [
+            ("vless", "http"),
+            ("vmess", "http"),
+            ("vmess", "h2"),
+            ("trojan", "ws"),
+            ("trojan", "grpc"),
+        ] {
+            s.network.extra_yaml = format!(
+                "proxies: [{{name: Unused, type: vless, network: h2, udp: true}}, {{name: Pin, type: {kind}, network: {network}, udp: true}}]"
+            );
+            compile_test(&s)?;
+        }
         Ok(())
     }
 

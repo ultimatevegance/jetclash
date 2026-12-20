@@ -101,6 +101,67 @@ fn udp_safety_is_checked_again_when_the_profile_changes() -> Result<()> {
 
 #[test]
 #[ignore = "requires the verified native Mihomo executable"]
+fn incompatible_udp_transport_leaves_the_previous_route_running() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut core = Mihomo::new(root.path());
+    let mut s = state()?;
+    let peer = TcpListener::bind((HOST, 0))?;
+    peer.set_nonblocking(true)?;
+    let target = UdpSocket::bind((UDP_TARGET, 0))?;
+    let client = UdpSocket::bind((HOST, 0))?;
+    target.set_read_timeout(Some(Duration::from_secs(4)))?;
+    client.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let (_tcp, udp, port) = socket_pair()?;
+    s.network.builtins = false;
+    s.network.forwards.push(PortForward {
+        enabled: true,
+        protocol: ForwardProtocol::Udp,
+        local_port: port,
+        target_host: UDP_TARGET.to_string(),
+        target_port: target.local_addr()?.port(),
+        proxy: "DIRECT".into(),
+    });
+    drop(udp);
+    core.start(&s)?;
+    let before = core.status();
+    s.profiles[0].yaml = format!(
+        "proxies: [{{name: Pin, type: vless, server: {HOST}, port: {}, uuid: {}, udp: true, tls: true, network: h2}}]\nrules: ['MATCH,REJECT']",
+        peer.local_addr()?.port(),
+        uuid::Uuid::new_v4(),
+    )
+    .into();
+    s.network.forwards[0].proxy = "Pin".into();
+    for protocol in [ForwardProtocol::Udp, ForwardProtocol::Both] {
+        s.network.forwards[0].protocol = protocol;
+        assert!(core.preview(&s, s.active()).is_err());
+        assert!(core.validate(&s, s.active()).is_err());
+        for restart in [false, true] {
+            let result = core.apply(&s, restart, || panic!("committed a broken UDP route"));
+            assert!(result.unwrap_err().to_string().contains("VLESS"));
+            assert_eq!(core.status(), before);
+        }
+    }
+    client.send_to(b"request", (HOST, port))?;
+    let mut buf = [0; 16];
+    let (n, from) = target.recv_from(&mut buf)?;
+    assert_eq!(&buf[..n], b"request");
+    target.send_to(b"reply", from)?;
+    let (n, from) = client.recv_from(&mut buf)?;
+    assert_eq!(from, (HOST, port).into());
+    assert_eq!(&buf[..n], b"reply");
+    assert_eq!(
+        peer.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    core.stop()?;
+    assert!(core.start(&s).unwrap_err().to_string().contains("VLESS"));
+    assert!(!core.status().running);
+    UdpSocket::bind((HOST, port))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the verified native Mihomo executable"]
 fn forwarding_udp_initial_burst_keeps_one_peer() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut s = state()?;

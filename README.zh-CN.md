@@ -46,7 +46,7 @@ sha256sum JetClash-linux-x86_64.zip
 
 ### 规则与诊断
 
-- **[端口转发](docs/port-forwarding.md)：** 在「设置 → 网络与代理 → 端口转发」中添加 TCP 或 UDP 转发，指定固定的目标主机和端口。新增和恢复的条目默认暂停。启用前请核对目标：仅监听 `127.0.0.1`，本机任何进程都能使用。[macOS 上的 UDP 转发](docs/port-forwarding.md#udp-on-macos)需要指定支持的 TCP 传输节点，或直连原生 IPv6 地址。
+- **[端口转发](docs/port-forwarding.md)：** 在「设置 → 网络与代理 → 端口转发」中添加 TCP 或 UDP 转发，指定固定的目标主机和端口。新增和恢复的条目默认暂停。启用前请核对目标：仅监听 `127.0.0.1`，本机任何进程都能使用。选择节点时请检查 [UDP 传输兼容性](docs/port-forwarding.md#choosing-a-udp-proxy)。[macOS 上的 UDP 转发](docs/port-forwarding.md#udp-on-macos)需要指定支持的 TCP 传输节点，或直连原生 IPv6 地址。
 - **备份：** 新建的本地和 WebDAV 备份会排除应用的控制器密钥，恢复时保留本机现有密钥。备份仍包含订阅链接、节点凭据和原始 YAML，请妥善保管。
 - **规则：** 每份配置可单独使用[规则库](docs/rule-library.md)。规则库收录了来自 MetaCubeX、Loyalsoldier、HaGeZi 和 gaoyifan 的 22 份规则集。手动下载并预览规则，绑定代理组，确认后才生效。后续需手动更新，原始 YAML 保持不变。
 - **连接：** 支持查看连接快照和匿名汇总。短连接可能在两次采样之间结束，一条连接也可能承载多个请求。HAR 导入和请求级调试仍处于[方案阶段](docs/network-debugging.md)。

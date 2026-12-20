@@ -8,11 +8,17 @@ Each forward sends TCP, UDP or both to one fixed host and port. JetClash listens
 
 Saving changes or hot reloading the core may interrupt existing sessions. JetClash pauses forwarding while it saves a routing mode or node change. If saving fails, it discards queued traffic and reopens the listeners only after restoring the previous route. Node choices saved in JetClash belong to one profile, even if other profiles use the same group name.
 
+## Choosing a UDP proxy
+
+For a **UDP** or **TCP/UDP** forward, check that both the node and its server support UDP over the selected transport. With the bundled Mihomo v1.19.35, VLESS over HTTP/2 (`network: h2`) can deliver a request but lose its reply. The Trojan adapter treats `http` and `h2` as plain TCP/TLS instead of using the configured HTTP transport.
+
+JetClash blocks these combinations when you pin the forward to an individual node. You can keep the entry paused, select a compatible node, or choose TCP only. JetClash leaves the original profile unchanged. If you use rules or a group, check which node it selects: a later choice can change the effective transport.
+
 ## UDP on macOS
 
 On macOS, a dual-stack UDP socket can reuse an existing IPv4 port. The OS can then deliver a reply to the wrong local process. For **UDP** and **TCP/UDP**, use one of these routes:
 
-- **Through a proxy:** Select an individual node from the profile's `proxies` list with `udp: true`. Use VLESS, VMess or Trojan over TCP (including WebSocket, gRPC, HTTP or HTTP/2 where supported), or Shadowsocks with `udp-over-tcp: true`. This allows IPv4, IPv6 and hostnames. Check that the server supports the selected transport. Omit `dialer-proxy`, `plugin` and `smux`.
+- **Through a proxy:** Select an individual node from the profile's `proxies` list with `udp: true`. VLESS, VMess and Trojan can use TCP, WebSocket or gRPC. VLESS and VMess also support `network: http`, and VMess can use `network: h2`. For Shadowsocks, set `udp-over-tcp: true`. These options allow IPv4, IPv6 and hostnames. Omit `dialer-proxy`, `plugin` and `smux`.
 - **Direct:** Select `DIRECT` and enter a native IPv6 address such as `::1`. Mihomo DNS and sniffing must both be off to prevent destination remapping. This excludes TUN. IPv4-mapped addresses such as `::ffff:127.0.0.1` still use IPv4.
 
 With no proxy nodes or proxy providers in the profile, **Follow rules** and groups containing only built-in policies can also use the direct IPv6 settings. `REJECT` and `REJECT-DROP` can block traffic. JetClash checks the effective configuration again on a profile change. Unsupported combinations can be saved paused. JetClash keeps the previous configuration if activation fails and never switches a rejected route to `DIRECT`.
