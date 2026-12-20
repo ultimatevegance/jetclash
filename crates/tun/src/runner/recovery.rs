@@ -100,6 +100,7 @@ pub(crate) fn lost_desktop(armed: bool) -> Result<()> {
         "RUNNER_OS",
         "HOME",
         "TMPDIR",
+        "ProgramFiles",
         "SystemRoot",
         "TEMP",
         "TMP",

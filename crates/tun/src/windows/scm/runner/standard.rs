@@ -20,7 +20,7 @@ fn succeeded(result: i32) -> io::Result<()> {
     }
 }
 
-fn restricted() -> Result<OwnedHandle> {
+fn restricted(acl: &identity::Local) -> Result<OwnedHandle> {
     #[repr(C)]
     #[derive(Default)]
     struct Label {
@@ -77,6 +77,52 @@ fn restricted() -> Result<OwnedHandle> {
             (&raw const label).cast(),
             size_of_val(&label.header) as u32 + size,
         ))?;
+        // A high-integrity runner may use Administrators as its default
+        // owner and grant only that group and SYSTEM access to new objects.
+        // The child cannot rely on that group. Set defaults on this one
+        // restricted token, including for objects created by the DLL loader.
+        let mut owner = TOKEN_OWNER::default();
+        let mut dacl = TOKEN_DEFAULT_DACL::default();
+        let (mut defaulted, mut present) = (0, 0);
+        succeeded(GetSecurityDescriptorOwner(
+            acl.ptr(),
+            &mut owner.Owner,
+            &mut defaulted,
+        ))?;
+        succeeded(GetSecurityDescriptorDacl(
+            acl.ptr(),
+            &mut present,
+            &mut dacl.DefaultDacl,
+            &mut defaulted,
+        ))?;
+        ensure!(present != 0 && !dacl.DefaultDacl.is_null() && !owner.Owner.is_null());
+        succeeded(SetTokenInformation(
+            limited.as_raw_handle(),
+            TokenOwner,
+            (&raw const owner).cast(),
+            size_of_val(&owner) as u32,
+        ))
+        .context("Restricted test object owner")?;
+        succeeded(SetTokenInformation(
+            limited.as_raw_handle(),
+            TokenDefaultDacl,
+            (&raw const dacl).cast(),
+            size_of_val(&dacl) as u32,
+        ))
+        .context("Restricted test object ACL")?;
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut used = 0;
+        succeeded(GetTokenInformation(
+            limited.as_raw_handle(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of_val(&elevation) as u32,
+            &mut used,
+        ))?;
+        ensure!(
+            elevation.TokenIsElevated == 0,
+            "The VM did not issue a non-elevated test token"
+        );
         Ok(limited)
     }
 }
@@ -88,6 +134,7 @@ pub(super) struct Station {
     handle: HWINSTA,
     desktop: HDESK,
     name: Vec<u16>,
+    acl: identity::Local,
 }
 
 impl Drop for Station {
@@ -106,7 +153,7 @@ impl Station {
     pub(super) fn create(owner: &str) -> Result<Self> {
         let name = format!("JetClash-{}", uuid::Uuid::new_v4().simple());
         let acl = identity::Local::descriptor(&format!(
-            "D:P(A;;GA;;;SY)(A;;GA;;;{owner})S:(ML;;NW;;;ME)"
+            "O:{owner}D:P(A;;GA;;;SY)(A;;GA;;;{owner})S:(ML;;NW;;;ME)"
         ))?;
         let desktop = wide("Default");
         // SAFETY: this test is run alone. Associate only this test process
@@ -128,6 +175,7 @@ impl Station {
                 handle,
                 desktop: null_mut(),
                 name: wide(format!(r"{name}\Default")),
+                acl,
             };
             succeeded(SetProcessWindowStation(handle))?;
             station.desktop = CreateDesktopW(
@@ -136,7 +184,7 @@ impl Station {
                 null(),
                 0,
                 GENERIC_ALL,
-                &acl.attributes(),
+                &station.acl.attributes(),
             );
             let error = io::Error::last_os_error();
             succeeded(SetProcessWindowStation(original)).context("Restore window station")?;
@@ -149,7 +197,7 @@ impl Station {
 }
 
 pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
-    let token = restricted().context("Restrict the CI runner's own token")?;
+    let token = restricted(&station.acl).context("Restrict the CI runner's own token")?;
     let exe = std::env::current_exe()?;
     let mut command = wide(format!(
         r#""{}" --ignored --exact windows::scm::runner::standard_client --test-threads=1 --color=never"#,
@@ -167,6 +215,7 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         "JETCLASH_TEST_PARENT",
         "JETCLASH_TEST_PIPE",
         "JETCLASH_TEST_SCOPE",
+        "ProgramFiles",
         "RUNNER_ENVIRONMENT",
         "RUNNER_OS",
         "SystemRoot",
@@ -196,10 +245,10 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
             token.as_raw_handle(),
             wide(&exe).as_ptr(),
             command.as_mut_ptr(),
-            null(),
-            null(),
+            &station.acl.attributes(),
+            &station.acl.attributes(),
             0,
-            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
             env.as_ptr().cast(),
             wide(exe.parent().context(INVALID)?).as_ptr(),
             &runtime,

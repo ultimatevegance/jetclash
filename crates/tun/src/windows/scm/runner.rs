@@ -25,13 +25,20 @@ fn expect(ch: &mut Channel, step: &str) -> Result<()> {
 
 fn client(ch: &mut Channel) -> Result<()> {
     let install = Installation::desktop().context("Standard client identity")?;
-    ensure!(crate::status() == Status::NotInstalled);
+    let before = crate::status();
+    ensure!(before == Status::NotInstalled, "Initial state: {before:?}");
     send(ch, "standard")?;
     expect(ch, "registered")?;
     ensure!(Service::open(true).is_err());
     ensure!(matches!(fs::read_dir(install.root.join("service-data")),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied));
-    ensure!(crate::status() == Status::Ready);
+    let pid = Service::open(false)?
+        .context("Missing registration")?
+        .status()?
+        .dwProcessId;
+    ensure!(probe(&install, pid).context("Ordinary desktop probe")? == Status::Ready);
+    let status = crate::status();
+    ensure!(status == Status::Ready, "Registered state: {status:?}");
     send(ch, "ready")?;
     expect(ch, "stopped")?;
     ensure!(crate::status() == Status::Ready);
