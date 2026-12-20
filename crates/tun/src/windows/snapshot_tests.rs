@@ -111,6 +111,56 @@ fn name_and_guid_must_both_be_new_and_belong_to_one_live_adapter() -> Result<()>
 }
 
 #[test]
+fn unplugged_rows_must_be_unique_down_and_distinct_from_every_other_interface() -> Result<()> {
+    let mut row = MIB_IF_ROW2 {
+        InterfaceLuid: NET_LUID_LH { Value: ID.luid },
+        InterfaceIndex: ID.index,
+        InterfaceGuid: GUID::from_u128(0x01020304_0506_0708_090a_0b0c0d0e0f10),
+        Type: IF_TYPE_PROP_VIRTUAL,
+        OperStatus: IfOperStatusDown,
+        MediaConnectState: MediaConnectStateUnknown,
+        ..Default::default()
+    };
+    for (slot, c) in row.Alias.iter_mut().zip(NAME.encode_utf16()) {
+        *slot = c;
+    }
+    let check = |rows: &[MIB_IF_ROW2]| unplugged(rows, NAME, GUID_BYTES);
+    assert!(check(&[]).is_err());
+    assert_eq!(check(&[row])?, ID);
+    assert!(check(&[row, row]).is_err());
+    for active in [true, false] {
+        assert!(interface(&[row], NAME, GUID_BYTES, active).is_err());
+    }
+    row.MediaConnectState = MediaConnectStateDisconnected;
+    assert_eq!(check(&[row])?, ID);
+    for n in 0..9 {
+        let mut bad = row;
+        match n {
+            0 => bad.InterfaceLuid.Value = 0,
+            1 => bad.InterfaceIndex = 0,
+            2 => bad.OperStatus = IfOperStatusUp,
+            3 => bad.MediaConnectState = MediaConnectStateConnected,
+            4 => bad.MediaConnectState = 99,
+            5 => bad.Type = 6,
+            6 => bad.InterfaceGuid.data1 ^= 1,
+            7 => bad.Alias[0] = b'j'.into(),
+            _ => bad.Alias.fill(1),
+        }
+        assert!(check(&[bad]).is_err());
+        assert!(check(&[row, bad]).is_err());
+    }
+    let other = MIB_IF_ROW2::default();
+    assert_eq!(check(&[other, row])?, ID);
+    let mut conflict = other;
+    conflict.InterfaceIndex = ID.index;
+    assert!(check(&[conflict, row]).is_err());
+    conflict = other;
+    conflict.InterfaceLuid.Value = ID.luid;
+    assert!(check(&[row, conflict]).is_err());
+    Ok(())
+}
+
+#[test]
 fn each_family_must_have_the_requested_mtu_and_route_metric() -> Result<()> {
     for family in [AF_INET, AF_INET6] {
         let mut p = policy(true, true);

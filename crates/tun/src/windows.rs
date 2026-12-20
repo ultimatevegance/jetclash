@@ -231,10 +231,18 @@ impl Broker {
     pub(crate) fn before_commit(&self) -> bool {
         self.dns_removed()
     }
+    pub(crate) fn can_reconcile(&self) -> bool {
+        // An unplugged instance with no IP bindings, DNS or routes can
+        // still require the service's protected Commit evidence. Only
+        // explicit recovery may request that audit. The final check and
+        // every new activation continue to require complete absence.
+        self.dns_removed() || network::unplugged(&self.policy).is_ok()
+    }
     pub(crate) fn verify_dns(&self, _first: bool) -> bool {
         network::dns(&self.policy, true).is_ok()
     }
     pub(crate) fn dns_removed(&self) -> bool {
-        network::dns(&self.policy, false).is_ok()
+        network::check_device(&self.policy, false).is_ok()
+            && network::dns(&self.policy, false).is_ok()
     }
 }

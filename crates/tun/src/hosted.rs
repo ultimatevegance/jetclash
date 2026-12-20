@@ -433,6 +433,9 @@ impl Drop for Session {
 trait Approval {
     fn approved(&self) -> bool;
     fn before(&self) -> bool;
+    fn before_recovery(&self) -> bool {
+        self.before()
+    }
     fn verify(&self, first: bool) -> bool;
     fn removed(&self) -> bool;
 }
@@ -443,6 +446,10 @@ impl Approval for Broker {
     }
     fn before(&self) -> bool {
         self.before_commit()
+    }
+    #[cfg(windows)]
+    fn before_recovery(&self) -> bool {
+        self.can_reconcile()
     }
     fn verify(&self, first: bool) -> bool {
         self.verify_dns(first)

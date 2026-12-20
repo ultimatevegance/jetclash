@@ -226,6 +226,7 @@ fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()
     }
     let image = work.context("No live session")?.join("mihomo.exe");
     identity::private_file(&File::open(&image)?)?;
+    identity::private_file(&File::open(image.with_file_name("wintun.json"))?)?;
     let open = |pid: u32, expected: &Path, target: Loss| -> Result<OwnedHandle> {
         let mut access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
         if which == target {
@@ -263,9 +264,10 @@ fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()
         // Only report presence bits for the disposable session we verified.
         if let Some(dir) = image.parent() {
             println!(
-                "VM recovery: session={}, device={}, wfp={}, config={}, image={}",
+                "VM recovery: session={}, device={}, wintun={}, wfp={}, config={}, image={}",
                 dir.exists(),
                 dir.join("device.json").exists(),
+                dir.join("wintun.json").exists(),
                 dir.join("wfp.json").exists(),
                 dir.join("config.yaml").exists(),
                 image.exists()

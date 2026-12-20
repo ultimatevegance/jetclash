@@ -370,7 +370,7 @@ fn scrub(dir: &Path) -> Result<()> {
         #[cfg(windows)]
         if matches!(
             entry.file_name().to_str(),
-            Some("network.pending" | "wfp.json" | "wfp.pending" | "mihomo.exe")
+            Some("network.pending" | "wintun.json" | "wfp.json" | "wfp.pending" | "mihomo.exe")
         ) {
             continue;
         }
@@ -405,9 +405,10 @@ fn close_session(
         );
     }
     if phase == Phase::Armed {
-        let network = removed(&audit);
         platform::reconcile(path, &audit.policy)?;
-        ensure!(network, INVALID);
+        // In particular a successful Windows class-installer call does
+        // not establish that the device or its IP Helper rows are gone.
+        ensure!(removed(&audit), INVALID);
     }
     retire(path)
 }

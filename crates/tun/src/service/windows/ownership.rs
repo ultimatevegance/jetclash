@@ -1,10 +1,54 @@
-//! Authority to remove a single persistent firewall rule is specific to a
-//! session, its original network policy and the verified executable.
+//! Authority to remove a firewall rule or an unplugged adapter is specific
+//! to a session, its original network policy and the verified executable.
 use anyhow::{Context, Result, ensure};
 use jetclash_tun::hosted::{Adapter, Policy};
 use std::path::Path;
 
 const INVALID: &str = "Unconfirmed firewall ownership";
+
+/// Values collected from the live device at Commit. Recovery constructs
+/// this record again from the OS; it never opens an ID read from disk.
+#[derive(Clone, serde::Serialize)]
+pub(super) struct Device {
+    pub instance: String,
+    pub luid: u64,
+    pub index: u32,
+    pub driver: String,
+    pub first: u64,
+    pub installed: u64,
+    pub arrived: u64,
+}
+
+impl Device {
+    pub(super) fn record<'a>(
+        &'a self,
+        dir: &'a Path,
+        name: &'a str,
+    ) -> Result<(&'a str, &'a str, &'a Self)> {
+        let session = dir.file_name().and_then(|s| s.to_str()).context(INVALID)?;
+        let (class, slot) = self.driver.split_once('\\').context(INVALID)?;
+        ensure!(
+            class.eq_ignore_ascii_case("{4d36e972-e325-11ce-bfc1-08002be10318}")
+                && slot.len() == 4
+                && slot.bytes().all(|c| c.is_ascii_digit())
+                && self.first != 0
+                && self.installed != 0
+                && self.arrived != 0
+                && self.luid != 0
+                && self.index != 0,
+            "Invalid Wintun registration"
+        );
+        Ok((session, name, self))
+    }
+
+    pub(super) fn verify(&self, dir: &Path, name: &str, saved: &[u8], removed: u64) -> Result<()> {
+        ensure!(
+            removed >= self.arrived && saved == serde_json::to_vec(&self.record(dir, name)?)?,
+            "Unconfirmed Wintun ownership"
+        );
+        Ok(())
+    }
+}
 
 pub(super) fn intent<'a>(
     dir: &'a Path,
@@ -66,6 +110,61 @@ pub(super) fn examine(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn unplugged_instance_must_have_the_same_installation_and_arrival() -> Result<()> {
+        let dir = Path::new("session-8dec940d6fa9479a8f561b825dbbc3b3");
+        let name = "JetClash-test";
+        let device = Device {
+            instance: r"SWD\Wintun\{01020304-0506-0708-090a-0b0c0d0e0f10}".into(),
+            luid: 0x35000000000001,
+            index: 17,
+            driver: r"{4D36E972-E325-11CE-BFC1-08002BE10318}\0013".into(),
+            first: 11,
+            installed: 12,
+            arrived: 13,
+        };
+        let bytes = serde_json::to_vec(&device.record(dir, name)?)?;
+        device.verify(dir, name, &bytes, 14)?;
+        assert!(device.verify(dir, name, &bytes, 12).is_err());
+        assert!(device.verify(dir, "other", &bytes, 14).is_err());
+        assert!(
+            device
+                .verify(Path::new("session-other"), name, &bytes, 14)
+                .is_err()
+        );
+        for n in 0..bytes.len() {
+            assert!(device.verify(dir, name, &bytes[..n], 14).is_err());
+        }
+        for n in 0..7 {
+            let mut other = device.clone();
+            match n {
+                0 => other.instance.push('2'),
+                1 => other.index += 1,
+                2 => other.luid += 1,
+                3 => other.driver.replace_range(42.., "4"),
+                4 => other.first += 1,
+                5 => other.installed += 1,
+                _ => other.arrived += 1,
+            }
+            assert!(other.record(dir, name).is_ok());
+            assert!(other.verify(dir, name, &bytes, 16).is_err());
+        }
+        for n in 0..7 {
+            let mut bad = device.clone();
+            match n {
+                0 => bad.driver.replace_range(0..1, "0"),
+                1 => bad.index = 0,
+                2 => bad.luid = 0,
+                3 => bad.driver.push('3'),
+                4 => bad.first = 0,
+                5 => bad.installed = 0,
+                _ => bad.arrived = 0,
+            }
+            assert!(bad.record(dir, name).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn cleanup_requires_the_same_directory_engine_adapter_and_stack() -> Result<()> {

@@ -8,6 +8,7 @@ use super::{
 use crate::hosted::Policy;
 use anyhow::{Result, bail, ensure};
 use ipnet::IpNet;
+pub use pnp::NAME as WINTUN_NAME;
 use std::{
     collections::BTreeSet,
     ptr::{null, null_mut},
@@ -77,15 +78,84 @@ macro_rules! rows {
 
 fn interface(name: &str, active: bool) -> Result<Option<Interface>> {
     let wanted = guid(name)?;
+    if !active {
+        rows!(GetIfTable2Ex,MibIfTableNormal,rows:MIB_IF_ROW2,
+            snapshot::interface(rows,name,wanted,false))?;
+    }
     rows!(GetIfTable2Ex,MibIfTableRaw,rows:MIB_IF_ROW2,
         snapshot::interface(rows,name,wanted,active))
+}
+
+pub fn instance(policy: &Policy) -> Result<String> {
+    let id = uuid::Uuid::from_bytes_le(guid(&policy.adapter.device)?);
+    Ok(format!(r"SWD\Wintun\{}", id.braced()))
+}
+
+/// An unplugged instance can retain properties and a persistent NDIS
+/// registration. Do not reuse its GUID, even if DIGCF_PRESENT omits it.
+pub fn device_node(policy: &Policy, include_unplugged: bool) -> Result<Option<u32>> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_LOCATE_DEVNODE_NORMAL, CM_LOCATE_DEVNODE_PHANTOM, CM_Locate_DevNodeW,
+        CR_NO_SUCH_DEVNODE, CR_SUCCESS,
+    };
+    let flags = if include_unplugged {
+        CM_LOCATE_DEVNODE_PHANTOM
+    } else {
+        CM_LOCATE_DEVNODE_NORMAL
+    };
+    let id = super::wide(instance(policy)?);
+    let mut node = 0;
+    // SAFETY: the ID is always a nonempty, local, terminated Wintun
+    // instance. Neither flag cancels pending removal.
+    match unsafe { CM_Locate_DevNodeW(&mut node, id.as_ptr(), flags) } {
+        CR_SUCCESS if node != 0 => Ok(Some(node)),
+        CR_NO_SUCH_DEVNODE => Ok(None),
+        _ => bail!(INVALID),
+    }
 }
 
 /// Only used at activation and cleanup boundaries. The heartbeat checks
 /// the pinned LUID and live IP tables without enumerating plug-and-play.
 pub fn check_device(policy: &Policy, active: bool) -> Result<()> {
     let name = &policy.adapter.device;
-    snapshot::wintun_identity(&pnp::devices()?, name, guid(name)?, active)
+    snapshot::wintun_identity(&pnp::devices()?, name, guid(name)?, active)?;
+    ensure!(device_node(policy, !active)?.is_some() == active, INVALID);
+    Ok(())
+}
+
+pub fn live_device(policy: &Policy) -> Result<Interface> {
+    check_device(policy, true)?;
+    interface(&policy.adapter.device, true)?.ok_or_else(|| anyhow::anyhow!(INVALID))
+}
+
+/// Independent, read-only precondition for retiring a disconnected
+/// instance. There must be no IP binding or dependency left on either
+/// identifier, including routes outside the synthetic address ranges.
+pub fn unplugged(policy: &Policy) -> Result<Interface> {
+    let name = &policy.adapter.device;
+    let wanted = guid(name)?;
+    snapshot::wintun_identity(&pnp::devices()?, name, wanted, false)?;
+    ensure!(device_node(policy, false)?.is_none(), INVALID);
+    let id = rows!(GetIfTable2Ex,MibIfTableRaw,rows:MIB_IF_ROW2,
+        snapshot::unplugged(rows,name,wanted))?;
+    rows!(GetIpInterfaceTable,AF_UNSPEC,rows:MIB_IPINTERFACE_ROW,
+        ensure!(rows.iter().all(|r| id.distinct(r.InterfaceLuid,r.InterfaceIndex)), INVALID));
+    rows!(GetUnicastIpAddressTable,AF_UNSPEC,rows:MIB_UNICASTIPADDRESS_ROW,{
+        ensure!(rows.iter().all(|r| id.distinct(r.InterfaceLuid,r.InterfaceIndex)), INVALID);
+        snapshot::addresses(rows,None,policy.ipv6)
+    })?;
+    rows!(GetIpForwardTable2,AF_UNSPEC,rows:MIB_IPFORWARD_ROW2,{
+        ensure!(rows.iter().all(|r| id.distinct(r.InterfaceLuid,r.InterfaceIndex)), INVALID);
+        snapshot::routes(rows,None,&BTreeSet::new())
+    })?;
+    snapshot::dns_on(&adapters()?, policy, None, best_route)?;
+    let normal = rows!(GetIfTable2Ex,MibIfTableNormal,rows:MIB_IF_ROW2,
+        snapshot::unplugged(rows,name,wanted))?;
+    ensure!(
+        normal == id && device_node(policy, false)?.is_none(),
+        INVALID
+    );
+    Ok(id)
 }
 
 fn options(id: Interface, policy: &Policy) -> Result<()> {

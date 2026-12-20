@@ -19,7 +19,7 @@ use windows_sys::{
 };
 
 // The property queried by WintunOpenAdapter in the pinned Wintun 0.14.1 API.
-pub(super) const NAME: DEVPROPKEY = DEVPROPKEY {
+pub const NAME: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x3361c968_2f2e_4660_b47e_699cdc4c32b9),
     pid: DEVPROPID_FIRST_USABLE + 1,
 };

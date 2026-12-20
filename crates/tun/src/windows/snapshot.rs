@@ -11,7 +11,10 @@ use windows_sys::{
     Win32::{
         NetworkManagement::{
             IpHelper::*,
-            Ndis::{IfOperStatusUp, MediaConnectStateConnected, NET_LUID_LH},
+            Ndis::{
+                IfOperStatusDown, IfOperStatusUp, MediaConnectStateConnected,
+                MediaConnectStateDisconnected, MediaConnectStateUnknown, NET_LUID_LH,
+            },
         },
         Networking::WinSock::{
             AF_INET, AF_INET6, IpDadStatePreferred, MIB_IPPROTO_LOCAL, RouterDiscoveryDisabled,
@@ -65,6 +68,17 @@ fn luid(id: NET_LUID_LH) -> u64 {
     unsafe { id.Value }
 }
 
+impl Interface {
+    pub(super) fn distinct(self, other: NET_LUID_LH, index: u32) -> bool {
+        self.luid != luid(other) && self.index != index
+    }
+}
+
+fn alias(row: &MIB_IF_ROW2) -> Result<String> {
+    let end = row.Alias.iter().position(|n| *n == 0).context(INVALID)?;
+    Ok(String::from_utf16(&row.Alias[..end])?)
+}
+
 fn ip(address: &SOCKADDR_INET) -> Result<IpAddr> {
     // SAFETY: only read the union arm selected by the OS family.
     unsafe {
@@ -84,8 +98,7 @@ pub(super) fn interface(
 ) -> Result<Option<Interface>> {
     let mut found = None;
     for row in rows {
-        let alias = &row.Alias[..row.Alias.iter().position(|n| *n == 0).context(INVALID)?];
-        let alias = String::from_utf16(alias)?;
+        let alias = alias(row)?;
         let matched = bytes(row.InterfaceGuid) == wanted;
         if !matched && !alias.eq_ignore_ascii_case(name) {
             continue;
@@ -109,6 +122,46 @@ pub(super) fn interface(
     }
     ensure!(found.is_some() == active, INVALID);
     Ok(found)
+}
+
+/// A surprise-unplugged Wintun can leave an NDIS row after both IP
+/// bindings disappear. This is evidence for a separate cleanup operation,
+/// never sufficient for either activation or a successful stop receipt.
+pub(super) fn unplugged(rows: &[MIB_IF_ROW2], name: &str, wanted: [u8; 16]) -> Result<Interface> {
+    let mut found = None;
+    for row in rows {
+        let alias = alias(row)?;
+        let matched = bytes(row.InterfaceGuid) == wanted;
+        if !matched && !alias.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let id = Interface {
+            luid: luid(row.InterfaceLuid),
+            index: row.InterfaceIndex,
+        };
+        ensure!(
+            matched
+                && alias == name
+                && found.is_none()
+                && id.luid != 0
+                && id.index != 0
+                && row.Type == IF_TYPE_PROP_VIRTUAL
+                && row.OperStatus == IfOperStatusDown
+                && [MediaConnectStateUnknown, MediaConnectStateDisconnected]
+                    .contains(&row.MediaConnectState),
+            INVALID
+        );
+        found = Some(id);
+    }
+    let id = found.context(INVALID)?;
+    ensure!(
+        rows.iter()
+            .filter(|row| !id.distinct(row.InterfaceLuid, row.InterfaceIndex))
+            .count()
+            == 1,
+        INVALID
+    );
+    Ok(id)
 }
 
 pub(super) fn options(

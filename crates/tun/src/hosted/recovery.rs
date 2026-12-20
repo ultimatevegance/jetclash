@@ -227,7 +227,7 @@ impl Pending {
         // Authenticate the current installation independently, and bracket
         // the service audit with ordinary desktop DNS observations.
         let (mut ch, broker) = open(&policy)?;
-        ensure!(broker.approved() && broker.before(), UNCONFIRMED);
+        ensure!(broker.approved() && broker.before_recovery(), UNCONFIRMED);
         wire::write(&mut ch, &Request::Reconcile { session }, 2048)?;
         ensure!(
             ch.reply()? == (Reply::Reconciled { id: self.record.id })

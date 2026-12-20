@@ -7,6 +7,7 @@ mod firewall;
 #[cfg(test)]
 mod isolated;
 mod ownership;
+mod wintun;
 use super::{
     assets,
     host::{self, Owner},
@@ -331,8 +332,8 @@ impl Guard {
         pid: u32,
         index: u64,
     ) -> Result<()> {
-        if work.is_some() {
-            network::check_device(policy, true)?;
+        if let Some(work) = work {
+            wintun::capture(&work.dir, policy, index)?;
         }
         if let Some(filters) = &self.filters {
             filters.verify(work.map(|w| w.dir.as_path()), policy, pid, index)?;
@@ -381,6 +382,7 @@ pub(super) fn reconcile(dir: &Path, policy: &Policy) -> Result<()> {
             INVALID
         );
     }
+    wintun::reconcile(dir, policy)?;
     // Retain all proof until the session directory is atomically retired.
     Ok(())
 }
