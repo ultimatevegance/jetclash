@@ -1,5 +1,6 @@
 //! Shared with jetclash-enhance so applying edits doesn't require linking
-//! the subscription HTTP client. Only the specified proxy lists are typed.
+//! the subscription HTTP client. Follow Mihomo's distinction between
+//! loosely typed node maps and fields decoded directly as strings.
 use serde::{
     Deserialize, Deserializer,
     de::{
@@ -143,7 +144,25 @@ impl<'de, const EDITS: bool> Visitor<'de> for Lists<EDITS> {
     }
 }
 
-pub(super) fn decode<const EDITS: bool>(text: &str, options: Options) -> Result<Value, Error> {
+#[path = "profile_strings.rs"]
+mod strings;
+
+pub(super) fn decode<const EDITS: bool>(text: &str, mut options: Options) -> Result<Value, Error> {
+    // Mihomo decodes profiles through untyped YAML maps for proxy options.
+    // In particular "on", "off", "NO" and "y" can be names or credentials.
+    // Keep the original spelling in profiles, providers and enhancement edits.
+    options.strict_booleans = true;
+    // go-yaml resolves an unquoted 0123 in a map as the integer 83. A
+    // quoted password remains text, as does a REALITY short ID below.
+    options.legacy_octal_numbers = true;
+    let mut value = decode_ids::<EDITS>(text, options.clone())?;
+    if !EDITS {
+        strings::restore(text, options, &mut value)?;
+    }
+    Ok(value)
+}
+
+fn decode_ids<const EDITS: bool>(text: &str, options: Options) -> Result<Value, Error> {
     if (!text.contains("short-id") && !text.contains('\\'))
         || serde_json::from_str::<IgnoredAny>(text).is_ok()
     {

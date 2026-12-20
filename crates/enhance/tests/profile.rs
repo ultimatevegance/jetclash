@@ -122,7 +122,7 @@ fn valid_provider_keeps_dynamic_members() {
     let out = local(
         json!({"proxy-providers":{"provider":{}},"proxy-groups":[
         {"name":"a","use":["provider","missing"],"proxies":["dynamic"]},
-        {"name":"b","use":["missing"],"proxies":["dynamic","a","provider","PASS","REJECT-DROP"]}]}),
+        {"name":"b","use":["missing"],"proxies":["dynamic","a","provider","PASS","REJECT-DROP","PASS-RULE","COMPATIBLE"]}]}),
         Enhancement::default(),
     )
     .unwrap();
@@ -130,7 +130,14 @@ fn valid_provider_keeps_dynamic_members() {
     assert_eq!(out["proxy-groups"][0]["proxies"], json!(["dynamic"]));
     assert_eq!(
         out["proxy-groups"][1]["proxies"],
-        json!(["a", "provider", "PASS", "REJECT-DROP"])
+        json!([
+            "a",
+            "provider",
+            "PASS",
+            "REJECT-DROP",
+            "PASS-RULE",
+            "COMPATIBLE"
+        ])
     );
 }
 

@@ -193,7 +193,10 @@ fn yaml(text: &str, kind: &str) -> Result<Value> {
     match kind {
         "merge" => profile_yaml::decode::<false>(text, Default::default()),
         "proxies" => profile_yaml::decode::<true>(text, Default::default()),
-        _ => serde_saphyr::from_str(text),
+        _ => serde_saphyr::from_str_with_options(
+            text,
+            serde_saphyr::options! { strict_booleans: true, legacy_octal_numbers: true },
+        ),
     }
     .map_err(|_| anyhow!("invalid enhancement YAML"))
 }

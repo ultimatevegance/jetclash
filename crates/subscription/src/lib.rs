@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 pub use remote::{
-    Downloaded, Options, Proxy, TransferError, Usage, fetch, fetch_cancellable, parse_link,
-    valid_redirect_host, valid_web_page,
+    Downloaded, Options, ProviderRequest, Proxy, TransferError, Usage, fetch, fetch_cancellable,
+    parse_link, valid_redirect_host, valid_web_page,
 };
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -34,14 +34,87 @@ fn is_uri(line: &str) -> bool {
         .is_some_and(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// Decode a profile or bare list with the caller's YAML budget. Only recover
-/// REALITY IDs: generic number decoding loses leading zeros and exponent text.
+/// Decode a profile or bare list with the caller's YAML budget, preserving
+/// REALITY IDs and the spelling of fields Mihomo reads directly as text.
 pub fn decode_profile_yaml(
     text: &str,
     options: serde_saphyr::Options,
 ) -> Result<Value, serde_saphyr::Error> {
     profile_yaml::decode::<false>(text, options)
         .map_err(|_| serde::de::Error::custom("invalid profile YAML"))
+}
+
+/// Apply the same scalar rules to the `prepend` and `append` proxy lists
+/// of a sequence edit during an offline import.
+pub fn decode_proxy_edits_yaml(
+    text: &str,
+    options: serde_saphyr::Options,
+) -> Result<Value, serde_saphyr::Error> {
+    profile_yaml::decode::<true>(text, options)
+        .map_err(|_| serde::de::Error::custom("invalid proxy edits YAML"))
+}
+
+fn uri_nodes(text: &str) -> Result<Option<Vec<Value>>> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .peekable();
+    if !lines.peek().is_some_and(|s| is_uri(s)) {
+        return Ok(None);
+    }
+    let mut list = Vec::new();
+    for line in lines {
+        ensure!(
+            line.len() <= MAX_LINK && list.len() < MAX_NODES,
+            "node list too large"
+        );
+        list.push(uri::parse(line).ok_or_else(|| {
+            anyhow!(
+                "invalid or unsupported proxy at position {}",
+                list.len() + 1
+            )
+        })?);
+    }
+    Ok(Some(list))
+}
+
+/// A provider is a list of outbound nodes. Do not apply profile import's
+/// renaming, synthetic group or rules: Mihomo filters by the original names
+/// and suppresses duplicates before applying its own overrides.
+pub fn provider_payload(bytes: &[u8]) -> Result<Value> {
+    const INVALID: &str = "Invalid proxy provider";
+    ensure!(!bytes.is_empty() && bytes.len() <= MAX_BYTES, INVALID);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| anyhow!(INVALID))?
+        .trim_start_matches('\u{feff}');
+    let decoded = (!text.contains(':'))
+        .then(|| uri::base64_text(text.trim()))
+        .flatten();
+    let payload = if let Some(nodes) = uri_nodes(decoded.as_deref().unwrap_or(text))? {
+        Value::Array(nodes)
+    } else {
+        let options = serde_saphyr::options! {
+            budget:serde_saphyr::budget!{
+                max_documents:1,max_total_scalar_bytes:MAX_BYTES,max_recorded_anchor_bytes:MAX_BYTES,
+            },
+        };
+        let mut parsed = decode_profile_yaml(text, options).map_err(|_| anyhow!(INVALID))?;
+        parsed
+            .get_mut("proxies")
+            .ok_or_else(|| anyhow!(INVALID))?
+            .take()
+    };
+    ensure!(
+        payload.as_array().is_some_and(|a| !a.is_empty()
+            && a.len() <= MAX_NODES
+            && a.iter().all(|node| node["name"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096)
+                && node["type"].is_string())),
+        INVALID
+    );
+    Ok(payload)
 }
 
 /// Preserve editable full profiles; supply a selector and rule for bare lists.
@@ -57,25 +130,7 @@ pub fn normalize(input: &str) -> Result<String> {
     } else {
         text
     };
-    let mut lines = text
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with('#'))
-        .peekable();
-    let mut nodes = if lines.peek().is_some_and(|s| is_uri(s)) {
-        let mut list = Vec::new();
-        for line in lines {
-            ensure!(
-                line.len() <= MAX_LINK && list.len() < MAX_NODES,
-                "node list too large"
-            );
-            list.push(uri::parse(line).ok_or_else(|| {
-                anyhow!(
-                    "invalid or unsupported proxy at position {}",
-                    list.len() + 1
-                )
-            })?);
-        }
+    let mut nodes = if let Some(list) = uri_nodes(text)? {
         list
     } else {
         let options = serde_saphyr::options! {
@@ -169,6 +224,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn provider_snapshots_preserve_names_and_ignore_unrelated_profile_sections() -> Result<()> {
+        let body = br#"
+external-controller: 192.0.2.1:123
+rules: [anything]
+proxies:
+  - {name: NO, type: vless, reality-opts: {short-id: 0012}}
+  - {name: NO, type: http, password: 0123}
+  - {name: DIRECT, type: direct}
+"#;
+        let payload = provider_payload(body)?;
+        assert_eq!(
+            payload,
+            json!([
+                {"name":"NO","type":"vless","reality-opts":{"short-id":"0012"}},
+                {"name":"NO","type":"http","password":83},
+                {"name":"DIRECT","type":"direct"},
+            ])
+        );
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let list =
+            "trojan://private@node.invalid:443#Example\ntrojan://other@node.invalid:443#Example";
+        let parsed = provider_payload(list.as_bytes())?;
+        assert_eq!(parsed[0]["name"], parsed[1]["name"]);
+        assert_eq!(provider_payload(STANDARD.encode(list).as_bytes())?, parsed);
+        for bad in [
+            "proxies: []",
+            "proxy-providers: {}",
+            "proxies: [{name: private}]",
+            "proxies: [{type: direct, name: private}]\n---\nproxies: []",
+            "proxies: [{type: direct, name: private}",
+            "trojan://private@node.invalid:443\nbad",
+        ] {
+            let err = provider_payload(bad.as_bytes()).unwrap_err();
+            assert!(!format!("{err:#}").contains("private"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn string_fields_and_untyped_node_options_follow_distinct_yaml_rules() -> Result<()> {
+        let text = r#"
+number: &id 0123
+GLOBAL-UA: *id
+dns:
+  enable: TRUE
+  fake-ip-filter: [*id, TRUE, 0007, 0x2f, 1234e2, '0123', !!str yes, null, 'a.invalid']
+  fallback-filter: {geoip: true, geoip-code: NO, domain: [FALSE, *id]}
+proxies:
+  - {name: *id, username: 0007, password: '0007', sni: 0x2f, reality-opts: {short-id: *id}}
+  - {name: off, username: YES, password: false, reality-opts: {short-id: 12e999}}
+"#;
+        let doc = decode_profile_yaml(text, Default::default())?;
+        assert_eq!(doc["number"], 83);
+        assert_eq!(doc["GLOBAL-UA"], "0123");
+        assert_eq!(doc["dns"]["enable"], true);
+        assert_eq!(
+            doc["dns"]["fake-ip-filter"],
+            json!([
+                "0123",
+                "TRUE",
+                "0007",
+                "0x2f",
+                "1234e2",
+                "0123",
+                "yes",
+                null,
+                "a.invalid"
+            ])
+        );
+        assert_eq!(
+            doc["dns"]["fallback-filter"],
+            json!({"geoip":true,"geoip-code":"NO","domain":["FALSE","0123"]})
+        );
+        let first = &doc["proxies"][0];
+        assert_eq!(first["name"], 83);
+        assert_eq!(first["username"], 7);
+        assert_eq!(first["password"], "0007");
+        assert_eq!(first["sni"], 47);
+        assert_eq!(first["reality-opts"]["short-id"], "0123");
+        let second = &doc["proxies"][1];
+        assert_eq!(second["name"], "off");
+        assert_eq!(second["username"], "YES");
+        assert_eq!(second["password"], false);
+        assert_eq!(second["reality-opts"]["short-id"], "12e999");
+        Ok(())
+    }
+
+    #[test]
+    fn dns_strings_follow_alias_definitions_and_explicit_overrides() -> Result<()> {
+        for body in [
+            "<<: *base, fake-ip-filter: [TRUE]",
+            "fake-ip-filter: [TRUE], <<: *base",
+        ] {
+            let text = format!(
+                "base: &base {{fake-ip-filter: [0007], fallback: [0123]}}\ndns: {{{body}}}"
+            );
+            let value = decode_profile_yaml(&text, Default::default())?;
+            assert_eq!(value["base"]["fake-ip-filter"], json!([7]));
+            assert_eq!(value["dns"]["fake-ip-filter"], json!(["TRUE"]));
+            assert_eq!(value["dns"]["fallback"], json!(["0123"]));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn numeric_json_ids_survive_generated_profiles() -> Result<()> {
         let list = r#"[{"name":"A","type":"vless","port":443,"reality-opts":{"short-id":1234}}]"#;
         for input in [list.to_owned(), format!(r#"{{"proxies":{list}}}"#)] {
@@ -213,6 +373,9 @@ proxy-providers:
 metadata: {short-id: 0012, port: 443}
 "#;
         let mut expected: Value = serde_saphyr::from_str(&text.replace("12e999", "'12e999'"))?;
+        // Outside a REALITY field, go-yaml resolves plain 0012 as octal.
+        expected["defaults"]["short-id"] = json!(10);
+        expected["metadata"]["short-id"] = json!(10);
         expected["proxies"][2]["reality-opts"]["short-id"] = json!("0012");
         expected["proxy-providers"]["a"]["payload"][1]["reality-opts"]["short-id"] = json!("0012");
         assert_eq!(decode_profile_yaml(text, Default::default())?, expected);
@@ -254,6 +417,7 @@ proxies:
 other: *shared
 "#;
         let mut expected: Value = serde_saphyr::from_str(text)?;
+        expected["opts"]["short-id"] = json!(10);
         for (i, id) in ["1234e123", "0012", "0e5", "0012"].iter().enumerate() {
             expected["proxies"][i]["reality-opts"]["short-id"] = json!(id);
         }

@@ -210,14 +210,33 @@ fn profile_name(headers: &HeaderMap, url: &Url) -> Option<String> {
     display_name(&last).filter(|s| s.ends_with(".yaml") || s.ends_with(".yml"))
 }
 
-fn bounded(reader: impl Read) -> Result<Vec<u8>> {
+fn bounded(reader: impl Read, limit: usize, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    let mut reader = reader.take(limit as u64 + 1);
+    let mut chunk = [0u8; 16 << 10];
     let mut bytes = Vec::new();
-    reader
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| TransferError::Body)?;
-    ensure!(bytes.len() <= MAX_BYTES, "subscription too large");
-    Ok(bytes)
+    loop {
+        // Stop consuming both the network body and decompressed output when
+        // the job is cancelled or its specific service session ends.
+        ensure!(!cancelled(), "subscription cancelled");
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => return Ok(bytes),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(TransferError::Body.into()),
+        };
+        ensure!(n <= limit - bytes.len(), "subscription too large");
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn is_gzip(headers: &HeaderMap) -> Result<bool> {
+    let mut values = headers.get_all("content-encoding").iter();
+    match (values.next().map(|v| v.as_bytes()), values.next()) {
+        (None, None) => Ok(false),
+        (Some(v), None) if v.eq_ignore_ascii_case(b"identity") => Ok(false),
+        (Some(v), None) if v.eq_ignore_ascii_case(b"gzip") => Ok(true),
+        _ => bail!("unsupported subscription encoding"),
+    }
 }
 
 /// Validate an ASCII DNS name for the redirect list. This checks the spelling
@@ -364,6 +383,140 @@ pub fn fetch_cancellable(
         current.set_path(path);
         current.set_query(Some(q));
     }
+    let (bytes, headers, current) = transfer(current, options, None, MAX_BYTES, cancelled)?;
+    let h = &headers;
+    let usage = usage(h);
+    let web_page = h
+        .get("profile-web-page-url")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| valid_web_page(s))
+        .map(str::to_owned);
+    let interval_minutes = h
+        .get("profile-update-interval")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .and_then(|n| n.checked_mul(60));
+    let name = name.or_else(|| profile_name(h, &current));
+    let yaml =
+        normalize(std::str::from_utf8(&bytes).map_err(|_| anyhow!("subscription is not UTF-8"))?)?;
+    Ok(Downloaded {
+        yaml,
+        name,
+        web_page,
+        usage,
+        interval_minutes,
+    })
+}
+
+/// The desktop owns provider credentials. Do not derive Debug or include
+/// parser diagnostics: both the URL and the headers can contain tokens.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderRequest {
+    url: Url,
+    user_agent: String,
+    headers: HeaderMap,
+    limit: usize,
+}
+
+impl ProviderRequest {
+    pub fn new(
+        url: &str,
+        user_agent: &str,
+        custom: Option<&serde_json::Value>,
+        limit: usize,
+    ) -> Result<Self> {
+        use reqwest::header::{HeaderName, HeaderValue};
+        const INVALID: &str = "Invalid HTTPS provider request";
+        ensure!(
+            (1..=MAX_BYTES).contains(&limit)
+                && valid_web_page(url)
+                && url.strip_prefix("https://").is_some_and(|rest| {
+                    let host = rest.split(['/', '?']).next().unwrap_or_default();
+                    !host.contains('%') && !host.ends_with(':')
+                })
+                && !url.contains('#'),
+            INVALID
+        );
+        let url = parse_http(url)?;
+        ensure!(url.port() != Some(0), INVALID);
+        let mut headers = HeaderMap::new();
+        let mut agent = None;
+        if let Some(custom) = custom {
+            let rows = custom
+                .as_object()
+                .filter(|m| m.len() <= 16)
+                .ok_or_else(|| anyhow!(INVALID))?;
+            let mut size = 0;
+            for (key, values) in rows {
+                let name = HeaderName::from_bytes(key.as_bytes()).map_err(|_| anyhow!(INVALID))?;
+                let values = values
+                    .as_array()
+                    .filter(|a| a.len() == 1)
+                    .ok_or_else(|| anyhow!(INVALID))?;
+                let text = values[0].as_str().ok_or_else(|| anyhow!(INVALID))?;
+                size += key.len() + text.len();
+                ensure!(
+                    size <= 16384 && !text.chars().any(char::is_control),
+                    INVALID
+                );
+                let mut value = HeaderValue::from_str(text).map_err(|_| anyhow!(INVALID))?;
+                if name == "user-agent" {
+                    ensure!(agent.replace(text).is_none(), INVALID);
+                } else {
+                    ensure!(
+                        matches!(
+                            name.as_str(),
+                            "accept" | "authorization" | "cookie" | "accept-language"
+                        ) || name.as_str().starts_with("x-"),
+                        INVALID
+                    );
+                    value.set_sensitive(true);
+                    ensure!(headers.insert(name, value).is_none(), INVALID);
+                }
+            }
+        }
+        let user_agent = agent.unwrap_or(user_agent);
+        ensure!(
+            user_agent.len() <= 1024
+                && !user_agent.chars().any(char::is_control)
+                && HeaderValue::from_str(user_agent).is_ok(),
+            INVALID
+        );
+        Ok(Self {
+            url,
+            user_agent: user_agent.to_owned(),
+            headers,
+            limit,
+        })
+    }
+
+    /// No deep links, synthesized query strings, system proxy or direct
+    /// fallback. A provider refresh is bound to the current core's port.
+    pub fn fetch(&self, port: u16, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+        ensure!(!cancelled(), "provider update cancelled");
+        let options = Options {
+            user_agent: self.user_agent.clone(),
+            proxy: Proxy::Mihomo(port),
+            ..Default::default()
+        };
+        Ok(transfer(
+            self.url.clone(),
+            &options,
+            Some(&self.headers),
+            self.limit,
+            cancelled,
+        )?
+        .0)
+    }
+}
+
+fn transfer(
+    mut current: Url,
+    options: &Options,
+    headers: Option<&HeaderMap>,
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, HeaderMap, Url)> {
     ensure!(
         (1..=3600).contains(&options.timeout_secs) && options.user_agent.len() <= 1024,
         "invalid download options"
@@ -426,7 +579,14 @@ pub fn fetch_cancellable(
                 "系统代理不可用 · Required system proxy unavailable"
             );
         }
-        let request = subscription_request(&client, &current, &original, options)?;
+        let mut request = subscription_request(&client, &current, &original, options)?;
+        if let Some(headers) = headers {
+            ensure!(
+                current.origin() == original.origin(),
+                "unsafe provider redirect"
+            );
+            request = request.headers(headers.clone());
+        }
         let timeout = deadline
             .checked_duration_since(Instant::now())
             .ok_or(TransferError::Timeout)?;
@@ -451,40 +611,21 @@ pub fn fetch_cancellable(
             return Err(TransferError::Body.into());
         }
         ensure!(
-            response.content_length().unwrap_or_default() <= MAX_BYTES as u64,
+            response.content_length().unwrap_or_default() <= limit as u64,
             "subscription too large"
         );
-        let usage = usage(h);
-        let web_page = h
-            .get("profile-web-page-url")
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| valid_web_page(s))
-            .map(str::to_owned);
-        let interval_minutes = h
-            .get("profile-update-interval")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .and_then(|n| n.checked_mul(60));
-        let name = name.or_else(|| profile_name(h, &current));
-        let gzip = match h.get("content-encoding").map(|v| v.as_bytes()) {
-            None | Some(b"identity") => false,
-            Some(v) if v.eq_ignore_ascii_case(b"gzip") => true,
-            _ => bail!("unsupported subscription encoding"),
-        };
-        let mut bytes = bounded(response)?;
+        let headers = h.clone();
+        let gzip = is_gzip(h)?;
+        let mut bytes = bounded(response, limit, cancelled)?;
         if gzip {
-            bytes = bounded(flate2::read::MultiGzDecoder::new(&bytes[..]))?;
+            bytes = bounded(
+                flate2::read::MultiGzDecoder::new(&bytes[..]),
+                limit,
+                cancelled,
+            )?;
         }
-        let yaml = normalize(
-            std::str::from_utf8(&bytes).map_err(|_| anyhow!("subscription is not UTF-8"))?,
-        )?;
-        return Ok(Downloaded {
-            yaml,
-            name,
-            web_page,
-            usage,
-            interval_minutes,
-        });
+        ensure!(!cancelled(), "subscription cancelled");
+        return Ok((bytes, headers, current));
     }
     bail!("too many redirects")
 }
@@ -492,6 +633,73 @@ pub fn fetch_cancellable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_headers_and_credentials_stay_on_the_configured_https_route() -> Result<()> {
+        use serde_json::json;
+        use std::{io::Write, net::TcpListener};
+        let url = "https://node.invalid:8443/a?key=private";
+        let custom =
+            json!({"User-Agent":["custom"],"Authorization":["Bearer private"],"X-Test":["ok"]});
+        let request = ProviderRequest::new(url, "default", Some(&custom), 100)?;
+        assert_eq!(request.user_agent, "custom");
+        assert!(request.headers["authorization"].is_sensitive());
+        for invalid in [
+            "http://node.invalid",
+            "https://@node.invalid",
+            "https://user:private@node.invalid",
+            "https://node.invalid:0",
+            "https://node.invalid:",
+            "https://node.invalid#token",
+            "https://%6eode.invalid",
+            "https://node.invalid\\other",
+            "clash://install-config",
+        ] {
+            assert!(ProviderRequest::new(invalid, "agent", None, 100).is_err());
+        }
+        for headers in [
+            json!({"Authorization":"private"}),
+            json!({"user-agent":["a"],"User-Agent":["b"]}),
+            json!({"host":["private"]}),
+            json!({"authorization":["a","b"]}),
+            json!({"proxy-authorization":["private"]}),
+            json!({"x-test":["ok\r\nprivate"]}),
+            json!({"content-length":["1"]}),
+            json!({"cookie":["a"],"Cookie":["b"]}),
+        ] {
+            let err = ProviderRequest::new(url, "default", Some(&headers), 100)
+                .err()
+                .unwrap();
+            assert!(!format!("{err:#}").contains("private"));
+        }
+        assert!(ProviderRequest::new(url, "agent", None, MAX_BYTES + 1).is_err());
+        assert!(request.fetch(0, &|| false).is_err());
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        assert!(request.fetch(port, &|| true).is_err());
+        assert!(listener.accept().is_err());
+        listener.set_nonblocking(false)?;
+        let server = std::thread::spawn(move || -> Result<()> {
+            let (mut socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut input = Vec::new();
+            let mut byte = [0];
+            while !input.ends_with(b"\r\n\r\n") && input.len() < 4096 {
+                socket.read_exact(&mut byte)?;
+                input.push(byte[0]);
+            }
+            let text = std::str::from_utf8(&input)?;
+            assert!(text.starts_with("CONNECT node.invalid:8443 "));
+            assert!(!text.contains("private") && !text.contains("custom"));
+            socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")?;
+            Ok(())
+        });
+        let err = request.fetch(port, &|| false).unwrap_err();
+        assert!(!format!("{err:#}").contains("private"));
+        server.join().unwrap()?;
+        Ok(())
+    }
 
     #[test]
     fn redirect_policy() {
@@ -612,6 +820,33 @@ mod tests {
 
     #[test]
     fn decoded_body_is_bounded_even_without_content_length() {
-        assert!(bounded(std::io::repeat(0)).is_err());
+        assert!(bounded(std::io::repeat(0), MAX_BYTES, &|| false).is_err());
+    }
+
+    #[test]
+    fn revocation_and_limits_apply_during_body_reads_and_decompression() -> Result<()> {
+        use std::{cell::Cell, io::Write};
+        let plain = vec![42; 65536];
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(&plain)?;
+        let wire = gzip.finish()?;
+        let decode = || flate2::read::MultiGzDecoder::new(&wire[..]);
+        assert_eq!(bounded(decode(), plain.len(), &|| false)?, plain);
+        assert!(bounded(decode(), plain.len() - 1, &|| false).is_err());
+        for mut input in [Box::new(&plain[..]) as Box<dyn Read>, Box::new(decode())] {
+            let first = Cell::new(true);
+            let error = bounded(&mut input, plain.len(), &|| !first.replace(false)).unwrap_err();
+            assert_eq!(error.to_string(), "subscription cancelled");
+            assert!(input.read(&mut [0; 1])? > 0);
+        }
+        let mut headers = HeaderMap::new();
+        assert!(!is_gzip(&headers)?);
+        headers.insert("content-encoding", "GZip".parse()?);
+        assert!(is_gzip(&headers)?);
+        headers.append("content-encoding", "identity".parse()?);
+        assert!(is_gzip(&headers).is_err());
+        headers.insert("content-encoding", "gzip, identity".parse()?);
+        assert!(is_gzip(&headers).is_err());
+        Ok(())
     }
 }

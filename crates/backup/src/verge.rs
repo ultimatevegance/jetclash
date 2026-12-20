@@ -51,6 +51,8 @@ fn profile_name(name: &str) -> bool {
 
 fn metadata(text: &str) -> Result<Value> {
     let options = serde_saphyr::options! {
+        strict_booleans: true,
+        legacy_octal_numbers: true,
         budget: serde_saphyr::budget! {
             max_depth: 48,
             max_nodes: 150_000,

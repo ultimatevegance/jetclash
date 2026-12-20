@@ -104,7 +104,14 @@ pub(super) fn cleanup(config: &mut Value) {
     // throughout cleanup without cloning thousands of strings.
     let mut groups = std::mem::take(groups);
     let providers = config["proxy-providers"].as_object();
-    let mut allowed = HashSet::from(["DIRECT", "REJECT", "REJECT-DROP", "PASS"]);
+    let mut allowed = HashSet::from([
+        "DIRECT",
+        "REJECT",
+        "REJECT-DROP",
+        "PASS",
+        "PASS-RULE",
+        "COMPATIBLE",
+    ]);
     if let Some(map) = providers {
         allowed.extend(map.keys().map(String::as_str));
     }
