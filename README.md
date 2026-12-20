@@ -2,9 +2,9 @@
 
 English · [简体中文](README.zh-CN.md) · [Website](https://ultimatevegance.github.io/jetclash/) · [Release notes](docs/releases/v0.0.1.md)
 
-JetClash is a standalone desktop proxy client built with Rust and GPUI. Manage Mihomo profiles, select proxies, and see which rule and proxy chain each connection uses.
+JetClash is a standalone desktop proxy client built with Rust and GPUI. Manage Mihomo profiles and switch proxies. Before updating a rule set, see which active destinations enter or leave the list. Afterward, check which rule and proxy chain new connections use.
 
-![JetClash Overview with core status and traffic charts](site/assets/shots/home-light-en.webp)
+![JetClash Overview on macOS in dark mode, with live download and upload charts, proxy controls and the active profile](docs/overview-en.png)
 
 ## Download and install
 
@@ -31,12 +31,14 @@ sha256sum JetClash-linux-x86_64.zip
 - **macOS:** Open the DMG or extract the ZIP, then drag `JetClash.app` to Applications. Both native builds are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks the app, leave security protections in place.
 - **Windows:** JetClash requires the Microsoft Visual C++ v14 Redistributable (x64). If it’s missing or outdated, [install the latest x64 version from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Extract the entire ZIP and run `jetclash.exe` inside the extracted folder.
 - **Linux:** The ZIP requires glibc 2.38 or later (check with `getconf GNU_LIBC_VERSION`). On Ubuntu, the XCB and XKB runtime packages include `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. Extract the entire ZIP with executable permissions intact and run `./jetclash` inside the extracted folder.
+  - System proxy integration requires GNOME or GNOME Classic, the desktop D-Bus session, writable dconf proxy settings and `/usr/bin/python3` with PyGObject and GIO. On other desktops, use the local address below.
 
 ## First connection
 
 1. In **Profiles**, import a trusted subscription URL or local Mihomo YAML file and select the profile.
 2. In **Overview**, choose **Start core** if Mihomo is stopped. Open **Proxies** and select a node in a manual group.
-3. Enable the system proxy for apps that honor it. Open a site in one of those apps, then check **Connections** for the matched rule and proxy chain.
+3. Click the `127.0.0.1:port` address at the bottom of **Overview** and use it as your app’s HTTP or SOCKS5 proxy. The port can change at startup. Alternatively, on supported desktops, enable **System proxy** for apps that follow system settings.
+4. Open a site in that app, then check **Connections** for the matched rule and proxy chain. To see the current OS settings, select **Settings → Network → Inspect system proxy**.
 
 | Profiles | Proxies | Connections |
 | --- | --- | --- |
@@ -44,7 +46,7 @@ sha256sum JetClash-linux-x86_64.zip
 
 Screenshots show the native app with synthetic data.
 
-### Routing and diagnostics in the current source
+### Routing and diagnostics
 
 - **Proxies:** Choose a member of `GLOBAL` or follow nested groups. In Rule mode, **Switch parent** can also select the child group in a manual parent when you choose a node.
 - **[DNS overrides](docs/dns.md):** In **Settings → Network → DNS override**, edit the active profile. Leave fields blank to inherit settings. If the subscription source or provider’s resolver policies change, review the paused override and save it with the switch on to approve it again.
@@ -53,6 +55,7 @@ Screenshots show the native app with synthetic data.
 - **[Connections](docs/network-debugging.md):** Inspect snapshots and anonymous summaries, or create or edit a local rule for the **active profile** from a row. Sampling can miss short connections. One connection can carry multiple requests. HAR import and request-level debugging are proposals.
 - **Search:** Connections, Rules and Logs each retain their own search in memory as you switch pages.
 - **Overview:** In **Settings → Appearance → Overview and sidebar layout**, enable Public IP, Sites or System information. These cards start hidden. Showing them makes no network requests. Select a card to run a check or review the route in Diagnostics.
+- **About and updates:** Select the JetClash logo at the bottom of the sidebar to see the app and core versions, read release notes or check for updates.
 
 ### Local access and system privileges
 
