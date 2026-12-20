@@ -1165,10 +1165,11 @@ def main():
         server.fail = False
         server.profile = (ROOT / "assets/local.yaml").read_bytes()
         if args.extended:
-            # A second, unused select group with reversed names makes sorting observable.
+            # A second policy on a reserved domain makes ordering observable
+            # while keeping all loopback traffic on the original route.
             server.profile = server.profile.replace(
                 b"\nrules:\n", b"\n  - name: Lab\n    type: select\n"
-                b"    proxies: [REJECT, DIRECT]\nrules:\n", 1)
+                b"    proxies: [REJECT, DIRECT]\nrules:\n  - DOMAIN,lab.invalid,Lab\n", 1)
         home = Path(temp) / "home"
         home.mkdir(mode=0o700)
         # Cargo replaces target/debug/jetclash during concurrent builds.

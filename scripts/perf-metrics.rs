@@ -18,6 +18,9 @@ mod controller {
     pub struct Connection {
         pub id: String,
         pub host: String,
+        pub host_reported: bool,
+        pub sniff_host: Option<Box<str>>,
+        pub ip_reported: bool,
         pub network: String,
         pub kind: String,
         pub source: String,
@@ -116,6 +119,9 @@ fn snapshot(t: u64, churn: u64, reorder: bool) -> Connections {
         input.items.push(Connection {
             id: format!("00000000-0000-4000-8000-{id:012}"),
             host: format!("node-{id}.invalid"),
+            host_reported: true,
+            sniff_host: None,
+            ip_reported: true,
             network: "tcp".into(),
             kind: "HTTP".into(),
             source: format!("127.0.0.1:{}", 10000 + id),

@@ -3,7 +3,10 @@
 use crate::data::{Network, Profile, State};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
-use std::path::{Component, Path};
+use std::{
+    net::SocketAddr,
+    path::{Component, Path},
+};
 
 mod forward_hosts;
 #[cfg(any(target_os = "macos", test))]
@@ -26,9 +29,12 @@ fn mapping(text: &str, kind: &str) -> Result<Map<String, Value>> {
             max_recorded_anchor_bytes:16*1024*1024,
         },
     };
-    let config: Value = serde_saphyr::from_str_with_options(text, options).map_err(|_| {
-        anyhow::anyhow!("{kind} · YAML 格式错误，请检查缩进和重复键 · Invalid YAML")
-    })?;
+    let config: Value = if matches!(kind, "Profile" | "Advanced") {
+        jetclash_subscription::decode_profile_yaml(text, options)
+    } else {
+        serde_saphyr::from_str_with_options(text, options)
+    }
+    .map_err(|_| anyhow::anyhow!("{kind} · YAML 格式错误，请检查缩进和重复键 · Invalid YAML"))?;
     match config {
         Value::Object(map) => Ok(map),
         _ => bail!("{kind} · 需要 YAML 映射 · Expected YAML mapping"),
@@ -38,7 +44,8 @@ fn mapping(text: &str, kind: &str) -> Result<Map<String, Value>> {
 type SettingsMap = Map<String, Value>;
 
 /// Local settings accept either a section body or a wrapped YAML document.
-/// Keep the wrapper separate so editing a section never activates sibling keys.
+/// Only `hosts` may accompany a local DNS section at runtime. Preserve all
+/// other siblings for round trips without activating them.
 pub fn network_section(text: &str, key: &str) -> Result<(SettingsMap, Option<SettingsMap>)> {
     let mut root = if text.trim().is_empty() {
         Map::new()
@@ -47,6 +54,13 @@ pub fn network_section(text: &str, key: &str) -> Result<(SettingsMap, Option<Set
     };
     match root.shift_remove(key) {
         Some(Value::Object(body)) => Ok((body, Some(root))),
+        None if key == "dns" && root.contains_key("hosts") => {
+            let mut wrapper = Map::new();
+            if let Some(hosts) = root.shift_remove("hosts") {
+                wrapper.insert("hosts".into(), hosts);
+            }
+            Ok((root, Some(wrapper)))
+        }
         None => Ok((root, None)),
         _ => bail!("网络配置需要 YAML 映射 · Expected a network settings mapping"),
     }
@@ -88,16 +102,28 @@ pub fn parse(text: &str) -> Result<Value> {
 }
 
 pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value> {
+    compile_with_endpoints(state, profile, |_| Ok(ep.clone())).map(|(doc, _)| doc)
+}
+
+/// Pick automatic ports after merging the effective DNS settings. Run
+/// enhancements only once, even if a port from the OS must be discarded.
+pub(super) fn compile_with_endpoints(
+    state: &State,
+    profile: &Profile,
+    endpoints: impl FnOnce(Option<u16>) -> Result<Endpoints>,
+) -> Result<(Value, Endpoints)> {
     let n = &state.network;
     n.validate()?;
     profile.validate()?;
+    let input = parse(&profile.yaml)?;
+    let override_dns = profile.dns_enabled(n) && profile.permits_dns(&input)?;
     let mut config = jetclash_enhance::apply_with_options(
-        parse(&profile.yaml)?,
+        input,
         &profile.name,
         &state.global,
         &profile.enhancement,
         n.builtins,
-        n.dns_enabled,
+        override_dns,
     )?;
     if let Some(hops) = &profile.chain {
         jetclash_enhance::apply_proxy_chain(&mut config, hops)?;
@@ -136,7 +162,7 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
         map.shift_remove(key);
     }
     if let Some(dns) = map.get_mut("dns").and_then(Value::as_object_mut) {
-        dns.shift_remove("listen");
+        dns.retain(|key, _| !is_dns_socket_setting(key));
     }
     if !n.extra_yaml.trim().is_empty() {
         let extra = mapping(&n.extra_yaml, "Advanced")?;
@@ -174,7 +200,6 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
         )
     });
     map.insert("mode".into(), n.mode.as_str().into());
-    map.insert("mixed-port".into(), ep.mixed.into());
     map.insert("allow-lan".into(), n.allow_lan.into());
     map.insert(
         "bind-address".into(),
@@ -184,11 +209,6 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
     map.insert("ipv6".into(), n.ipv6.into());
     map.insert("unified-delay".into(), n.unified_delay.into());
     map.insert("tcp-concurrent".into(), n.tcp_concurrent.into());
-    map.insert(
-        "external-controller".into(),
-        format!("127.0.0.1:{}", ep.controller).into(),
-    );
-    map.insert("secret".into(), ep.secret.clone().into());
     // The core's on-disk cache is keyed only by group name. It would carry
     // pins between profiles and even across a rejected configuration change.
     // JetClash persists choices per profile and reapplies them after loading.
@@ -218,20 +238,8 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
             json!({"allow-origins":origins, "allow-private-network":true}),
         );
     }
-    if n.dns_enabled {
-        let (mut dns, _) = network_section(&n.dns_yaml, "dns")?;
-        dns.retain(|k, _| !k.eq_ignore_ascii_case("enable"));
-        dns.insert("enable".into(), true.into());
-        // An absent override mode follows the effective profile YAML without
-        // importing other settings such as upstream servers or listeners.
-        if let Some(mode @ ("fake-ip" | "redir-host")) = map
-            .get("dns")
-            .and_then(|v| v.get("enhanced-mode"))
-            .and_then(Value::as_str)
-        {
-            dns.entry("enhanced-mode").or_insert(mode.into());
-        }
-        map.insert("dns".into(), Value::Object(dns));
+    if override_dns {
+        apply_dns_override(map, profile.dns_yaml(n))?;
     }
     let mut tun = if n.tun {
         network_section(&n.tun_yaml, "tun")?.0
@@ -245,30 +253,154 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
     if n.tun {
         apply_tun_dns(map, n)?;
     }
+    let listener = dns_listener(map)?;
+    let ep = endpoints(listener.map(|addr| addr.port()))?;
+    map.insert("mixed-port".into(), ep.mixed.into());
+    map.insert(
+        "external-controller".into(),
+        format!("127.0.0.1:{}", ep.controller).into(),
+    );
+    map.insert("secret".into(), ep.secret.clone().into());
+    if let Some(address) = listener {
+        // The core compares listener strings on reload, whereas the process
+        // manager compares addresses. Emit one spelling for each endpoint.
+        map.get_mut("dns").context("Missing DNS section")?["listen"] = address.to_string().into();
+        ensure!(
+            address.ip().is_loopback() || n.allow_lan,
+            "未开启局域网共享时，DNS 只能监听回环地址。 · Use a loopback DNS listener while LAN sharing is off."
+        );
+        let port = address.port();
+        ensure!(
+            ep.mixed != port
+                && ep.controller != port
+                && ![
+                    Some(n.mixed_port),
+                    n.http_port,
+                    n.socks_port,
+                    n.redir_port,
+                    n.tproxy_port,
+                    n.controller_port
+                ]
+                .contains(&Some(port)),
+            "端口无效或重复。 · Invalid or duplicate port."
+        );
+        // Another inbound in the same PID could otherwise be mistaken for a
+        // DNS socket. Provider ranges cannot be proven disjoint here.
+        ensure!(
+            map["dns"]["enable"] != true
+                || (!has_advanced_inbound(map)
+                    && !map.keys().any(|k| k.eq_ignore_ascii_case("tunnels"))),
+            "启用 DNS 监听前，请先移除高级配置中的入站监听和隧道。 · Remove advanced inbound listeners and tunnels before enabling DNS listen."
+        );
+    }
     // An inactive profile can still be imported, edited or refreshed while a
     // forward uses a policy from the current profile. Activation checks again.
     if profile.id == state.active && n.active_forwards().next().is_some() {
-        check_forwards(map, n, ep)?;
+        check_forwards(map, n, &ep)?;
     }
     check_providers(map)?;
     crate::rules::inject(map, &profile.rule_library)?;
-    Ok(config)
+    Ok((config, ep))
 }
 
-pub(super) fn dns_port(map: &SettingsMap) -> Result<Option<u16>> {
-    let Some(listen) = map.get("dns").and_then(|dns| dns.get("listen")) else {
+fn is_dns_socket_setting(key: &str) -> bool {
+    key.eq_ignore_ascii_case("listen") || key.eq_ignore_ascii_case("listen-routing-mark")
+}
+
+pub(super) fn dns_listener(map: &SettingsMap) -> Result<Option<SocketAddr>> {
+    const INVALID: &str = "请将 DNS 的 listen 设为明确的 IP:端口（不支持通配地址），或移除此字段。 · Set DNS listen to a specific IP:port without wildcards or remove the field.";
+    ensure!(
+        !map.iter().any(|(key, value)| {
+            key != "dns"
+                && key.eq_ignore_ascii_case("dns")
+                && value
+                    .as_object()
+                    .is_some_and(|dns| dns.keys().any(|k| k.eq_ignore_ascii_case("listen")))
+        }),
+        INVALID
+    );
+    let Some(dns) = map.get("dns").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    ensure!(
+        !dns.keys()
+            .any(|key| key != "listen" && key.eq_ignore_ascii_case("listen")),
+        INVALID
+    );
+    let Some(listen) = dns.get("listen") else {
         return Ok(None);
     };
     if listen.is_null() || listen == "" {
         return Ok(None);
     }
-    let port = listen
-        .as_str()
-        .and_then(|address| address.rsplit_once(':'))
-        .and_then(|(_, port)| port.parse::<u16>().ok())
-        .filter(|port| *port != 0)
-        .context("端口无效或重复。 · Invalid or duplicate port.")?;
-    Ok(Some(port))
+    // go-yaml also accepts quoted YAML 1.1 aliases such as "on" and "yes"
+    // for typed booleans. Require an unambiguous value before planning ports.
+    ensure!(
+        dns.get("enable").is_none_or(Value::is_boolean)
+            && !dns
+                .keys()
+                .any(|k| k != "enable" && k.eq_ignore_ascii_case("enable")),
+        "设置 DNS 监听地址时，请将 dns.enable 设为 true 或 false。 · Set dns.enable to true or false when configuring a DNS listener."
+    );
+    // Never use ToSocketAddrs on user input: a hostname could cause a DNS
+    // request during preview or resolve differently when the core binds it.
+    let text = listen.as_str().context(INVALID)?;
+    let address = text.parse::<SocketAddr>().ok().context(INVALID)?;
+    // Go may bind unspecified literals on both families and maps IPv4-in-IPv6
+    // to IPv4. Require one address with identical OS and core semantics.
+    ensure!(
+        address.port() != 0
+            && !text.contains('%')
+            && !address.ip().is_unspecified()
+            && !address.ip().is_multicast()
+            && match address {
+                SocketAddr::V4(v4) => !v4.ip().is_broadcast(),
+                SocketAddr::V6(v6) => v6.ip().to_ipv4_mapped().is_none(),
+            },
+        INVALID
+    );
+    Ok(Some(address))
+}
+
+pub(super) fn dns_port(map: &SettingsMap) -> Result<Option<u16>> {
+    Ok(dns_listener(map)?.map(|addr| addr.port()))
+}
+
+/// An imported advanced document has no separate switch to pause just its
+/// listener. Remove that setting on restore, leaving the backup untouched.
+pub(crate) fn remove_restored_dns_listener(text: &mut String) -> Result<bool> {
+    if text.trim().is_empty() {
+        return Ok(false);
+    }
+    let mut extra = mapping(text, "Advanced")?;
+    let mut removed = false;
+    for (key, section) in &mut extra {
+        if key.eq_ignore_ascii_case("dns")
+            && let Some(dns) = section.as_object_mut()
+        {
+            let len = dns.len();
+            dns.retain(|key, _| !is_dns_socket_setting(key));
+            removed |= len != dns.len();
+        }
+    }
+    if removed {
+        *text = yaml(&extra.into())?;
+    }
+    Ok(removed)
+}
+
+fn has_advanced_inbound(map: &SettingsMap) -> bool {
+    map.keys().any(|key| {
+        matches!(
+            key.to_ascii_lowercase().as_str(),
+            "listeners"
+                | "inbounds"
+                | "inbound-providers"
+                | "ss-config"
+                | "vmess-config"
+                | "tuic-server"
+        )
+    })
 }
 
 fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> {
@@ -279,15 +411,7 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
         "请先从高级 YAML 中移除 tunnels，再启用端口转发。 · Remove tunnels from advanced YAML before enabling port forwarding."
     );
     ensure!(
-        !map.keys().any(|key| matches!(
-            key.to_ascii_lowercase().as_str(),
-            "listeners"
-                | "inbounds"
-                | "inbound-providers"
-                | "ss-config"
-                | "vmess-config"
-                | "tuic-server"
-        )),
+        !has_advanced_inbound(map),
         "请先移除高级配置中的入站监听，再启用端口转发。 · Remove advanced inbound listeners before enabling port forwarding."
     );
     // Sniffing precedes policy selection in Mihomo. With destination
@@ -387,6 +511,55 @@ fn check_udp_transport(node: &Value) -> Result<()> {
     }
 }
 
+fn apply_dns_override(config: &mut SettingsMap, text: &str) -> Result<()> {
+    let (settings, mut wrapper) = network_section(text, "dns")?;
+    if let Some(hosts) = wrapper.as_mut().and_then(|w| w.shift_remove("hosts"))
+        && !hosts.is_null()
+    {
+        ensure!(
+            hosts.is_object(),
+            "hosts 需要 YAML 映射 · Expected a hosts mapping"
+        );
+        config.insert("hosts".into(), hosts);
+    }
+    let mut dns = match config.shift_remove("dns") {
+        Some(Value::Object(dns)) => dns,
+        None | Some(Value::Null) => Map::new(),
+        _ => bail!("网络配置需要 YAML 映射 · Expected a network settings mapping"),
+    };
+    // Never enable a listener by inheritance. An explicit local listen
+    // setting remains subject to normal port validation and conflicts.
+    dns.retain(|key, _| !key.eq_ignore_ascii_case("enable") && !is_dns_socket_setting(key));
+    for (key, value) in settings {
+        if key.eq_ignore_ascii_case("enable")
+            || value.is_null()
+            || value.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            continue;
+        }
+        // Each key is an override unit. In particular, an ordered policy
+        // mapping replaces the previous one; [] and {} explicitly clear it.
+        ensure!(
+            !key.eq_ignore_ascii_case("hosts"),
+            "请将 hosts 放在顶层，与 dns 并列。 · Place hosts at the top level alongside dns."
+        );
+        dns.insert(key, value);
+    }
+    // Check dependencies against the effective mapping. The provider may
+    // already supply proxy resolvers that were left blank in the editor.
+    ensure!(
+        dns.get("respect-rules") != Some(&Value::Bool(true))
+            || dns
+                .get("proxy-server-nameserver")
+                .and_then(Value::as_array)
+                .is_some_and(|v| !v.is_empty()),
+        "遵循路由规则时请填写节点域名解析服务器。 · Enter proxy DNS servers when routing DNS by rules."
+    );
+    dns.insert("enable".into(), true.into());
+    config.insert("dns".into(), dns.into());
+    Ok(())
+}
+
 fn apply_tun_dns(config: &mut Map<String, Value>, n: &Network) -> Result<()> {
     let dns = config
         .entry("dns")
@@ -478,6 +651,22 @@ mod tests {
         )
     }
     #[test]
+    fn reality_short_ids_survive_full_profile_compilation() -> Result<()> {
+        let mut s = State::default();
+        for id in ["1234e123", "0e5", "00123456", "1234567890123456", "12e999"] {
+            let raw = format!(
+                "proxies:\n  - name: Test\n    type: vless\n    reality-opts:\n      short-id: {id}\nrules: ['MATCH,DIRECT']"
+            );
+            let imported = jetclash_subscription::normalize(&raw)?;
+            assert_eq!(imported, raw);
+            s.profiles[0].yaml = imported.into();
+            let output: Value = serde_saphyr::from_str(&yaml(&compile_test(&s)?)?)?;
+            assert_eq!(output["proxies"][0]["reality-opts"]["short-id"], id);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn local_forwards_never_inherit_a_subscription_inbound_or_override_local_listeners()
     -> Result<()> {
         use crate::data::{ForwardProtocol, PortForward};
@@ -519,7 +708,7 @@ mod tests {
         assert!(compile_test(&s).is_err());
         s.network.extra_yaml.clear();
         s.network.dns_enabled = true;
-        s.network.dns_yaml = "listen: ':37123'".into();
+        s.network.dns_yaml = "listen: '127.0.0.1:37123'".into();
         assert!(compile_test(&s).is_err());
         s.network.dns_yaml = "listen: '[::1]:37124'".into();
         assert!(compile_test(&s).is_ok());
@@ -594,7 +783,7 @@ mod tests {
         s.profiles[0].yaml =
             "rules: ['MATCH,DIRECT']\nhosts: {api.example.invalid: 127.0.0.2}".into();
         s.network.dns_enabled = true;
-        s.network.dns_yaml = "listen: ':37124'".into();
+        s.network.dns_yaml = "listen: '127.0.0.1:37124'".into();
         let item = PortForward {
             enabled: true,
             protocol: if cfg!(target_os = "macos") {
@@ -775,6 +964,167 @@ rules: ['MATCH,DIRECT']
         assert_eq!(dns["enable"], true);
         assert!(dns["nameserver"][0].is_string());
         assert!(dns.get("fake-ip-range").is_none());
+    }
+
+    #[test]
+    fn dns_listener_requires_an_explicit_safe_address_and_its_own_port() -> Result<()> {
+        let mut state = State::default();
+        state.network.http_port = Some(38129);
+        state.network.dns_enabled = true;
+        for address in [
+            "127.0.0.1:8787",
+            "127.0.0.1:12345",
+            "[::1]:38129",
+            "127.0.0.1:0",
+            "127.0.0.1:65536",
+            "private.invalid:50001",
+            ":50001",
+            "0.0.0.0:50001",
+            "[::]:50001",
+            "192.0.2.1:50001",
+        ] {
+            state.network.dns_yaml = format!("listen: '{address}'");
+            let error = compile_test(&state).expect_err(address).to_string();
+            assert!(!error.contains(address));
+        }
+        for address in ["127.0.0.1:50001", "[::1]:50001"] {
+            state.network.dns_yaml = format!("listen: '{address}'");
+            assert_eq!(compile_test(&state)?["dns"]["listen"], address);
+        }
+        state.network.dns_yaml = "LISTEN: '127.0.0.1:50001'".into();
+        assert!(compile_test(&state).is_err());
+        state.network.allow_lan = true;
+        for address in [
+            ":50001",
+            "0.0.0.0:50001",
+            "[::]:50001",
+            "[::ffff:127.0.0.1]:50001",
+            "[::1%0]:50001",
+            "[fe80::1%2]:50001",
+            "224.0.0.1:50001",
+            "255.255.255.255:50001",
+        ] {
+            state.network.dns_yaml = format!("listen: '{address}'");
+            assert!(compile_test(&state).is_err(), "{address}");
+        }
+        state.network.dns_yaml = "listen: '192.0.2.1:50001'".into();
+        assert_eq!(compile_test(&state)?["dns"]["listen"], "192.0.2.1:50001");
+        state.network.dns_yaml = "listen: '[0:0:0:0:0:0:0:1]:50001'".into();
+        assert_eq!(compile_test(&state)?["dns"]["listen"], "[::1]:50001");
+        state.network.dns_enabled = false;
+        state.network.allow_lan = false;
+        state.network.extra_yaml = "dns: {enable: true, listen: '127.0.0.1:38129'}".into();
+        assert!(compile_test(&state).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn advanced_dns_listener_needs_an_unambiguous_owner_and_boolean() -> Result<()> {
+        let mut state = State::default();
+        let listen = "listen: '127.0.0.1:50123'";
+        for field in [
+            "enable: 'yes'",
+            "enable: \"on\"",
+            "enable: 'Y'",
+            "enable: 'true'",
+            "enable: 1",
+            "enable: null",
+            "Enable: true",
+            "enable: false, ENABLE: true",
+        ] {
+            state.network.extra_yaml = format!("dns: {{{field}, {listen}}}");
+            let err = compile_test(&state).unwrap_err().to_string();
+            assert!(
+                err.contains("dns.enable") && !err.contains("50123"),
+                "{field}"
+            );
+        }
+        for section in ["DNS", "Dns"] {
+            state.network.extra_yaml = format!("{section}: {{enable: true, {listen}}}");
+            assert!(compile_test(&state).is_err());
+        }
+        for key in ["listeners", "tunnels", "inbound-providers", "tuic-server"] {
+            state.network.extra_yaml =
+                format!("dns: {{enable: true, {listen}}}\n{key}: [{{port: 50123}}]");
+            assert!(compile_test(&state).is_err());
+        }
+        for enabled in [false, true] {
+            state.network.extra_yaml = format!("dns: {{enable: {enabled}, {listen}}}");
+            assert_eq!(compile_test(&state)?["dns"]["enable"], enabled);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn advanced_proxy_payload_keeps_numeric_looking_reality_ids() -> Result<()> {
+        let mut state = State::default();
+        state.network.extra_yaml = "proxy-providers: {Local: {type: inline, payload: [{name: Test, type: vless, reality-opts: {short-id: 0012}}]}}".into();
+        let compiled = compile_test(&state)?;
+        assert_eq!(
+            compiled["proxy-providers"]["Local"]["payload"][0]["reality-opts"]["short-id"],
+            "0012"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dns_override_changes_only_specified_fields_and_never_imports_a_listener() -> Result<()> {
+        let mut s = State::default();
+        s.profiles[0].yaml = r#"
+dns:
+  enable: false
+  listen: 0.0.0.0:53
+  LISTEN: 0.0.0.0:5300
+  ipv6: true
+  nameserver: [system]
+  fallback: [192.0.2.1]
+  cache-size: 4096
+  enhanced-mode: redir-host
+hosts: {old.invalid: 192.0.2.2}
+"#
+        .into();
+        let off = compile_test(&s)?;
+        assert!(off["dns"].get("LISTEN").is_none());
+        s.network.dns_enabled = true;
+        s.network.dns_yaml = r#"
+dns: {enable: false, ipv6: false, cache-size: null, fallback: [], enhanced-mode: ''}
+hosts: {new.invalid: [192.0.2.3, 192.0.2.4]}
+mixed-port: 9999
+listeners: [{type: http, port: 9997}]
+allow-lan: true
+tun: {enable: true}
+external-controller: 0.0.0.0:9998
+"#
+        .into();
+        let cfg = compile_test(&s)?;
+        assert_eq!(
+            cfg["dns"],
+            json!({
+                "enable":true, "ipv6":false, "nameserver":["system"], "fallback":[],
+                "cache-size":4096, "enhanced-mode":"redir-host"
+            })
+        );
+        assert_eq!(
+            cfg["hosts"],
+            json!({"new.invalid":["192.0.2.3","192.0.2.4"]})
+        );
+        assert_eq!(cfg["mixed-port"], 8787);
+        assert_eq!(cfg["external-controller"], "127.0.0.1:12345");
+        assert_eq!(cfg["allow-lan"], false);
+        assert_eq!(cfg["tun"]["enable"], false);
+        assert!(cfg.get("listeners").is_none());
+        for raw in ["hosts: {}\nipv6: false", "dns: {}\nhosts: {}"] {
+            s.network.dns_yaml = raw.into();
+            let cfg = compile_test(&s)?;
+            assert_eq!(cfg["hosts"], json!({}));
+            assert!(cfg["dns"].get("hosts").is_none());
+        }
+        s.network.dns_yaml = "dns: {}\nhosts: ['secret.invalid']".into();
+        let err = compile_test(&s).unwrap_err().to_string();
+        assert!(!err.contains("secret.invalid"));
+        s.network.dns_enabled = false;
+        assert_eq!(compile_test(&s)?, off);
+        Ok(())
     }
 
     #[test]

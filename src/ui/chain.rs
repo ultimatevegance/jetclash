@@ -34,7 +34,7 @@ impl Catalog {
                 &state.global,
                 &profile.enhancement,
                 state.network.builtins,
-                state.network.dns_enabled,
+                profile.dns_enabled(&state.network),
             )
         });
         let Ok(config) = config else {

@@ -104,6 +104,7 @@ impl Worker {
         self.cancel_delays();
         self.generation = self.generation.wrapping_add(1);
         self.route.store(true, Ordering::Release);
+        self.revoke_impact();
         self.cancel_core_requests();
         for (_, ticket) in std::mem::take(&mut self.provider_tickets) {
             self.done(
@@ -246,23 +247,39 @@ impl Worker {
         let profile = next.profile_mut(next.active)?;
         if let Some(name) = &node {
             ensure!(
-                current.nodes.iter().any(|n| n.name == *name),
+                current
+                    .nodes
+                    .iter()
+                    .any(|n| n.name == *name && !n.kind.is_empty()),
                 "该节点已不可用 · Node unavailable"
             );
             profile.selected.insert(group.clone(), name.clone());
         } else {
             profile.selected.remove(&group);
         }
-        let effective = match self
+        let link = next.preferences.auto_select_parent
+            && next.network.mode == Mode::Rule
+            && !current.hidden;
+        let save = |parent: Option<&str>| {
+            if let Some(name) = parent {
+                next.profile_mut(next.active)?
+                    .selected
+                    .insert(name.into(), group.clone());
+            }
+            self.store.save_routing(&next)
+        };
+        let result = self
             .runtime
-            .commit_selection(&group, node.as_deref(), || self.store.save_routing(&next))
-        {
-            Ok(effective) => effective,
+            .commit_selection(&group, node.as_deref(), link, save);
+        let (effective, parent) = match result {
+            Ok(outcome) => outcome,
             Err(err) => {
                 self.routing_failed();
                 return Err(err);
             }
         };
+        // One cleanup batch per generation. For a linked switch retire the
+        // parent's old route, unless it is also the newly chosen node.
         let previous = cleanup::previous_target(
             next.preferences.close_on_switch,
             &effective,
@@ -270,13 +287,17 @@ impl Worker {
         );
         // A second click can arrive before the new Groups response. Keep
         // the previous-chain cleanup target current in the meantime.
-        if let Some(current) = Arc::make_mut(&mut self.groups)
-            .iter_mut()
-            .find(|g| g.name == group)
-        {
-            current.record_selection(node.clone());
+        for current in Arc::make_mut(&mut self.groups) {
+            if current.name == group {
+                current.record_selection(node.clone());
+            } else if Some(&current.name) == parent.as_ref() {
+                current.record_selection(Some(group.clone()));
+            }
         }
         self.publish(next);
+        if let Some(parent) = parent {
+            self.emit(Event::Selection(parent, Some(group.clone())));
+        }
         self.emit(Event::Selection(group, node));
         self.route_changed();
         if let Some(previous) = previous {
@@ -687,6 +708,16 @@ mod latency_tests {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn nested_selection_is_opt_in_for_legacy_preferences() -> Result<()> {
+        let mut prefs: crate::data::Preferences = serde_json::from_str("{}")?;
+        assert!(!prefs.auto_select_parent);
+        prefs.auto_select_parent = true;
+        let saved = serde_json::to_vec(&prefs)?;
+        assert!(serde_json::from_slice::<crate::data::Preferences>(&saved)?.auto_select_parent);
+        Ok(())
+    }
 
     #[test]
     fn rapid_switch_after_unpin_has_no_stale_cleanup_target() {

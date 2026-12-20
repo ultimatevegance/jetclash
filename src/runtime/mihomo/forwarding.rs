@@ -152,25 +152,16 @@ impl Gateways {
 
     fn new(net: &Network, endpoints: &Endpoints, dns: Option<u16>) -> Result<Self> {
         let mut policies = BTreeMap::<String, Arc<Gateway>>::new();
-        let allowed = |port| {
-            port != endpoints.controller
-                && port != endpoints.mixed
-                && Some(port) != dns
-                && !net.ports().any(|p| p == port)
-                && !net.active_forwards().any(|f| f.target_port == port)
-        };
+        let mut reserved = vec![endpoints.controller, endpoints.mixed];
+        reserved.extend(dns);
         for entry in net.active_forwards() {
             if policies.contains_key(&entry.proxy) {
                 continue;
             }
             // Mihomo binds new names before dropping old listeners. Give
             // every generation a free port, even for an unchanged policy.
-            let port = (0..32)
-                .find_map(|_| {
-                    let port = unused(net, endpoints.mixed).ok()?;
-                    (allowed(port) && !policies.values().any(|g| g.port == port)).then_some(port)
-                })
-                .context(OPEN)?;
+            let port = unused(net, &reserved).context(OPEN)?;
+            reserved.push(port);
             policies.insert(
                 entry.proxy.clone(),
                 Arc::new(Gateway::new(port, &entry.proxy)?),

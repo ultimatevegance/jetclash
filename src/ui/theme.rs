@@ -9,14 +9,18 @@ pub(super) mod motion;
 mod palette;
 pub use palette::Palette;
 
-/// Low-opacity lighting behind the panels. Preserve the window's native
-/// compositing and use a fixed number of GPU quads at any window size.
-pub fn glass_tint(p: Palette) -> Div {
-    let [cool, warm, shade] = if p.dark {
+fn glass_colors(dark: bool) -> [u32; 3] {
+    if dark {
         [0x3625bc41, 0xdd306f52, 0x0a0b0c]
     } else {
         [0x635aff2d, 0xfd70ab33, 0xf4f5f7]
-    };
+    }
+}
+
+/// Low-opacity lighting behind the panels. Preserve the window's native
+/// compositing and use a fixed number of GPU quads at any window size.
+pub fn glass_tint(p: Palette) -> Div {
+    let [cool, warm, shade] = glass_colors(p.dark);
     let rtl = super::i18n::rtl();
     let fade = |angle, rgba_value, stop| {
         let color = rgba(rgba_value);

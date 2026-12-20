@@ -7,6 +7,7 @@ use jetclash::rules::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod impact;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -108,6 +109,7 @@ pub(super) struct Library {
     category: Category,
     proxied: bool,
     edit: Option<Edit>,
+    impact: Option<impact::Review>,
     cancelled: HashSet<u64>,
 }
 
@@ -273,18 +275,24 @@ impl Inspector {
             {
                 edit.state = Arc::downgrade(state);
             } else {
-                self.back_to_library();
+                // On Apply, the new state arrives before the reviewed result.
+                // Release the draft, leaving the submitted ticket in charge.
+                self.library.cancel();
+                self.library.edit = None;
             }
         }
     }
 
     pub(in crate::ui) fn back_to_library(&mut self) -> bool {
+        if self.library.back_from_impact() {
+            return true;
+        }
         self.library.cancel();
         self.library.edit.take().is_some()
     }
 
     pub(in crate::ui) fn leave_library(&mut self) {
-        self.back_to_library();
+        self.library.reset_editor();
         self.library.open = false;
     }
 
@@ -333,7 +341,7 @@ impl JetClash {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.inspect.back_to_library();
+        self.inspect.library.reset_editor();
         self.inspect.library.open = true;
         let mut edit = Edit::new(source, &self.state);
         let state = self.state.clone();
@@ -454,10 +462,24 @@ impl JetClash {
                 (t("应用规则集？", "Apply rule set?"), detail)
             }
         };
+        let command = if self.inspect.library.impact.is_some() {
+            let Some(result) = self.inspect.library.preview_impact() else {
+                return;
+            };
+            if !matches!(change, Change::Apply)
+                || !result.change().matches(&rows)
+                || !result.current(&self.state, &self.core)
+            {
+                return;
+            }
+            Command::ApplyImpact(result.clone())
+        } else {
+            Command::ApplyRules(self.state.clone(), rows, approval)
+        };
         self.confirm(
             title.into(),
             format!("{profile} · {name}\n{detail}"),
-            Command::ApplyRules(self.state.clone(), rows, approval),
+            command,
             w,
             cx,
         );

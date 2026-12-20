@@ -3,6 +3,33 @@ use crate::{runtime::log::timestamp, system_proxy::SystemProxy};
 use jetclash_diagnostics as checks;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn system_info_tun(status: &CoreStatus) -> &'static str {
+    if !status.running || status.tun_unknown || status.control_unavailable {
+        "Unknown"
+    } else if status.tun {
+        "Enabled"
+    } else {
+        "Disabled"
+    }
+}
+
+#[test]
+fn tun_presentation_system_info_preserves_unknown() {
+    let mut status = CoreStatus::default();
+    assert_eq!(system_info_tun(&status), "Unknown");
+    status.running = true;
+    assert_eq!(system_info_tun(&status), "Disabled");
+    status.tun = true;
+    assert_eq!(system_info_tun(&status), "Enabled");
+    status.control_unavailable = true;
+    assert_eq!(system_info_tun(&status), "Unknown");
+    status.control_unavailable = false;
+    status.tun_unknown = true;
+    assert_eq!(system_info_tun(&status), "Unknown");
+    status.tun = false;
+    assert_eq!(system_info_tun(&status), "Unknown");
+}
+
 fn selected_sites<'a>(
     sites: &'a [crate::data::TestSite],
     only: Option<&str>,
@@ -56,6 +83,7 @@ impl Worker {
             Kind::Update(_, false) => self.transfers.clone(),
             Kind::Read | Kind::Backup | Kind::ScheduledBackup => self.stopped.clone(),
             Kind::Delays => self.cancel.clone(),
+            Kind::Impact => self.impact_epoch.clone(),
             _ => self.route.clone(),
         };
         let refresh = if let Kind::Update(id, _) = kind {
@@ -95,6 +123,10 @@ impl Worker {
         };
         pool.try_send(job)
             .map_err(|_| anyhow!("后台任务过多，请稍后重试 · Background queue full"))?;
+        if matches!(kind, Kind::UpdateProviders(_) | Kind::Maintenance) {
+            self.revoke_impact();
+            self.pending_mutations += 1;
+        }
         if let Some((id, flag)) = refresh {
             self.refresh_cancel.insert(id, flag);
         }
@@ -111,6 +143,9 @@ impl Worker {
         cancelled: bool,
         result: Result<Output>,
     ) {
+        if matches!(kind, Kind::UpdateProviders(_) | Kind::Maintenance) {
+            self.pending_mutations -= 1;
+        }
         if matches!(kind, Kind::CoreCheck | Kind::CoreDownload)
             && !self.accept_core_result(ticket, generation, kind)
         {
@@ -381,12 +416,17 @@ impl Worker {
                 }
                 Probe::Interfaces=>Event::Interfaces(checks::interfaces()?),
                 Probe::System=>{
-                    let text=format!("JetClash {}\n{}\nMihomo {}\nRunning: {}  ·  Service: {}\nSystem proxy: {}  ·  TUN: {}\nMixed: {}  ·  Mode: {}\nProfiles: {}\nTime: {}",
-                        env!("CARGO_PKG_VERSION"),checks::system_info(),status.version,status.running,status.service,status.system,status.tun,
+                    let execution = match (status.running, status.service) {
+                        (false, _) => "Stopped",
+                        (true, true) => "Exclusive service",
+                        (true, false) => "Local core",
+                    };
+                    let text=format!("JetClash {}\n{}\nMihomo {}\nExecution mode: {}\nSystem proxy: {}  ·  TUN (core report): {}\nMixed: {}  ·  Mode: {}\nProfiles: {}\nTime: {}",
+                        env!("CARGO_PKG_VERSION"),checks::system_info(),status.version,execution,status.system,system_info_tun(&status),
                         status.mixed,state.network.mode.as_str(),state.profiles.len(),timestamp(now(),"%F %T"));
                     Event::Detail("系统信息 · System information".into(),text)
                 }
-                Probe::Service=>Event::Detail("系统服务 · Service".into(),service_diagnostic()),
+                Probe::Service=>Event::Service(jetclash_service::diagnose()),
                 Probe::HostProxy=>{
                     let settings=SystemProxy::inspect()?;
                     let text=format!("{} \nHTTP / SOCKS: {}\nPAC: {}\nWPAD: {}\n{}",settings.service,settings.manual,settings.pac,settings.auto_discovery,settings.endpoints.join("\n"));
@@ -396,30 +436,5 @@ impl Worker {
             };
             Ok(Output::Event(result))
         })
-    }
-}
-
-fn service_diagnostic() -> String {
-    #[cfg(unix)]
-    {
-        let engine = std::path::Path::new(jetclash_service::PACKAGED_ENGINE);
-        let preflight = jetclash_service::preflight(engine);
-        let info = if preflight.is_ok() {
-            "受信任的内核和系统服务可用。独占启动前仍需确认。 · Trusted core and service available. Exclusive start still requires consent."
-        } else {
-            "需要兼容的系统服务和由管理员安装的受保护内核。当前安装包不含服务安装程序。 · A compatible service and an administrator-installed core are required. The package does not include a service installer."
-        };
-        format!(
-            "{info}\n\n{}\n\n{}",
-            engine.display(),
-            preflight.unwrap_or_else(|e| e.to_string())
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        let result = jetclash_service::status().unwrap_or_else(|e| e.to_string());
-        format!(
-            "Windows 仅支持服务检查 · Only service diagnostics are available on Windows\n\n{result}"
-        )
     }
 }

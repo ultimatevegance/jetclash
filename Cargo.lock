@@ -4342,6 +4342,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "cc",
  "directories",
  "fancy-regex",
  "gpui",

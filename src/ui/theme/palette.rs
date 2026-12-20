@@ -22,6 +22,14 @@ pub struct NavSelection {
     pub badge: Rgba,
 }
 
+/// Traffic directions keep their meanings when the user changes the accent.
+#[derive(Clone, Copy)]
+pub struct TrafficColors {
+    pub download: Rgba,
+    pub upload: Rgba,
+    pub accent: Rgba,
+}
+
 impl Radius {
     fn new(theme: DesignTheme, dark: bool) -> Self {
         use DesignTheme::*;
@@ -65,7 +73,7 @@ pub struct Palette {
     pub soft: Rgba,
     pub hover: Rgba,
     pub primary: Rgba,
-    pub chart: [Rgba; 2],
+    pub traffic: TrafficColors,
     pub on_primary: Rgba,
     /// Foreground on neutral or soft surfaces, including custom accents.
     pub blue: Rgba,
@@ -211,25 +219,6 @@ impl Palette {
             neutral
         };
         let light = rgb(0xffffff);
-        let chart = if design == DesignTheme::Mouve && !prefs.custom_accent {
-            if dark {
-                [primary, oklch(0.50, 0.12, 300.).to_rgb()]
-            } else {
-                [primary, oklch(0.75, 0.10, 300.).to_rgb()]
-            }
-        } else if glass && !prefs.custom_accent {
-            if dark {
-                [primary, oklch(0.58, 0.001, 240.).to_rgb()]
-            } else {
-                [
-                    oklch(0.35, 0.03, 240.).to_rgb(),
-                    oklch(0.65, 0.06, 240.).to_rgb(),
-                ]
-            }
-        } else {
-            let stroke = legible(primary, ink, paper, 3.);
-            [stroke, blend(stroke, paper, 0.45)]
-        };
         let selection = match (design, dark) {
             (DesignTheme::Mouve, true) => oklch(0.28, 0.025, 300.).to_rgb(),
             (DesignTheme::Glass, true) => ink.alpha(0.12),
@@ -252,6 +241,42 @@ impl Palette {
         } else {
             legible(muted, ink, canvas, 4.5)
         };
+        let base = canvas.alpha(1. - alpha);
+        let main = canvas.alpha(main.max(minimum_tint(if dark { 0.24 } else { 0.14 })));
+        let card = if glass {
+            light.alpha(if dark { 0.05 } else { 0.80 })
+        } else {
+            paper.alpha(1. - alpha * 0.35)
+        };
+        // The same colors also carry 12 px readouts. For Glass, allow for
+        // the tinted backdrop between the window base and the main surface.
+        let desktop = rgb(if dark { 0xffffff } else { 0 });
+        let backdrop = blend(desktop, base, base.a);
+        // Bound each channel of both decorative fades even where they
+        // overlap. The opaque portion of the bands uses the canvas color.
+        let backdrop = if glass {
+            let limit = |bg: Rgba, tint: Rgba| {
+                let bound = if dark { f32::max } else { f32::min };
+                let fade = blend(bg, tint, tint.a);
+                Rgba {
+                    r: bound(bg.r, fade.r),
+                    g: bound(bg.g, fade.g),
+                    b: bound(bg.b, fade.b),
+                    a: 1.,
+                }
+            };
+            let [cool, warm, _] = super::glass_colors(dark);
+            limit(limit(backdrop, rgba(cool)), rgba(warm))
+        } else {
+            backdrop
+        };
+        let surface = blend(blend(backdrop, main, main.a), card, card.a);
+        let traffic_color = |color| legible(color, ink, surface, 4.55);
+        let traffic = TrafficColors {
+            download: traffic_color(rgb(if dark { 0x61c2ff } else { 0x205dcf })),
+            upload: traffic_color(rgb(if dark { 0xffaf73 } else { 0xb04909 })),
+            accent: traffic_color(primary),
+        };
         Self {
             dark,
             design,
@@ -262,16 +287,12 @@ impl Palette {
             muted,
             surface_alt,
             danger,
-            chart,
+            traffic,
             radius: Radius::new(design, dark),
-            base: canvas.alpha(1. - alpha),
+            base,
             sidebar: canvas.alpha(minimum_tint(sidebar)),
-            main: canvas.alpha(main.max(minimum_tint(if dark { 0.24 } else { 0.14 }))),
-            card: if glass {
-                light.alpha(if dark { 0.05 } else { 0.80 })
-            } else {
-                paper.alpha(1. - alpha * 0.35)
-            },
+            main,
+            card,
             panel: paper,
             selection,
             nav: NavSelection::new(primary, canvas, ink, dark, glass),
@@ -309,6 +330,50 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traffic_directions_are_distinct_and_legible_over_translucent_cards() {
+        let mut prefs = Preferences::default();
+        for theme in DesignTheme::ALL {
+            prefs.select_theme(theme);
+            for mode in [WindowAppearance::Light, WindowAppearance::Dark] {
+                for transparency in [0, 28, 50, 80] {
+                    let original = Palette::with_glass(&prefs, mode, transparency).traffic;
+                    for accent in ["FFFF00", "FFFFFF", "000000", "205DCF", "B04909"] {
+                        prefs.accent = accent.into();
+                        prefs.custom_accent = true;
+                        let p = Palette::with_glass(&prefs, mode, transparency);
+                        let colors = p.traffic;
+                        assert_eq!(colors.download, original.download);
+                        assert_eq!(colors.upload, original.upload);
+                        assert!(
+                            colors.download.b - colors.download.r > 0.35,
+                            "{theme:?} {mode:?} {transparency} {:?}",
+                            colors.download
+                        );
+                        assert!(
+                            colors.upload.r - colors.upload.b > 0.35,
+                            "{theme:?} {mode:?} {transparency} {:?}",
+                            colors.upload
+                        );
+                        for desktop in [rgb(0), rgb(0xffffff)] {
+                            let base = blend(desktop, p.base, p.base.a);
+                            let main = blend(base, p.main, p.main.a);
+                            let card = blend(main, p.card, p.card.a);
+                            for color in [colors.download, colors.upload, colors.accent] {
+                                assert!(
+                                    contrast(color, card) >= 4.5,
+                                    "{theme:?} {mode:?} {transparency}"
+                                );
+                                let plate = blend(card, color, 0.12);
+                                assert!(contrast(color, plate) >= 3.);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn navigation_tracks_the_primary_in_both_appearances() {
         let mut prefs = Preferences::default();

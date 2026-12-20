@@ -134,9 +134,9 @@ fn active(w: &Window) -> bool {
 }
 
 // Index::new allocates a fresh visible list on both filter and group changes.
-// Its indices are in controller order, including when some rows are hidden.
+// GLOBAL and its descendants are in path order, not sorted by index.
 fn same_snapshot(visible: &Arc<Vec<usize>>, original: &Arc<Vec<usize>>, group: usize) -> bool {
-    Arc::ptr_eq(visible, original) && visible.binary_search(&group).is_ok()
+    Arc::ptr_eq(visible, original) && visible.contains(&group)
 }
 
 impl Rail {
@@ -237,8 +237,9 @@ mod tests {
 
     #[test]
     fn same_indices_after_a_refresh_or_filter_change_are_not_the_same_snapshot() {
-        let visible = Arc::new(vec![0, 2, 4]);
-        let refreshed = Arc::new(vec![0, 2, 4]);
+        let visible = Arc::new(vec![4, 2, 0]);
+        let refreshed = Arc::new(vec![4, 2, 0]);
+        assert!(same_snapshot(&visible, &visible, 4));
         assert!(same_snapshot(&visible, &visible.clone(), 2));
         assert!(!same_snapshot(&visible, &visible, 1));
         assert!(!same_snapshot(&refreshed, &visible, 2));

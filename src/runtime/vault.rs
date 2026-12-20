@@ -211,6 +211,9 @@ pub fn run(
             let mut next = State::decode(&bytes)?;
             keep_local_credentials(&mut next, state);
             let mut warnings = Vec::new();
+            if next.pause_restored_dns_listeners()? {
+                warnings.push("恢复后需重新确认含监听地址的 DNS 覆写。高级 YAML 中的 DNS 监听地址已移除。 · Review DNS overrides with listeners after restore. DNS listen addresses were removed from advanced YAML.".into());
+            }
             if next.network.active_forwards().next().is_some() {
                 for item in &mut next.network.forwards {
                     item.enabled = false;
@@ -435,6 +438,46 @@ mod tests {
         assert!(!schedule.due(7510, 1));
         assert!(schedule.due(7511, 1));
         assert!(schedule.due(1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_pauses_dns_listeners_even_on_inactive_profiles() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut state = State::default();
+        state.network.dns_enabled = true;
+        state.network.dns_yaml = "listen: '127.0.0.1:30305'".into();
+        state.network.extra_yaml =
+            "dns: {listen: '127.0.0.1:30307', ipv6: true}\nsniffer: {enable: false}".into();
+        let mut other = crate::data::Profile::local("Other", "proxies: []");
+        other.set_dns(true, "dns: {listen: '[::1]:30306'}".into())?;
+        let mut safe = crate::data::Profile::local("Safe", "proxies: []");
+        safe.set_dns(true, "ipv6: true".into())?;
+        state.profiles.extend([other, safe]);
+        let entry = local(dir.path()).create(&state.encode()?)?;
+        let Response::Preview(restored, warnings) =
+            run(dir.path(), None, false, Backup::Restore(entry.name), &state)?
+        else {
+            anyhow::bail!("missing preview")
+        };
+        assert!(warnings.iter().any(|s| s.contains("DNS")));
+        for profile in &restored.profiles[..2] {
+            assert!(profile.dns_needs_review());
+            assert!(!profile.dns_enabled(&restored.network));
+            assert!(
+                profile
+                    .network_with_dns(&restored.network)
+                    .dns_yaml
+                    .contains("listen")
+            );
+        }
+        assert!(restored.profiles[2].dns_enabled(&restored.network));
+        let extra: serde_json::Value = serde_saphyr::from_str(&restored.network.extra_yaml)?;
+        assert_eq!(extra["dns"], serde_json::json!({"ipv6": true}));
+        assert_eq!(extra["sniffer"]["enable"], false);
+        assert!(state.active().dns_enabled(&state.network));
+        assert!(state.network.extra_yaml.contains("listen"));
+        assert!(State::decode(&restored.encode()?)?.profiles == restored.profiles);
         Ok(())
     }
 

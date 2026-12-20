@@ -72,6 +72,79 @@ fn lightweight_service_changes_do_not_commit_a_failed_readback() {
 }
 
 #[test]
+fn rule_change_requires_exact_readback_before_service_commit() {
+    let mut previous = super::super::tests::plan();
+    previous.service = true;
+    let mut next = previous.clone();
+    next.selected = snapshot("saved");
+    previous.selected = snapshot("dashboard");
+    previous.selected.insert("Auto".into(), "preferred".into());
+    previous.net.mode = Mode::Global;
+    previous.net.log_level = "warning".into();
+    next.inherit_route(&previous);
+    assert!(compatible(&previous, &next));
+    assert_eq!(next.selected, previous.selected);
+    assert!(
+        next.document()
+            .starts_with("mode: global\nlog-level: warning\n")
+    );
+
+    for drift in ["none", "selector", "pin", "mode", "level"] {
+        let mut stages = 0;
+        let outcome = change(
+            &previous,
+            &next,
+            Replay::Exact,
+            |plan, replay| {
+                stages += 1;
+                let mut actual = previous.selected.clone();
+                let mut config = crate::controller::LiveConfig {
+                    mixed_port: plan.endpoints.mixed,
+                    mode: "global".into(),
+                    allow_lan: false,
+                    log_level: "warning".into(),
+                    tun: Default::default(),
+                };
+                if stages == 1 {
+                    match drift {
+                        "selector" => {
+                            actual.insert("Route".into(), "saved".into());
+                        }
+                        "pin" => {
+                            actual.remove("Auto");
+                        }
+                        "mode" => config.mode = "rule".into(),
+                        "level" => config.log_level = "info".into(),
+                        _ => (),
+                    };
+                }
+                restore_verified(
+                    replay,
+                    || Ok(()),
+                    || Ok(()),
+                    || {
+                        plan.verify_selections(actual)?;
+                        plan.verify_route_config(&config)
+                    },
+                )?;
+                Ok(Applied::Loaded)
+            },
+            || {
+                assert_eq!(drift, "none");
+                Ok(())
+            },
+        );
+        if drift == "none" {
+            assert!(matches!(outcome, Outcome::Committed));
+            assert_eq!(stages, 1);
+        } else {
+            assert!(matches!(outcome, Outcome::Restored(_)));
+            assert_eq!(stages, 2);
+        }
+    }
+}
+
+#[test]
 fn rollback_requires_the_whole_live_snapshot_even_when_empty() {
     let mut previous = super::super::tests::plan();
     let mut next = previous.clone();
@@ -91,16 +164,16 @@ fn rollback_requires_the_whole_live_snapshot_even_when_empty() {
         let outcome = change(
             &previous,
             &next,
+            Replay::Profile,
             |plan, replay| {
                 restore_verified(
                     replay,
-                    plan,
                     || Ok(()),
                     || Ok(()),
                     || {
                         assert_eq!(plan.selected, previous.selected);
                         reads += 1;
-                        Ok(actual.clone())
+                        plan.verify_selections(actual.clone())
                     },
                 )?;
                 Ok(Applied::Loaded)
@@ -111,7 +184,7 @@ fn rollback_requires_the_whole_live_snapshot_even_when_empty() {
         match outcome {
             Outcome::Restored(_) if restored => (),
             Outcome::Uncertain(error) if !restored => {
-                assert!(error.to_string().contains("Selection rollback failed"));
+                assert!(error.to_string().contains("Selection mismatch"));
             }
             _ => panic!("incorrect rollback outcome"),
         }
@@ -134,18 +207,18 @@ fn every_failed_rollback_step_blocks_success_and_stops_the_sequence() {
         let outcome = change(
             &previous,
             &next,
-            |plan, replay| {
+            Replay::Profile,
+            |_, replay| {
                 if matches!(replay, Replay::Profile) {
                     bail!("lost stage reply");
                 }
                 restore_verified(
                     replay,
-                    plan,
                     || step("confirm"),
                     || step("restore"),
                     || {
                         step("read")?;
-                        Ok(BTreeMap::new())
+                        Ok(())
                     },
                 )?;
                 Ok(Applied::Loaded)

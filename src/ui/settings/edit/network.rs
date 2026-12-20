@@ -5,12 +5,15 @@ use serde_json::{Map, Value};
 use std::net::{IpAddr, SocketAddr};
 
 type Body = Map<String, Value>;
+const POLICIES: [&str; 2] = ["nameserver-policy", "proxy-server-nameserver-policy"];
 
 enum Kind {
     Flag(bool),
+    Inheritable,
     Choice(Vec<(Label, Label)>),
     Text(Label),
     Lines(Label),
+    Mapping,
 }
 
 struct Field(Label, Label, Kind);
@@ -35,11 +38,7 @@ fn fields(key: Label) -> Vec<Field> {
             Field(
                 "ipv6",
                 t("DNS 解析 IPv6", "Resolve IPv6 addresses"),
-                Choice(vec![
-                    ("", automatic),
-                    ("true", t("开启", "On")),
-                    ("false", t("关闭", "Off")),
-                ]),
+                Inheritable,
             ),
             Field(
                 "nameserver",
@@ -48,6 +47,53 @@ fn fields(key: Label) -> Vec<Field> {
                     "Upstream DNS servers (one per line)",
                 ),
                 Lines("https://dns.alidns.com/dns-query"),
+            ),
+            Field(
+                "default-nameserver",
+                t(
+                    "引导 DNS（IP 或 system，每行一个）",
+                    "Bootstrap DNS (IP or system, one per line)",
+                ),
+                Lines("1.1.1.1"),
+            ),
+            Field(
+                "fallback",
+                t(
+                    "备用 DNS（每行一个）",
+                    "Fallback DNS servers (one per line)",
+                ),
+                Lines("tls://1.1.1.1"),
+            ),
+            Field(
+                "direct-nameserver",
+                t("直连 DNS（每行一个）", "Direct DNS servers (one per line)"),
+                Lines("system"),
+            ),
+            Field(
+                "direct-nameserver-follow-policy",
+                t(
+                    "直连 DNS 遵循解析策略",
+                    "Apply DNS policies to direct connections",
+                ),
+                Inheritable,
+            ),
+            Field(
+                "fake-ip-filter-mode",
+                t("Fake IP 过滤模式", "Fake IP filter mode"),
+                Choice(vec![
+                    ("", automatic),
+                    ("blacklist", t("黑名单", "Blacklist")),
+                    ("whitelist", t("白名单", "Whitelist")),
+                    ("rule", t("规则", "Rule")),
+                ]),
+            ),
+            Field(
+                "fake-ip-filter",
+                t(
+                    "Fake IP 过滤（每行一个域名或规则，[] 表示空列表）",
+                    "Fake IP filter (one domain or rule per line, [] for an empty list)",
+                ),
+                Lines("+.lan"),
             ),
             Field(
                 "fake-ip-range",
@@ -62,22 +108,22 @@ fn fields(key: Label) -> Vec<Field> {
             Field(
                 "use-hosts",
                 t("使用配置中的 hosts", "Use profile hosts"),
-                Flag(true),
+                Inheritable,
             ),
             Field(
                 "use-system-hosts",
                 t("使用系统 hosts", "Use system hosts"),
-                Flag(true),
+                Inheritable,
             ),
             Field(
                 "prefer-h3",
                 t("DoH 优先使用 HTTP/3", "Prefer HTTP/3 for DoH"),
-                Flag(false),
+                Inheritable,
             ),
             Field(
                 "respect-rules",
                 t("DNS 请求遵循路由规则", "Route DNS requests by rules"),
-                Flag(false),
+                Inheritable,
             ),
             Field(
                 "proxy-server-nameserver",
@@ -86,6 +132,35 @@ fn fields(key: Label) -> Vec<Field> {
                     "Proxy DNS servers (required for routing by rules, one per line)",
                 ),
                 Lines("1.1.1.1"),
+            ),
+            Field(
+                "fallback-filter",
+                t(
+                    "备用 DNS 过滤条件 · YAML 映射",
+                    "Fallback DNS filter · YAML mapping",
+                ),
+                Mapping,
+            ),
+            Field(
+                "nameserver-policy",
+                t(
+                    "域名解析策略 · YAML 映射",
+                    "DNS server policies · YAML mapping",
+                ),
+                Mapping,
+            ),
+            Field(
+                "proxy-server-nameserver-policy",
+                t(
+                    "节点域名解析策略 · YAML 映射",
+                    "Proxy DNS server policies · YAML mapping",
+                ),
+                Mapping,
+            ),
+            Field(
+                "hosts",
+                t("顶层 hosts · YAML 映射", "Top-level hosts · YAML mapping"),
+                Mapping,
             ),
         ];
     }
@@ -161,6 +236,13 @@ impl Field {
                 .to_string(),
             (_, None) if self.0 == "dns-hijack" => "any:53".into(),
             (_, None) => String::new(),
+            (Kind::Choice(_), Some(Value::String(s))) => s.to_ascii_lowercase(),
+            (Kind::Mapping, Some(value)) => yaml(value).unwrap_or_else(|_| value.to_string()),
+            (Kind::Lines(_), Some(Value::Array(items)))
+                if items.is_empty() && self.allows_empty_list() =>
+            {
+                "[]".into()
+            }
             (_, Some(Value::String(s))) => s.clone(),
             (_, Some(Value::Array(items))) => items
                 .iter()
@@ -175,10 +257,32 @@ impl Field {
         let text = self.initial(body);
         match &self.2 {
             Kind::Flag(_) => form.flag(self.0, self.1, text == "true"),
+            Kind::Inheritable => form.choice(
+                self.0,
+                self.1,
+                text,
+                vec![
+                    ("", t("自动（继承）", "Auto (inherit)")),
+                    ("true", t("开启", "On")),
+                    ("false", t("关闭", "Off")),
+                ],
+            ),
             Kind::Choice(options) => form.choice(self.0, self.1, text, options.clone()),
             Kind::Text(hint) => form.field(self.0, self.1, text, hint),
             Kind::Lines(hint) => form.area(self.0, self.1, text, hint),
+            Kind::Mapping => form.code(self.0, self.1, text, "yaml"),
         }
+    }
+
+    fn allows_empty_list(&self) -> bool {
+        matches!(
+            self.0,
+            "nameserver"
+                | "fallback"
+                | "direct-nameserver"
+                | "fake-ip-filter"
+                | "proxy-server-nameserver"
+        )
     }
 
     fn update(&self, body: &mut Body, text: &str) -> Result<()> {
@@ -191,6 +295,19 @@ impl Field {
             return Ok(());
         }
         let value = match self.2 {
+            Kind::Mapping => {
+                let options = serde_saphyr::options! {
+                    budget: serde_saphyr::budget! { max_documents: 1 },
+                };
+                serde_saphyr::from_str_with_options(text, options).map_err(|_| {
+                    anyhow::anyhow!(
+                        "{}: {}",
+                        self.1,
+                        t("请检查 YAML 映射。", "Check the YAML mapping.")
+                    )
+                })?
+            }
+            Kind::Lines(_) if text == "[]" && self.allows_empty_list() => Value::Array(vec![]),
             Kind::Lines(_) => Value::Array(
                 text.lines()
                     .map(str::trim)
@@ -198,8 +315,11 @@ impl Field {
                     .map(Value::from)
                     .collect(),
             ),
-            Kind::Flag(_) => Value::Bool(text == "true"),
-            _ if self.0 == "ipv6" => Value::Bool(text == "true"),
+            Kind::Flag(_) | Kind::Inheritable => {
+                Value::Bool(text.parse::<bool>().map_err(|_| {
+                    anyhow::anyhow!("{}: {}", self.1, t("字段格式无效", "Invalid field format"))
+                })?)
+            }
             _ if self.0 == "mtu" => Value::from(
                 text.parse::<u16>()
                     .map_err(|_| anyhow::anyhow!("{}", mtu_error()))?,
@@ -219,8 +339,27 @@ struct Editor {
 }
 
 impl Editor {
+    // Present hosts alongside the other fields only inside the editor.
+    fn unpack(key: Label, source: &str) -> Result<(Body, Option<Body>)> {
+        let (mut body, mut wrapper) = network_section(source, key)?;
+        if key == "dns" {
+            ensure!(
+                !body.keys().any(|name| name.eq_ignore_ascii_case("hosts")),
+                "{}",
+                t(
+                    "请将 hosts 放在顶层，与 dns 并列。",
+                    "Place hosts at the top level alongside dns."
+                )
+            );
+            if let Some(hosts) = wrapper.as_mut().and_then(|root| root.shift_remove("hosts")) {
+                body.insert("hosts".into(), hosts);
+            }
+        }
+        Ok((body, wrapper))
+    }
+
     fn load(key: Label, source: &str) -> Result<Self> {
-        let (body, wrapper) = network_section(source, key)?;
+        let (body, wrapper) = Self::unpack(key, source)?;
         let fields = fields(key);
         let mut extra = body.clone();
         extra.retain(|k, _| !reserved(key, k, &fields));
@@ -245,13 +384,15 @@ impl Editor {
                 continue;
             };
             let valid = match kind {
-                Kind::Flag(_) => value.is_boolean(),
-                Kind::Choice(_) if *id == "ipv6" => value.is_boolean(),
-                Kind::Choice(options) => options.iter().any(|(s, _)| !s.is_empty() && value == *s),
+                Kind::Flag(_) | Kind::Inheritable => value.is_boolean(),
+                Kind::Choice(options) => options.iter().any(|(s, _)| {
+                    !s.is_empty() && value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(s))
+                }),
                 Kind::Text(_) if *id == "mtu" => value
                     .as_u64()
                     .is_some_and(|v| v == 0 || (576..=65535).contains(&v)),
                 Kind::Text(_) => value.is_string(),
+                Kind::Mapping => value.is_object(),
                 Kind::Lines(_) => value
                     .as_array()
                     .is_some_and(|items| items.iter().all(Value::is_string)),
@@ -297,10 +438,29 @@ impl Editor {
             self.body.extend(other);
         }
         self.validate(key)?;
-        if self.body == network_section(source, key)?.0 {
+        let original = Self::unpack(key, source)?.0;
+        // Map equality ignores insertion order, but policy order can affect matching.
+        fn policy_keys<'a>(body: &'a Body, key: &str) -> impl Iterator<Item = &'a String> {
+            body.get(key)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(Body::keys)
+        }
+        if self.body == original
+            && POLICIES
+                .iter()
+                .all(|key| policy_keys(&self.body, key).eq(policy_keys(&original, key)))
+        {
             return Ok(source.into());
         }
         let mut body = self.body;
+        if key == "dns"
+            && let Some(hosts) = body.shift_remove("hosts")
+        {
+            self.wrapper
+                .get_or_insert_with(Body::new)
+                .insert("hosts".into(), hosts);
+        }
         if let Some(mut wrapper) = self.wrapper {
             wrapper.insert(key.into(), body.into());
             body = wrapper;
@@ -320,9 +480,12 @@ fn section(n: &Network, id: Label) -> (Label, &str) {
 pub(super) fn form(n: &Network, id: Label) -> Form {
     let (key, source) = section(n, id);
     let mut form = if key == "dns" {
-        Form::new(t("DNS 覆写","DNS override"),Icon::Split)
-            .caption(t("关闭覆写时使用订阅 DNS。跟随订阅且未指定增强模式时，开启 TUN 默认使用 fake-ip，关闭 TUN 默认使用 redir-host。", "With override off, profile DNS applies. If the profile has no mode, following it uses fake-ip with TUN and redir-host without TUN."))
-            .flag("enabled",t("使用以下配置覆盖订阅 DNS","Override profile DNS"),n.dns_enabled)
+        Form::new(t("DNS 覆写", "DNS override"), Icon::Split)
+            .caption(t(
+                "留空继承此订阅的设置。用 [] 清空列表，用 {} 清空映射。开启并保存即同意覆盖提供方的 DNS 解析策略。提供方更改策略时，覆写会暂停。",
+                "Blank fields inherit this profile’s settings. Use [] to clear a list or {} to clear a mapping. Saving with the override on confirms you accept overriding the provider’s DNS resolver policies. The override pauses if those policies change.",
+            ))
+            .flag("enabled", t("仅为此订阅覆写 DNS", "Override DNS for this profile only"), n.dns_enabled)
     } else {
         Form::new(t("虚拟网卡配置", "TUN configuration"), Icon::Network)
             .caption(t(
@@ -344,10 +507,18 @@ pub(super) fn form(n: &Network, id: Label) -> Form {
         return form.caption(t("原配置无法载入，请修复或清空 YAML，保存后重新打开。开关和协议栈由应用管理。", "Repair or clear the original YAML, save and reopen. The app controls enable and stack."))
             .code("repair", t("修复配置 · YAML", "Repair configuration · YAML"), source, "yaml");
     };
-    for field in &editor.fields {
+    let split = editor
+        .fields
+        .partition_point(|field| !matches!(field.2, Kind::Mapping));
+    let (basic, advanced) = editor.fields.split_at(split);
+    for field in basic {
         form = field.add(form, &editor.body);
     }
-    form.advanced().code(
+    form = form.advanced();
+    for field in advanced {
+        form = field.add(form, &editor.body);
+    }
+    form.code(
         "config",
         t("其他字段 · YAML", "Additional fields · YAML"),
         editor.extra,
@@ -491,7 +662,7 @@ fn validate_tun(body: &Body) -> Result<()> {
 }
 
 fn server(text: &str) -> bool {
-    if text == "system" || text.parse::<IpAddr>().is_ok() {
+    if matches!(text, "system" | "dhcp://") || text.parse::<IpAddr>().is_ok() {
         return true;
     }
     let (scheme, rest) = text.split_once("://").unwrap_or(("udp", text));
@@ -520,15 +691,59 @@ fn server(text: &str) -> bool {
     }
 }
 
+fn bootstrap_server(text: &str) -> bool {
+    if !server(text) {
+        return false;
+    }
+    if text == "system" || text.starts_with("system://") {
+        return true;
+    }
+    let address = match text.split_once("://") {
+        Some(("udp" | "tcp" | "tls" | "quic" | "http" | "https", rest)) => rest,
+        Some(_) => return false,
+        None => text,
+    };
+    let host = address.split(['/', '?', '#']).next().unwrap_or_default();
+    host.parse::<IpAddr>().is_ok()
+        || host.parse::<SocketAddr>().is_ok()
+        || host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .is_some_and(|s| s.parse::<std::net::Ipv6Addr>().is_ok())
+}
+
+fn valid_host_target(value: &Value) -> bool {
+    let targets = value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice);
+    !targets.is_empty()
+        && targets.iter().all(|item| {
+            let Some(text) = item.as_str() else {
+                return false;
+            };
+            if text.is_empty()
+                || text.contains(char::is_whitespace)
+                || text.contains(char::is_control)
+            {
+                return false;
+            }
+            if let Some((ip, zone)) = text.split_once('%') {
+                return !zone.is_empty() && ip.parse::<std::net::Ipv6Addr>().is_ok();
+            }
+            text.parse::<IpAddr>().is_ok() || (targets.len() == 1 && !text.contains([':', '/']))
+        })
+}
+
 fn validate_dns(body: &Body) -> Result<()> {
     ensure!(
         !body
-            .get("nameserver")
-            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty)),
+            .get("default-nameserver")
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+            && entries(body, "default-nameserver").all(bootstrap_server),
         "{}",
         t(
-            "请填写上游 DNS 或删除空的 nameserver 列表。",
-            "Enter upstream DNS servers or remove the empty nameserver list."
+            "引导 DNS 需使用 IP 地址或 system，留空使用默认值。",
+            "Use IP addresses or system for bootstrap DNS, or leave blank for defaults."
         )
     );
     for (key, ipv6) in [("fake-ip-range", false), ("fake-ip-range6", true)] {
@@ -543,18 +758,94 @@ fn validate_dns(body: &Body) -> Result<()> {
             );
         }
     }
-    for key in ["nameserver", "proxy-server-nameserver"] {
+    for key in [
+        "nameserver",
+        "proxy-server-nameserver",
+        "direct-nameserver",
+        "fallback",
+    ] {
         ensure!(
             entries(body, key).all(server),
-            "{}",
+            "{}: {}",
+            key,
             t(
                 "请检查 DNS 服务器地址、协议和端口，每行一个。",
                 "Check DNS server addresses, protocols and ports. Enter one per line."
             )
         );
     }
+    for policy in POLICIES
+        .iter()
+        .filter_map(|key| body.get(*key).and_then(Value::as_object))
+    {
+        ensure!(
+            policy.values().all(|v| match v {
+                Value::String(s) => s.is_empty() || server(s),
+                Value::Array(items) => items.iter().all(|s| s.as_str().is_some_and(server)),
+                _ => false,
+            }),
+            "{}",
+            t(
+                "解析策略的值需为 DNS 服务器地址或地址列表。",
+                "Each DNS policy needs a server address or a list of addresses."
+            )
+        );
+    }
+    if let Some(Value::Object(hosts)) = body.get("hosts") {
+        ensure!(
+            hosts
+                .iter()
+                .all(|(name, value)| !name.trim().is_empty() && valid_host_target(value)),
+            "{}",
+            t(
+                "hosts 的值需为 IP 地址、域名或 IP 地址列表。",
+                "Each hosts entry needs an IP address, a hostname or a list of IP addresses."
+            )
+        );
+    }
+    if let Some(Value::Object(filter)) = body.get("fallback-filter") {
+        for (key, value) in filter {
+            let valid = match key.as_str() {
+                "geoip" => value.is_boolean(),
+                "geoip-code" => value.is_string(),
+                "domain" | "geosite" | "ipcidr" => value.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|v| v.as_str().is_some_and(|s| key != "ipcidr" || cidr(s, None)))
+                }),
+                _ => true,
+            };
+            ensure!(
+                valid,
+                "fallback-filter.{key}: {}",
+                t("字段格式无效", "Invalid field format")
+            );
+        }
+    }
+    if body
+        .get("fake-ip-filter-mode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("rule"))
+    {
+        ensure!(
+            entries(body, "fake-ip-filter").all(|s| {
+                s.rsplit_once(',').is_some_and(|(rule, action)| {
+                    !rule.trim().is_empty()
+                        && ["fake-ip", "real-ip"]
+                            .iter()
+                            .any(|s| action.trim().eq_ignore_ascii_case(s))
+                })
+            }),
+            "{}",
+            t(
+                "规则模式下请填写以 fake-ip 或 real-ip 结尾的规则，或输入 []。",
+                "In rule mode, enter rules ending in fake-ip or real-ip, or enter []."
+            )
+        );
+    }
     ensure!(
         body.get("respect-rules") != Some(&Value::Bool(true))
+            || !body.contains_key("proxy-server-nameserver")
             || entries(body, "proxy-server-nameserver").next().is_some(),
         "{}",
         t(
@@ -654,6 +945,254 @@ mod tests {
     }
 
     #[test]
+    fn dns_edits_preserve_omissions_empty_values_and_nested_types() -> Result<()> {
+        for source in [
+            "dns: {}\n",
+            "dns: {nameserver: [], fallback: [], direct-nameserver: [], fake-ip-filter: [], nameserver-policy: {}, fallback-filter: {}}",
+            r#"
+note: untouched
+dns:
+  enable: false
+  default-nameserver: [system, 'https://192.0.2.1/dns-query']
+  direct-nameserver-follow-policy: false
+  fake-ip-filter-mode: BLACKLIST
+  fake-ip-range: ''
+  nameserver-policy:
+    '+.lan': system
+    'geosite:example': ['tls://[2001:db8::1]:853', system]
+    'empty.example': []
+    'blank.example': ''
+  fallback-filter:
+    geoip: false
+    geoip-code: ''
+    ipcidr: []
+    domain: [+.example]
+    future: {nested: [1, false, null]}
+  proxy-server-nameserver-policy: {example: system}
+  unknown: {more: []}
+"#,
+        ] {
+            assert_eq!(edit("dns", source, &[])?, source);
+            let (mut expected, wrapper) = network_section(source, "dns")?;
+            expected.insert("ipv6".into(), true.into());
+            let changed = edit("dns", source, &[("ipv6", "true")])?;
+            assert_eq!(network_section(&changed, "dns")?, (expected, wrapper));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dns_booleans_inherit_and_preserve_explicit_false() -> Result<()> {
+        for key in [
+            "ipv6",
+            "direct-nameserver-follow-policy",
+            "use-hosts",
+            "use-system-hosts",
+            "prefer-h3",
+            "respect-rules",
+        ] {
+            let source = "proxy-server-nameserver: [system]";
+            let off = edit("dns", source, &[(key, "false")])?;
+            assert_eq!(network_section(&off, "dns")?.0[key], false, "{key}");
+            let on = edit("dns", &off, &[(key, "true")])?;
+            assert_eq!(network_section(&on, "dns")?.0[key], true);
+            let inherited = edit("dns", &on, &[(key, "")])?;
+            assert!(!network_section(&inherited, "dns")?.0.contains_key(key));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dns_hosts_are_root_only_and_preserve_siblings() -> Result<()> {
+        for source in [
+            "# flat\nfuture: {x: null}\nhosts: {local: localhost}",
+            "dns: {future: {x: null}}\nhosts: {local: [localhost], lan: ['fe80::1%en0', '::1']}",
+            "note: [keep]\ndns: {future: {x: null}}\nhosts: {local: localhost}",
+            "future: {x: null}",
+        ] {
+            assert_eq!(edit("dns", source, &[])?, source);
+            let changed = edit(
+                "dns",
+                source,
+                &[("hosts", "local: [192.0.2.1, '::1']\nalias: local")],
+            )?;
+            let root: serde_json::Value = serde_saphyr::from_str(&changed)?;
+            assert_eq!(root["hosts"]["local"][1], "::1");
+            assert_eq!(root["hosts"]["alias"], "local");
+            assert!(root["dns"].get("hosts").is_none());
+            assert_eq!(root["dns"]["future"], serde_json::json!({"x": null}));
+            if source.starts_with("note") {
+                assert_eq!(root["note"][0], "keep");
+            }
+            let empty = edit("dns", &changed, &[("hosts", "{}")])?;
+            assert_eq!(
+                network_section(&empty, "dns")?.1.unwrap()["hosts"],
+                serde_json::json!({})
+            );
+            let inherited = edit("dns", &empty, &[("hosts", "  ")])?;
+            assert!(
+                !network_section(&inherited, "dns")?
+                    .1
+                    .unwrap()
+                    .contains_key("hosts")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dns_policy_reordering_is_an_edit_even_when_values_match() -> Result<()> {
+        for key in ["nameserver-policy", "proxy-server-nameserver-policy"] {
+            let source = format!("{key}: {{a.example: system, b.example: system}}");
+            let result = edit(
+                "dns",
+                &source,
+                &[(key, "b.example: system\na.example: system")],
+            )?;
+            let (body, _) = network_section(&result, "dns")?;
+            let policy = body[key].as_object().unwrap();
+            assert_eq!(policy.keys().next().unwrap(), "b.example");
+            let empty = edit("dns", &result, &[(key, "{}")])?;
+            assert_eq!(
+                network_section(&empty, "dns")?.0[key],
+                serde_json::json!({})
+            );
+            let inherited = edit("dns", &empty, &[(key, "")])?;
+            assert!(!network_section(&inherited, "dns")?.0.contains_key(key));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dns_servers_filters_and_mappings_round_trip() -> Result<()> {
+        use serde_json::json;
+        for (key, text, expected) in [
+            (
+                "default-nameserver",
+                "system\n192.0.2.1:53\ntls://[2001:db8::1]:853\nhttps://192.0.2.2/dns-query",
+                json!([
+                    "system",
+                    "192.0.2.1:53",
+                    "tls://[2001:db8::1]:853",
+                    "https://192.0.2.2/dns-query"
+                ]),
+            ),
+            (
+                "fallback",
+                "tls://dns.example\nsystem",
+                json!(["tls://dns.example", "system"]),
+            ),
+            (
+                "direct-nameserver",
+                "https://dns.example/dns-query#Proxy A",
+                json!(["https://dns.example/dns-query#Proxy A"]),
+            ),
+            ("direct-nameserver-follow-policy", "true", json!(true)),
+            ("fake-ip-filter-mode", "blacklist", json!("blacklist")),
+            ("fake-ip-filter-mode", "whitelist", json!("whitelist")),
+            (
+                "fake-ip-filter",
+                "+.lan\n*.example",
+                json!(["+.lan", "*.example"]),
+            ),
+            ("fake-ip-filter", "[]", json!([])),
+            (
+                "nameserver-policy",
+                "'+.lan': system\nexample: [192.0.2.1]",
+                json!({"+.lan":"system", "example":["192.0.2.1"]}),
+            ),
+            (
+                "fallback-filter",
+                "geoip: true\ngeoip-code: CN\nipcidr: [192.0.2.0/24]\ngeosite: []\nfuture: {x: false}",
+                json!({"geoip":true,"geoip-code":"CN","ipcidr":["192.0.2.0/24"],"geosite":[],"future":{"x":false}}),
+            ),
+        ] {
+            let result = edit("dns", "", &[(key, text)])?;
+            assert_eq!(network_section(&result, "dns")?.0[key], expected, "{key}");
+            assert_eq!(edit("dns", &result, &[])?, result);
+            assert!(!Editor::load("dns", &result)?.extra.contains(key));
+        }
+        let rules = edit(
+            "dns",
+            "",
+            &[
+                ("enhanced-mode", "fake-ip"),
+                ("fake-ip-filter-mode", "rule"),
+                ("fake-ip-filter", "DOMAIN-SUFFIX,lan,real-ip\nMATCH,fake-ip"),
+            ],
+        )?;
+        assert_eq!(
+            network_section(&rules, "dns")?.0["fake-ip-filter"][1],
+            "MATCH,fake-ip"
+        );
+        let cleared = edit(
+            "dns",
+            &rules,
+            &[("fake-ip-filter-mode", ""), ("fake-ip-filter", "")],
+        )?;
+        let (body, _) = network_section(&cleared, "dns")?;
+        assert!(!body.contains_key("fake-ip-filter-mode") && !body.contains_key("fake-ip-filter"));
+        Ok(())
+    }
+
+    #[test]
+    fn optional_dns_dependencies_may_come_from_the_profile() -> Result<()> {
+        let source = "enhanced-mode: fake-ip\nrespect-rules: true\nfake-ip-filter-mode: rule";
+        assert_eq!(edit("dns", source, &[])?, source);
+        assert!(edit("dns", source, &[("proxy-server-nameserver", "[]")]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dns_rejects_invalid_shapes_and_addresses_without_echoing_values() {
+        for source in [
+            "default-nameserver: []",
+            "default-nameserver: [tls://private.example]",
+            "default-nameserver: [dhcp://en0]",
+            "fallback: system",
+            "direct-nameserver: [true]",
+            "direct-nameserver-follow-policy: 'false'",
+            "fake-ip-filter-mode: rules",
+            "fake-ip-filter: [123]",
+            "fake-ip-filter-mode: rule\nfake-ip-filter: ['MATCH,private']",
+            "fallback-filter: {geoip: 'true'}",
+            "fallback-filter: {geoip-code: 1}",
+            "fallback-filter: {domain: private}",
+            "fallback-filter: {ipcidr: [192.0.2.1/33]}",
+            "nameserver-policy: {private: null}",
+            "nameserver-policy: {private: [false]}",
+            "dns: {hosts: {private: localhost}}",
+            "dns: {}\nhosts: [private]",
+            "hosts: {private: null}",
+            "hosts: null",
+            "proxy-server-nameserver-policy: null",
+        ] {
+            let err = edit("dns", source, &[]).unwrap_err();
+            assert!(!format!("{err:#}").contains("private"));
+        }
+        for (key, value) in [
+            ("fallback", "private://dns.example"),
+            ("direct-nameserver", "tls://private.example:0"),
+            ("nameserver-policy", "private: ["),
+            ("nameserver-policy", "private: {x: system}"),
+            ("proxy-server-nameserver-policy", "private: [false]"),
+            ("proxy-server-nameserver-policy", "private: private://dns"),
+            ("hosts", "private: {x: system}"),
+            ("hosts", "private: [false]"),
+            ("hosts", "private: [alias, 192.0.2.1]"),
+            ("hosts", "private: ''"),
+            ("hosts", "private: []"),
+            ("hosts", "private: ["),
+            ("hosts", "null"),
+            ("fallback-filter", "[private]"),
+            ("fallback-filter", "geoip: true\n---\nprivate: true"),
+        ] {
+            let err = edit("dns", "", &[(key, value)]).unwrap_err();
+            assert!(!format!("{err:#}").contains("private"));
+        }
+    }
+
+    #[test]
     fn advanced_cannot_override_managed_fields_or_disclose_input() -> Result<()> {
         for (key, extra) in [
             ("tun", "Stack: system"),
@@ -661,17 +1200,20 @@ mod tests {
             ("tun", "mtu: 1200"),
             ("dns", "enable: false"),
             ("dns", "enhanced-mode: redir-host"),
+            ("dns", "fallback: [system]"),
+            ("dns", "nameserver-policy: {}"),
+            ("dns", "proxy-server-nameserver-policy: {}"),
+            ("dns", "hosts: {private: localhost}"),
+            ("dns", "Hosts: {}"),
+            ("dns", "fallback-filter: {}"),
             ("dns", "key: [private"),
         ] {
             let err = Editor::load(key, "")?.finish(key, "", extra).unwrap_err();
             assert!(!format!("{err:#}").contains("private"));
         }
-        let text = Editor::load("dns", "ipv6: false")?.finish(
-            "dns",
-            "ipv6: false",
-            "fallback: [system]",
-        )?;
-        assert_eq!(network_section(&text, "dns")?.0["fallback"][0], "system");
+        let text =
+            Editor::load("dns", "ipv6: false")?.finish("dns", "ipv6: false", "cache-size: 1024")?;
+        assert_eq!(network_section(&text, "dns")?.0["cache-size"], 1024);
         assert!(Editor::load("tun", "tun: [").is_err());
         assert!(Editor::load("tun", "tun: {}").is_ok());
         Ok(())
@@ -731,7 +1273,6 @@ mod tests {
             ("dns", "fake-ip-range", "198.18.0.1/30"),
             ("dns", "fake-ip-range6", "198.18.0.1/16"),
             ("dns", "nameserver", "private://user:private@example.com"),
-            ("dns", "respect-rules", "true"),
         ] {
             let err = edit(key, "", &[(field, value)]).unwrap_err();
             assert!(!format!("{err:#}").contains("private"));

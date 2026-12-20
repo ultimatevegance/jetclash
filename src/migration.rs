@@ -909,18 +909,17 @@ fn dns(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
     {
         settings.insert("fake-ip-range6".into(), "fdfe:dcba:9876::1/64".into());
     }
-    n.dns_yaml = yaml(&settings)?;
+    n.dns_yaml = if let Some(hosts) = hosts {
+        yaml(&Map::from_iter([
+            ("dns".into(), settings.into()),
+            ("hosts".into(), hosts),
+        ]))?
+    } else {
+        yaml(&settings)?
+    };
     n.dns_enabled = enabled && data.dns.is_some();
     if enabled && !n.dns_enabled {
         report.warn("缺少独立 DNS 文件，已保留基础 DNS 内容但未启用覆盖。");
-    }
-    if let Some(hosts) = hosts {
-        if n.dns_enabled {
-            n.extra_yaml = yaml(&Map::from_iter([("hosts".into(), hosts)]))?;
-            report.warn("DNS 的 hosts 映射已转入高级设置，关闭 DNS 覆盖时需单独移除。");
-        } else {
-            report.warn("DNS 覆盖处于关闭状态，未导入独立 hosts 映射。");
-        }
     }
     Ok(())
 }
@@ -1039,6 +1038,10 @@ pub fn convert(data: VergeData) -> Result<(State, Vec<String>)> {
     preferences(&data.verge, &mut state.preferences, &mut report);
     network(&data, &mut state.network, &mut report)?;
     profiles(&data, &mut state, &mut report)?;
+    if state.review_dns() {
+        report
+            .warn("部分订阅含独立的 DNS 解析策略，已暂停覆写。请逐个切换订阅并在网络设置中确认。");
+    }
     state
         .encode()
         .map_err(|_| anyhow::anyhow!("转换后的状态超出限制或未通过校验"))?;
@@ -1192,7 +1195,7 @@ mod tests {
         assert_eq!(mapping(&n.tun_yaml).unwrap()["mtu"], 1400);
         assert!(!n.dns_yaml.contains("listen"));
         assert!(n.dns_yaml.contains("1.1.1.1"));
-        assert!(n.extra_yaml.contains("hosts"));
+        assert!(n.dns_yaml.contains("hosts") && !n.extra_yaml.contains("hosts"));
         let p = &state.preferences;
         assert_eq!(p.appearance, Appearance::Dark);
         assert_eq!(p.accent, "22CC00");

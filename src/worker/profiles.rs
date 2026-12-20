@@ -1,6 +1,8 @@
 use super::*;
 use crate::runtime::import;
 
+const DNS_PAUSED: &str = "订阅来源或 DNS 策略已变更。请在网络设置中重新确认 DNS 覆写。 · The source or DNS policy changed. Review the DNS override in Network settings.";
+
 enum Once {
     Direct,
     Mihomo(u16),
@@ -22,6 +24,7 @@ fn retain_edit_history(profile: &mut Profile, old: &Profile) {
     profile.selected.clone_from(&old.selected);
     profile.group_test_urls.clone_from(&old.group_test_urls);
     profile.rule_library.clone_from(&old.rule_library);
+    profile.dns_override.clone_from(&old.dns_override);
     profile.updated = old.updated;
     let yaml_changed = profile.yaml != old.yaml;
     if yaml_changed
@@ -96,6 +99,18 @@ impl Worker {
                     Ok(Output::Imported(Box::new(profile), activate))
                 });
             }
+            EditConnectionRule { previous, rules } => {
+                // A connection carries no profile ID. The active profile the
+                // user explicitly approved must still be active at commit.
+                let active = self.state.active();
+                ensure!(
+                    previous.as_ref() == active && Arc::ptr_eq(&previous.yaml, &active.yaml),
+                    "订阅已更新，请重新打开编辑器 · The profile changed while editing"
+                );
+                let mut next = (*self.state).clone();
+                next.profile_mut(next.active)?.enhancement.rules = rules;
+                self.commit(next, true, true)?;
+            }
             Edit {
                 profile,
                 mut previous,
@@ -126,7 +141,12 @@ impl Worker {
                 }
                 retain_edit_history(&mut profile, old);
                 profile.validate()?;
+                let replaced_source =
+                    profile.source.as_ref().map(|s| &s.url) != old.source.as_ref().map(|s| &s.url);
+                let paused = (replaced_source || !Arc::ptr_eq(&profile.yaml, &old.yaml))
+                    && profile.review_dns(&self.state.network, replaced_source);
                 let changed = profile.yaml != old.yaml
+                    || paused
                     || profile.name != old.name
                     || profile.chain != old.chain
                     || profile.enhancement != old.enhancement;
@@ -138,6 +158,9 @@ impl Worker {
                     self.runtime.validate(&next, next.profile(id)?)?;
                 }
                 self.commit(next, active && changed, false)?;
+                if paused {
+                    self.emit(Event::Notice(DNS_PAUSED.into()));
+                }
             }
             Activate(id) => {
                 let mut next = (*self.state).clone();
@@ -171,6 +194,9 @@ impl Worker {
                 copy.name = format!("{} · Copy", copy.name.chars().take(150).collect::<String>());
                 copy.id = Uuid::new_v4();
                 copy.source = None;
+                // Keep the editable template, never a different profile's
+                // authorization to replace resolver policies.
+                copy.review_dns(&self.state.network, true);
                 copy.paused_providers = None;
                 copy.updated = now();
                 let mut next = (*self.state).clone();
@@ -356,6 +382,8 @@ impl Worker {
                 // Rebind at approval: the local credential can have changed
                 // while an asynchronous restore preview was open.
                 vault::keep_local_credentials(&mut state, &self.state);
+                state.pause_restored_dns_listeners()?;
+                state.review_dns();
                 // Matching global settings do not imply unchanged profiles.
                 // Validate before cancelling any in-flight subscription work.
                 crate::rules::check_inactive(&state)?;
@@ -389,7 +417,7 @@ impl Worker {
         next.profiles.insert(index, moved);
         self.commit(next, false, false)
     }
-    pub(super) fn imported(&mut self, profile: Profile, activate: bool) -> Result<()> {
+    pub(super) fn imported(&mut self, mut profile: Profile, activate: bool) -> Result<()> {
         if let Some(src) = &profile.source {
             ensure!(
                 !self
@@ -400,6 +428,11 @@ impl Worker {
                     .any(|s| s.url == src.url),
                 "此订阅已存在，可直接更新 · Subscription already exists"
             );
+        }
+        // A legacy global override belongs to the existing profiles. An
+        // imported feed starts with its own DNS, even after migration.
+        if self.state.network.dns_enabled {
+            profile.use_profile_dns();
         }
         let mut next = (*self.state).clone();
         if activate {
@@ -540,11 +573,18 @@ impl Worker {
         if changed {
             next.profile_mut(profile.id)?.paused_providers = None;
         }
+        let paused = changed
+            && next
+                .profile_mut(profile.id)?
+                .review_dns(&self.state.network, false);
         let active = next.active == profile.id;
         if !active && changed {
             self.runtime.validate(&next, next.profile(profile.id)?)?;
         }
         self.commit(next, active && changed, false)?;
+        if paused {
+            self.emit(Event::Notice(DNS_PAUSED.into()));
+        }
         Ok(())
     }
     pub(super) fn schedule(&mut self) {

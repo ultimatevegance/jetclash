@@ -3,6 +3,8 @@
 //! than their pin. For those groups, restoring `now` would change the policy.
 use super::*;
 
+mod global;
+
 impl Proxy {
     fn selected(&self) -> Option<&str> {
         let node = if is_selector(&self.kind) {

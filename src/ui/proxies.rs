@@ -38,10 +38,96 @@ pub(super) fn lookup_delay(cache: &DelayCache, state: &State, group: &Group, nod
     )
 }
 
+fn timed_out_nodes<'a>(
+    cache: &'a DelayCache,
+    state: &'a State,
+    group: &'a Group,
+    visible: &'a [usize],
+) -> impl Iterator<Item = &'a str> {
+    let mut seen = HashSet::new();
+    visible.iter().filter_map(move |&i| {
+        let node = &group.nodes[i];
+        let name = node.name.as_str();
+        (!name.is_empty()
+            && lookup_delay(cache, state, group, node) == Delay::Timeout
+            && seen.insert(name))
+        .then_some(name)
+    })
+}
+
 // In direct mode the group page previews GLOBAL, but no selection takes
 // effect until the user leaves direct mode. The tray keeps the rule groups.
 pub(super) fn in_mode(name: &str, mode: Mode, tray: bool) -> bool {
     (name == "GLOBAL") == (mode == Mode::Global || (mode == Mode::Direct && !tray))
+}
+
+pub(super) fn page_group_count(groups: &[Group], mode: Mode, show_hidden: bool) -> usize {
+    // Avoid allocating a vector of every group on every dashboard repaint.
+    if mode == Mode::Rule {
+        let count = groups
+            .iter()
+            .filter(|g| (!g.hidden || show_hidden) && g.name != "GLOBAL")
+            .count();
+        if count != 0 {
+            return count;
+        }
+    }
+    page_groups(groups, mode, show_hidden).len()
+}
+
+// Resolve navigation from the snapshot before applying search, favorites or
+// type filters. A Rule fallback only exposes GLOBAL for editing.
+pub(super) fn page_groups(groups: &[Group], mode: Mode, show_hidden: bool) -> Vec<usize> {
+    let visible = |g: &Group| !g.hidden || show_hidden;
+    if mode == Mode::Rule {
+        let normal: Vec<_> = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| visible(g) && g.name != "GLOBAL")
+            .map(|(i, _)| i)
+            .collect();
+        if !normal.is_empty() {
+            return normal;
+        }
+    }
+    let Some(root) = groups.iter().position(|g| g.name == "GLOBAL" && visible(g)) else {
+        return Vec::new();
+    };
+    let mut path = vec![root];
+    if mode != Mode::Global {
+        return path;
+    }
+
+    // Only a single-choice group can identify the next hop. Removing each
+    // visited name bounds the walk by the number of groups, even in cycles.
+    let mut remaining: HashMap<_, _> = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| visible(g) && g.name != "GLOBAL")
+        .map(|(i, g)| (g.name.as_str(), i))
+        .collect();
+    let mut parent = &groups[root];
+    while manual(parent)
+        || ["urltest", "url-test", "fallback"]
+            .iter()
+            .any(|kind| parent.kind.eq_ignore_ascii_case(kind))
+    {
+        let name = parent.now.as_str();
+        if matches!(name, "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS") {
+            break;
+        }
+        let Some(child) = remaining.remove(name) else {
+            break;
+        };
+        if !parent.nodes.iter().any(|node| {
+            node.name == name && !node.kind.is_empty() && node.kind == groups[child].kind
+        }) {
+            break;
+        }
+        path.push(child);
+        parent = &groups[child];
+    }
+    path
 }
 
 fn proxy_row() -> Div {
@@ -139,12 +225,10 @@ impl Index {
             .as_ref()
             .map(|v| v.iter().collect::<HashSet<_>>());
         let mut visible = Vec::new();
-        let mut members = Vec::with_capacity(groups.len());
-        for (i, group) in groups.iter().enumerate() {
-            members.push(None);
-            if !in_mode(&group.name, filters.mode, false)
-                || (group.hidden && !filters.hidden)
-                || (filters.kind == Filter::Manual && !manual(group))
+        let mut members = vec![None; groups.len()];
+        for i in page_groups(&groups, filters.mode, filters.hidden) {
+            let group = &groups[i];
+            if (filters.kind == Filter::Manual && !manual(group))
                 || (filters.kind == Filter::Auto && manual(group))
             {
                 continue;
@@ -551,12 +635,23 @@ impl JetClash {
             (t("旗帜", "Flags"), prefs.show_flags),
             (t("组图标", "Icons"), prefs.show_group_icons),
             (t("隐藏组", "Hidden groups"), prefs.show_hidden_groups),
+            (t("联动父组", "Switch parent"), prefs.auto_select_parent),
         ]
         .into_iter()
         .enumerate()
         {
             bar = bar.child(
                 p.hit(("proxy-pref", i), title)
+                    .aria_selected(on)
+                    .when(i == 3, |s| {
+                        s.tooltip(|w, cx| {
+                            Tooltip::new(t(
+                                "规则模式下，若没有手动父组选中该子组，选择节点时会将首个可见的手动父组切到该子组。",
+                                "In Rule mode, choosing a node switches the first visible manual parent to this group if no manual parent already selects it.",
+                            ))
+                            .build(w, cx)
+                        })
+                    })
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
                     .flex_shrink_0()
                     .px(px(8.))
@@ -575,7 +670,8 @@ impl JetClash {
                         app.prefs(cx, |v| match i {
                             0 => v.show_flags = !on,
                             1 => v.show_group_icons = !on,
-                            _ => v.show_hidden_groups = !on,
+                            2 => v.show_hidden_groups = !on,
+                            _ => v.auto_select_parent = !on,
                         })
                     })),
             );
@@ -851,6 +947,39 @@ impl JetClash {
         );
         if !self.testing && !nodes.is_empty() {
             let groups = self.groups.clone();
+            if timed_out_nodes(&self.delays, &self.state, g, &nodes)
+                .next()
+                .is_some()
+            {
+                let visible = nodes.clone();
+                let snapshot = groups.clone();
+                let retry = target.clone();
+                header = header.child(
+                    tool(
+                        "proxy-retest-timeouts",
+                        t("重测超时节点", "Retest timed-out nodes"),
+                        Icon::Refresh,
+                        p,
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.testing
+                            || !Arc::ptr_eq(&snapshot, &app.groups)
+                            || app.proxies.order.as_ref().is_none_or(|order| {
+                                order.group != i || !Arc::ptr_eq(&order.nodes, &visible)
+                            })
+                        {
+                            return;
+                        }
+                        let names: Vec<_> =
+                            timed_out_nodes(&app.delays, &app.state, &snapshot[i], &visible)
+                                .map(str::to_owned)
+                                .collect();
+                        if !names.is_empty() {
+                            app.send(Command::Delay(retry.clone(), names), cx);
+                        }
+                    })),
+                );
+            }
             header = header.child(
                 action(
                     "proxy-test",
@@ -1274,6 +1403,79 @@ mod tests {
     }
 
     #[test]
+    fn global_navigation_follows_only_active_members_and_keeps_browsed_group() {
+        let mut root = group("GLOBAL", "Selector");
+        let mut route = group("Route", "Selector");
+        let mut auto = group("Auto", "URLTest");
+        for (parent, child, kind) in [
+            (&mut root, "Route", "Selector"),
+            (&mut route, "Auto", "URLTest"),
+            (&mut auto, "Route", "Selector"),
+        ] {
+            parent.now = child.into();
+            parent.nodes[0].name = child.into();
+            parent.nodes[0].kind = kind.into();
+        }
+        let mut groups = vec![auto, group("Other", "Selector"), route, root];
+        let index = |groups: &[Group], kind| {
+            Index::new(
+                Arc::new(groups.to_vec()),
+                Filters {
+                    mode: super::Mode::Global,
+                    kind,
+                    ..Default::default()
+                },
+                Matcher::All,
+                |_, _| Delay::Untested,
+            )
+        };
+        let i = index(&groups, Filter::All);
+        assert_eq!(*i.visible, [3, 2, 0]);
+        assert_eq!(i.active("Other"), Some(3));
+        assert_eq!(i.active("Route"), Some(2));
+        assert_eq!(*index(&groups, Filter::Auto).visible, [0]);
+        groups[2].hidden = true;
+        assert_eq!(*index(&groups, Filter::All).visible, [3]);
+        groups[2].hidden = false;
+        groups[3].now = "Other".into();
+        assert_eq!(*index(&groups, Filter::All).visible, [3]);
+        groups[3].now = "Route".into();
+        groups[3].nodes[0].kind.clear();
+        assert_eq!(*index(&groups, Filter::All).visible, [3]);
+        groups[3].nodes[0].kind = "Selector".into();
+        groups[2].kind = "LoadBalance".into();
+        groups[3].nodes[0].kind = "LoadBalance".into();
+        assert_eq!(*index(&groups, Filter::All).visible, [3, 2]);
+        groups.pop();
+        assert!(index(&groups, Filter::All).visible.is_empty());
+    }
+
+    #[test]
+    fn rule_global_fallback_depends_on_visibility_before_search() {
+        let mut groups = vec![group("GLOBAL", "Selector")];
+        let index = |groups: &[Group], hidden, query: &str| {
+            Index::new(
+                Arc::new(groups.to_vec()),
+                Filters {
+                    hidden,
+                    query: query.into(),
+                    ..Default::default()
+                },
+                Search::default().compile(query),
+                |_, _| Delay::Untested,
+            )
+        };
+        assert_eq!(*index(&groups, false, "").visible, [0]);
+        groups.push(group("Private", "Selector"));
+        groups[1].hidden = true;
+        assert_eq!(*index(&groups, false, "").visible, [0]);
+        assert_eq!(*index(&groups, true, "").visible, [1]);
+        assert!(index(&groups, true, "GLOBAL").visible.is_empty());
+        groups[0].hidden = true;
+        assert!(index(&groups, false, "").visible.is_empty());
+    }
+
+    #[test]
     fn only_a_persistent_split_view_allows_hover_navigation() {
         assert!(!super::split_view(610., false, false));
         assert!(!super::split_view(809., false, false));
@@ -1319,6 +1521,65 @@ mod tests {
         assert_eq!(*i.visible, vec![1]);
         assert_eq!(i.members[1], Some(vec![0]));
         assert_eq!(label(&i.groups[1].nodes[0].name, false), "Tokyo");
+    }
+
+    #[test]
+    fn retry_only_includes_distinct_visible_timeouts_in_this_group() {
+        let state = super::State::default();
+        let mut g = group("Route", "Selector");
+        g.test_url = Some("https://route.test/".into());
+        let mut cache = super::DelayCache::new();
+        cache
+            .entry("Other".into())
+            .or_default()
+            .insert("Seattle".into(), Delay::Timeout);
+        let rows = cache.entry("Route".into()).or_default();
+        rows.insert(g.nodes[0].name.clone(), Delay::Timeout);
+        g.nodes.push(g.nodes[0].clone());
+        for (name, delay) in [
+            ("fast", Delay::Measured(20)),
+            ("error", Delay::Error),
+            ("busy", Delay::Testing),
+            ("missing", Delay::Timeout),
+            ("", Delay::Timeout),
+            ("hidden", Delay::Timeout),
+        ] {
+            rows.insert(name.into(), delay);
+            g.nodes.push(Node {
+                name: name.into(),
+                kind: if name == "missing" { "" } else { "VMess" }.into(),
+                delay: None,
+            });
+        }
+        let visible: Vec<_> = (0..g.nodes.len() - 1).collect();
+        assert_eq!(
+            super::timed_out_nodes(&cache, &state, &g, &visible).collect::<Vec<_>>(),
+            ["🇯🇵 Tokyo"]
+        );
+    }
+
+    #[test]
+    fn retry_respects_timeout_and_discards_history_for_custom_urls() {
+        let mut state = super::State::default();
+        let mut g = group("Route", "Selector");
+        let cache = super::DelayCache::new();
+        state.preferences.timeout_ms = 2500;
+        g.nodes[0].delay = Some(2499);
+        g.nodes[1].delay = Some(2500);
+        assert_eq!(
+            super::timed_out_nodes(&cache, &state, &g, &[0, 1]).collect::<Vec<_>>(),
+            ["Seattle"]
+        );
+        state
+            .profile_mut(state.active)
+            .unwrap()
+            .set_group_test_url("Route", "https://override.test/")
+            .unwrap();
+        assert!(
+            super::timed_out_nodes(&cache, &state, &g, &[0, 1])
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

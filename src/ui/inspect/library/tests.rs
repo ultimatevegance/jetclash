@@ -117,6 +117,47 @@ fn with_rows(rows: Vec<Binding>) -> Arc<State> {
 }
 
 #[test]
+fn comparison_requires_an_effective_rule_change() {
+    use jetclash::worker::RuleChange;
+    let mut paused = row("google", Placement::First);
+    paused.enabled = false;
+    let original = with_rows(vec![
+        row("github", Placement::First),
+        paused,
+        row("gitlab", Placement::BeforeMatch),
+        row("docker", Placement::First),
+    ]);
+    let mut edit = edit(&original, "github");
+    let mut rows = edit.bindings(&original, Change::Apply).unwrap();
+    assert!(!RuleChange::changes(&original, &rows));
+    let mut snapshot = serde_json::to_value(&rows[2].snapshot).unwrap();
+    snapshot["downloaded"] = 2.into();
+    rows[2].snapshot = serde_json::from_value(snapshot).unwrap();
+    assert!(!RuleChange::changes(&original, &rows));
+    assert!(
+        RuleChange::new(
+            original.clone(),
+            uuid::Uuid::new_v4(),
+            rows,
+            "github",
+            edit.layout.as_ref().unwrap()
+        )
+        .is_err()
+    );
+    edit.index = 1;
+    assert!(RuleChange::changes(
+        &original,
+        &edit.bindings(&original, Change::Apply).unwrap()
+    ));
+    edit.index = 0;
+    edit.target = "REJECT".into();
+    assert!(RuleChange::changes(
+        &original,
+        &edit.bindings(&original, Change::Apply).unwrap()
+    ));
+}
+
+#[test]
 fn unrelated_updates_preserve_a_draft_but_a_new_profile_document_closes_it() {
     let state = with_rows(vec![row("github", Placement::First)]);
     let mut inspector = downloading(&state, 32, Default::default());

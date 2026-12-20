@@ -2,6 +2,7 @@
 //! Only an explicit click starts a latency probe.
 mod chart;
 mod diagnostics;
+pub(super) mod members;
 #[cfg(test)]
 mod route_tests;
 
@@ -11,10 +12,16 @@ use jetclash::{
     data::now,
     display::{bytes, traffic},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{Arc, Weak},
+};
 
 pub(super) struct Dashboard {
-    selection: Option<(Uuid, String)>,
+    selection: HashMap<Uuid, String>,
+    ranking: RefCell<Option<Ranking>>,
+    level: Option<members::Level>,
     seconds: u64,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     cursor: Option<f32>,
@@ -23,7 +30,9 @@ pub(super) struct Dashboard {
 impl Default for Dashboard {
     fn default() -> Self {
         Self {
-            selection: None,
+            selection: HashMap::new(),
+            ranking: RefCell::default(),
+            level: None,
             seconds: 60,
             bounds: Default::default(),
             cursor: None,
@@ -31,34 +40,109 @@ impl Default for Dashboard {
     }
 }
 
-fn rule_group(g: &Group) -> bool {
-    !g.hidden && !g.now.is_empty() && g.name != "GLOBAL"
+struct Ranking {
+    groups: Weak<Vec<Group>>,
+    targets: Option<Weak<[String]>>,
+    indices: Rc<[usize]>,
+}
+
+fn rule_indices(groups: &[Group], targets: Option<&[String]>) -> Rc<[usize]> {
+    let visible = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.hidden && !g.now.is_empty());
+    let Some(targets) = targets else {
+        return visible
+            .filter(|(_, g)| g.name != "GLOBAL")
+            .map(|(i, _)| i)
+            .collect();
+    };
+    if targets.is_empty() {
+        return Rc::default();
+    }
+    // Runtime already ranks distinct policy names. Intersect with the live
+    // snapshot in that order; a direct/node-only policy has no group to show.
+    let mut by_name: HashMap<_, _> = visible.map(|(i, g)| (g.name.as_str(), i)).collect();
+    targets
+        .iter()
+        .filter_map(|name| by_name.remove(name.as_str()))
+        .collect()
 }
 
 impl Dashboard {
+    fn rule_groups<'a>(
+        &self,
+        groups: &'a Arc<Vec<Group>>,
+        targets: Option<&Arc<[String]>>,
+    ) -> impl ExactSizeIterator<Item = &'a Group> + Clone + use<'a> {
+        // Weak keys prevent address reuse and are detached by Arc::make_mut.
+        // Share just the indices so menu iterators never hold a RefCell borrow.
+        let mut cache = self.ranking.borrow_mut();
+        let indices = if let Some(rank) = cache.as_ref()
+            && rank.groups.ptr_eq(&Arc::downgrade(groups))
+            && match (&rank.targets, targets) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.ptr_eq(&Arc::downgrade(new)),
+                _ => false,
+            } {
+            rank.indices.clone()
+        } else {
+            let indices = rule_indices(groups, targets.map(Arc::as_ref));
+            *cache = Some(Ranking {
+                groups: Arc::downgrade(groups),
+                targets: targets.map(Arc::downgrade),
+                indices: indices.clone(),
+            });
+            indices
+        };
+        (0..indices.len()).map(move |i| &groups[indices[i]])
+    }
+
+    pub(super) fn retain_profiles(&mut self, ids: impl Iterator<Item = Uuid>) {
+        if self.selection.is_empty() && self.level.is_none() {
+            return;
+        }
+        let live: HashSet<_> = ids.collect();
+        self.selection.retain(|id, _| live.contains(id));
+        if self
+            .level
+            .as_ref()
+            .is_some_and(|l| !live.contains(&l.profile))
+        {
+            self.level = None;
+        }
+    }
+
     fn route<'a>(
         &self,
         profile: Uuid,
         mode: Mode,
-        groups: &'a [Group],
+        groups: &'a Arc<Vec<Group>>,
         fallback: Option<&str>,
-    ) -> Option<&'a Group> {
+        targets: Option<&Arc<[String]>>,
+    ) -> (Option<&'a Group>, bool) {
         match mode {
-            Mode::Direct => return None,
+            Mode::Direct => return (None, false),
             Mode::Global => {
-                return groups.iter().find(|g| {
-                    !g.hidden && !g.now.is_empty() && g.name.eq_ignore_ascii_case("GLOBAL")
-                });
+                return (
+                    groups
+                        .iter()
+                        .find(|g| !g.hidden && !g.now.is_empty() && g.name == "GLOBAL"),
+                    false,
+                );
             }
             Mode::Rule => {}
         }
-        let mut candidates = groups.iter().filter(|g| rule_group(g));
-        let preferred = self.selection.as_ref().filter(|(id, _)| *id == profile);
-        preferred
-            .and_then(|(_, name)| candidates.clone().find(|g| g.name == *name))
-            .or_else(|| fallback.and_then(|name| candidates.clone().find(|g| g.name == name)))
-            .or_else(|| candidates.clone().find(|g| g.selectable))
-            .or_else(|| candidates.next())
+        let mut candidates = self.rule_groups(groups, targets);
+        let find = |name: &str| candidates.clone().find(|g| g.name == name);
+        let mut current = self.selection.get(&profile).and_then(|name| find(name));
+        if current.is_none() && targets.is_none() {
+            current = fallback
+                .and_then(find)
+                .or_else(|| candidates.clone().find(|g| g.selectable));
+        }
+        let multiple = candidates.len() > 1;
+        (current.or_else(|| candidates.next()), multiple)
     }
 }
 
@@ -76,6 +160,28 @@ fn speed(n: u64) -> (String, String) {
         if n == 0 { "0".into() } else { number },
         format!("{unit}/s"),
     )
+}
+
+fn tun_scope(core: &CoreStatus) -> Option<(&'static str, &'static str)> {
+    if core.tun_unknown {
+        return Some((
+            t("TUN 状态未知", "TUN status unknown"),
+            super::settings::unknown_tun_hint(),
+        ));
+    }
+    core.tun.then(|| {
+        (
+            if core.system {
+                t("系统代理已开启", "System proxy is on")
+            } else {
+                t("TUN 模式", "TUN mode")
+            },
+            t(
+                "内核报告 TUN 已开启，尚未验证实际路由。",
+                "Core reports TUN enabled. Routing is unverified.",
+            ),
+        )
+    })
 }
 
 impl JetClash {
@@ -106,39 +212,25 @@ impl JetClash {
                 t("请先停止正在运行的内核", "Stop the current core first"),
             );
         }
-        if self.core.tun_unknown {
-            return (t("TUN 状态未知", "TUN status unknown"), self.tun_hint());
+        if let Some(scope) = tun_scope(&self.core) {
+            return scope;
         }
-        match (self.core.system, self.core.tun) {
-            (true, true) => (
-                t("系统代理和 TUN 已开启", "System proxy and TUN are on"),
-                t(
-                    "两种方式同时生效，请留意路由规则。",
-                    "Both methods are active. Check your routing rules.",
-                ),
-            ),
-            (true, false) if self.state.network.pac => (
+        match self.core.system {
+            true if self.state.network.pac => (
                 t("自动代理已开启", "Auto proxy is on"),
                 t(
                     "支持自动代理的应用将按 PAC 脚本分流。",
                     "Supported apps follow your PAC script.",
                 ),
             ),
-            (true, false) => (
+            true => (
                 t("系统代理已开启", "System proxy is on"),
                 t(
                     "遵循系统代理设置的应用将使用 JetClash。",
                     "Apps that follow system settings use JetClash.",
                 ),
             ),
-            (false, true) => (
-                t("TUN 模式已开启", "TUN mode is on"),
-                t(
-                    "流量按虚拟网卡的路由规则转发。",
-                    "Traffic follows the virtual adapter’s routes.",
-                ),
-            ),
-            (false, false) => (
+            false => (
                 t("系统代理已关闭", "System proxy is off"),
                 t(
                     "仅手动配置了本地代理端口的应用会使用 JetClash。",
@@ -190,24 +282,36 @@ impl JetClash {
     }
 
     pub(super) fn route(&self) -> Option<&Group> {
-        self.core.usable_port()?;
+        self.home_route().0
+    }
+
+    fn home_route(&self) -> (Option<&Group>, bool) {
+        if self.core.usable_port().is_none() {
+            return (None, false);
+        }
         self.home.route(
             self.state.active,
             self.state.network.mode,
             &self.groups,
             self.core.fallback.as_deref(),
+            self.core.rule_targets.as_ref(),
         )
     }
 
     pub(super) fn home_groups(&self) -> impl Iterator<Item = &Group> {
-        self.groups
-            .iter()
-            .filter(|g| self.core.running && self.state.network.mode == Mode::Rule && rule_group(g))
+        (self.core.usable_port().is_some() && self.state.network.mode == Mode::Rule)
+            .then(|| {
+                self.home
+                    .rule_groups(&self.groups, self.core.rule_targets.as_ref())
+            })
+            .into_iter()
+            .flatten()
     }
 
     pub(super) fn show_home_group(&mut self, profile: Uuid, name: &str) {
         if profile == self.state.active && self.home_groups().any(|g| g.name == name) {
-            self.home.selection = Some((profile, name.to_owned()));
+            self.home.level = None;
+            self.home.selection.insert(profile, name.to_owned());
         }
     }
 
@@ -303,11 +407,7 @@ impl JetClash {
                       signal: Signal,
                       (number, unit): (String, String),
                       detail: String| {
-            let (color, stroke) = match signal {
-                Signal::Download => (p.ink, p.chart[0]),
-                Signal::Upload => (p.blue, p.chart[1]),
-                Signal::Connections => (p.green, p.green),
-            };
+            let color = signal.color(p);
             let inset = if short || small { 12. } else { 16. };
             col()
                 .size_full()
@@ -317,7 +417,7 @@ impl JetClash {
                 .p(px(inset))
                 .when(observed && samples.len() > 1, |s| {
                     s.child(
-                        chart::sparkline(samples.clone(), signal, stroke, short)
+                        chart::sparkline(samples.clone(), signal, color, short)
                             .when(small, |d| d.w(relative(0.36))),
                     )
                 })
@@ -345,7 +445,11 @@ impl JetClash {
                                     strong(
                                         if observed { number } else { "—".into() },
                                         if short { 20. } else { 24. },
-                                        p.ink,
+                                        if observed && !matches!(signal, Signal::Connections) {
+                                            color
+                                        } else {
+                                            p.ink
+                                        },
                                     )
                                     .whitespace_nowrap(),
                                 )
@@ -565,35 +669,66 @@ impl JetClash {
     }
 
     fn proxy_tile(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
-        let current = self.route();
+        let (current, choose_group) = self.home_route();
+        let chain = current
+            .map(|g| members::path(g, &self.groups))
+            .unwrap_or_default();
+        let nested = chain.len() > 1;
+        if nested && let Some(browser) = self.member_browser(&chain, short, p, cx) {
+            return browser;
+        }
+        let displayed = chain.last().copied();
         let name = if !self.core.running {
             t("内核已停止", "Core stopped")
         } else if self.state.network.mode == Mode::Direct {
             t("直连模式", "Direct mode")
         } else {
-            current
-                .map(|g| g.now.as_str())
+            displayed
+                .map(|g| {
+                    if members::pool(&g.kind) {
+                        g.kind.as_str()
+                    } else {
+                        g.now.as_str()
+                    }
+                })
                 .unwrap_or(t("跟随规则", "Follow rules"))
         };
         let caption = if let Some(g) = current {
             format!("{}  ·  {}", t("当前节点", "Current proxy"), g.name)
+        } else if self.state.network.mode == Mode::Rule {
+            t("代理组", "Proxy groups").to_string()
         } else {
             t("当前节点", "Current proxy").to_string()
         };
-        let switch = t("切换节点", "Switch proxy");
+        let switch = if current.is_some_and(|g| g.selectable && !g.nodes.is_empty()) {
+            t("切换节点", "Switch proxy")
+        } else {
+            t("代理节点", "Proxies")
+        };
         let mut body = row()
             .size_full()
             .when(i18n::rtl(), |s| s.flex_row_reverse());
-        if let Some(g) = current.filter(|_| self.home_groups().nth(1).is_some()) {
+        if let Some(g) = current.filter(|_| choose_group || nested) {
             let choose = t("选择代理组", "Choose proxy group");
             let hint = format!("{choose} · {}", g.name);
+            let title = if nested {
+                chain
+                    .iter()
+                    .map(|g| g.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(if i18n::rtl() { " ‹ " } else { " › " })
+            } else {
+                g.name.clone()
+            };
             body = body
                 .px(px(10.))
                 .gap(px(6.))
-                .child(
-                    tool("quick-groups", hint, Icon::List, p)
-                        .on_click(cx.listener(|app, _, w, cx| app.quick_groups(w, cx))),
-                )
+                .when(choose_group, |s| {
+                    s.child(
+                        tool("quick-groups", hint, Icon::List, p)
+                            .on_click(cx.listener(|app, _, w, cx| app.quick_groups(w, cx))),
+                    )
+                })
                 .child(
                     p.hit("quick-switch", switch)
                         .flex_1()
@@ -602,10 +737,32 @@ impl JetClash {
                         .gap(px(4.))
                         .when(i18n::rtl(), |s| s.flex_row_reverse())
                         .hover(move |s| s.bg(p.hover))
-                        .child(tile_text(g.name.clone(), name, short, p))
+                        .when(nested, |s| {
+                            let detail =
+                                format!("{} · {title}: {name}", t("当前成员", "Current member"));
+                            s.tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                        })
+                        .child(tile_text(title, name, short, p))
                         .child(chevron(p))
                         .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
-                );
+                )
+                .when(nested, |s| {
+                    let level = members::Level::new(self, &chain);
+                    s.child(
+                        tool(
+                            "quick-members",
+                            t("查看各级代理组", "View nested groups"),
+                            Icon::Network,
+                            p,
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if level.live(app).is_some() {
+                                app.home.level = Some(level.clone());
+                                cx.notify();
+                            }
+                        })),
+                    )
+                });
         } else {
             body = body.child(
                 tile("quick-switch", switch, Icon::World, short, p)
@@ -616,7 +773,7 @@ impl JetClash {
                     .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
             );
         }
-        if let Some(g) = current
+        if let Some(g) = displayed.filter(|g| !members::pool(&g.kind))
             && let Some(node) = g
                 .nodes
                 .iter()
@@ -628,6 +785,7 @@ impl JetClash {
                 body = body.child(reading.max_w(px(76.)).mx(px(6.)));
             } else {
                 let target = jetclash::worker::DelayTarget::new(&self.state, g);
+                let profile = self.state.active;
                 let group = g.name.clone();
                 let proxy = node.name.clone();
                 let test = t("测试当前节点延迟", "Test current proxy latency");
@@ -645,9 +803,12 @@ impl JetClash {
                         .child(reading)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if !app.testing
-                                && app
-                                    .route()
-                                    .is_some_and(|g| g.name == group && g.now == proxy)
+                                && app.state.active == profile
+                                && app.route().is_some_and(|root| {
+                                    members::path(root, &app.groups)
+                                        .last()
+                                        .is_some_and(|g| g.name == group && g.now == proxy)
+                                })
                             {
                                 app.send(Command::Delay(target.clone(), vec![proxy.clone()]), cx);
                             }
@@ -909,4 +1070,39 @@ fn chevron(p: Palette) -> Svg {
         14.,
         p.muted,
     )
+}
+
+#[cfg(test)]
+mod tun_tests {
+    use super::{CoreStatus, tun_scope};
+
+    #[test]
+    fn tun_presentation_dashboard_limits_routing_claims() {
+        for system in [false, true] {
+            let mut core = CoreStatus {
+                running: true,
+                system,
+                ..Default::default()
+            };
+            assert_eq!(tun_scope(&core), None);
+            core.tun = true;
+            let (title, detail) = tun_scope(&core).unwrap();
+            assert_eq!(
+                title,
+                if system {
+                    "System proxy is on"
+                } else {
+                    "TUN mode"
+                }
+            );
+            assert_eq!(detail, "Core reports TUN enabled. Routing is unverified.");
+            core.tun_unknown = true;
+            for enabled in [false, true] {
+                core.tun = enabled;
+                let (title, detail) = tun_scope(&core).unwrap();
+                assert_eq!(title, "TUN status unknown");
+                assert!(detail.contains("turning TUN off"));
+            }
+        }
+    }
 }

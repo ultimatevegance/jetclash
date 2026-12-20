@@ -7,6 +7,54 @@ pub(super) struct Notice {
     pub value: String,
     pub error: bool,
     pub opened: Option<Instant>,
+    #[cfg(all(debug_assertions, feature = "ui-driver"))]
+    pub copied: Option<String>,
+}
+
+/// Return to an inspection without applying its filters to another page.
+/// Search terms can contain private hosts and paths; keep them out of State.
+#[derive(Default)]
+pub(super) struct PageSearches(HashMap<Watch, (String, Search)>);
+
+impl PageSearches {
+    fn switch(&mut self, from: Watch, to: Watch, current: (String, Search)) -> (String, Search) {
+        if matches!(from, Watch::Connections | Watch::Rules | Watch::Logs) {
+            self.0.insert(from, current);
+        }
+        self.0.remove(&to).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{PageSearches, Search, Watch};
+
+    #[test]
+    fn inspect_pages_recover_only_their_own_query_and_flags() {
+        use Watch::*;
+        let mut history = PageSearches::default();
+        let pages = [Connections, Rules, Logs];
+        for (i, from) in pages.iter().copied().enumerate() {
+            let options = Search {
+                match_case: i == 0,
+                match_whole_word: i == 1,
+                use_regular_expression: i == 2,
+            };
+            let to = pages.get(i + 1).copied().unwrap_or(Settings);
+            let (query, next) = history.switch(from, to, (format!("query {i} "), options));
+            assert!(query.is_empty());
+            assert!(!next.match_case && !next.match_whole_word && !next.use_regular_expression);
+        }
+        for (i, to) in pages.into_iter().enumerate() {
+            let (value, options) =
+                history.switch(Settings, to, ("ignored".into(), Search::default()));
+            assert_eq!(value, format!("query {i} "));
+            assert_eq!(options.match_case, i == 0);
+            assert_eq!(options.match_whole_word, i == 1);
+            assert_eq!(options.use_regular_expression, i == 2);
+        }
+        assert!(history.0.is_empty());
+    }
 }
 
 actions!(
@@ -126,13 +174,25 @@ impl JetClash {
             return;
         }
         self.profile_menu = None;
-        if self.page == Watch::Rules && page != Watch::Rules {
-            self.inspect.leave_library();
-            self.inspect.release_rules();
-            self.rules = Arc::default();
+        if page != self.page {
+            let current = self.inspect.before_impact_search().unwrap_or_else(|| {
+                (
+                    self.search.read(cx).value().to_string(),
+                    self.search_options,
+                )
+            });
+            let (query, options) = self.page_searches.switch(self.page, page, current);
+            if self.page == Watch::Rules {
+                self.inspect.leave_library();
+                self.inspect.release_rules();
+                self.rules = Arc::default();
+            } else if self.page == Watch::Connections {
+                self.inspect.leave_connection_rule();
+            }
+            self.page = page;
+            self.search_options = options;
+            self.search.update(cx, |s, cx| s.set_value(query, w, cx));
         }
-        self.page = page;
-        self.search.update(cx, |s, cx| s.set_value("", w, cx));
         self.focus.focus(w, cx);
         self.watch(w);
         cx.notify();
@@ -155,14 +215,11 @@ impl JetClash {
         let count = match page {
             Watch::Profiles => self.state.profiles.len(),
             Watch::Rules => self.core.rule_count,
-            Watch::Proxies => self
-                .groups
-                .iter()
-                .filter(|g| {
-                    (!g.hidden || self.display_preferences().show_hidden_groups)
-                        && proxies::in_mode(&g.name, self.state.network.mode, false)
-                })
-                .count(),
+            Watch::Proxies => proxies::page_group_count(
+                &self.groups,
+                self.state.network.mode,
+                self.display_preferences().show_hidden_groups,
+            ),
             _ => 0,
         };
         p.hit(key, label)
@@ -541,6 +598,22 @@ impl JetClash {
             return None;
         };
         let notice = self.notice.as_ref()?;
+        let message = text(notice.value.clone(), 14., p.ink)
+            .min_w_0()
+            .whitespace_normal();
+        #[cfg(all(debug_assertions, feature = "ui-driver"))]
+        let message = {
+            use gpui_kit::base::TestSupportExt;
+            match &notice.copied {
+                Some(value) => message
+                    .id("driver-clipboard")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(value.clone())
+                    .into_any_element(),
+                None => message.into_any_element(),
+            }
+        };
         let pos = &self.display_preferences().notice_position;
         let color = if notice.error { p.red } else { p.green };
         let mut anchor = div().absolute().opacity(animation.alpha);
@@ -586,11 +659,7 @@ impl JetClash {
                         18.,
                         color,
                     ))
-                    .child(
-                        text(notice.value.clone(), 14., p.ink)
-                            .min_w_0()
-                            .whitespace_normal(),
-                    )
+                    .child(message)
                     .when(opened.is_some(), |s| {
                         s.child(tool("dismiss", t("关闭", "Dismiss"), Icon::X, p).on_click(
                             cx.listener(move |app, _, w, cx| {
@@ -772,7 +841,10 @@ impl Render for JetClash {
                         app.close_structured(w, cx);
                     } else if app.profile_menu.take().is_some() {
                         cx.notify();
-                    } else if app.page == Watch::Rules && app.inspect.back_to_library() {
+                    } else if (app.page == Watch::Rules && app.back_rule_view(w, cx))
+                        || (app.page == Watch::Connections
+                            && app.inspect.back_from_connection_rule())
+                    {
                         app.focus.focus(w, cx);
                         cx.notify();
                     } else {

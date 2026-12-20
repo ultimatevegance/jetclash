@@ -1,5 +1,6 @@
 //! Blocking client for the private loopback Mihomo controller.
 mod forwarding;
+pub(crate) mod impact;
 mod rule_table;
 mod selection;
 pub use rule_table::{RuleTable, RuleView};
@@ -95,6 +96,9 @@ pub struct Connections {
 pub struct Connection {
     pub id: String,
     pub host: String,
+    pub host_reported: bool,
+    pub sniff_host: Option<Box<str>>,
+    pub ip_reported: bool,
     pub network: String,
     pub kind: String,
     pub source: String,
@@ -766,6 +770,7 @@ struct Tracker {
 #[serde(default, rename_all = "camelCase")]
 struct ConnectionMetadata {
     host: Value,
+    sniff_host: Value,
     network: Value,
     #[serde(rename = "type")]
     kind: Value,
@@ -797,6 +802,9 @@ impl From<Tracker> for Connection {
         let destination_port = connection_port(&m.destination_port);
         let mut host = connection_text(m.host);
         let mut address = connection_text(m.destination_ip);
+        let host_reported = !host.is_empty();
+        let ip_reported = !address.is_empty();
+        let sniff_host = connection_text(m.sniff_host);
         if address.is_empty() {
             address = connection_text(m.remote_destination);
         }
@@ -818,6 +826,9 @@ impl From<Tracker> for Connection {
                 destination_port,
             ),
             host,
+            host_reported,
+            sniff_host: (!sniff_host.is_empty()).then(|| sniff_host.into_boxed_str()),
+            ip_reported,
             destination_port,
             process: connection_text(m.process),
             process_path: connection_text(m.process_path),
@@ -848,6 +859,26 @@ fn endpoint(host: &str, port: Option<u16>) -> String {
 impl Connection {
     pub fn host_endpoint(&self) -> String {
         endpoint(&self.host, self.destination_port)
+    }
+
+    /// Mirror Metadata.RuleHost. The table's display fallback can be the
+    /// dialer's remote endpoint, which must never seed a user rule.
+    pub fn rule_domain(&self) -> Option<&str> {
+        self.sniff_host
+            .as_deref()
+            .or_else(|| self.host_reported.then_some(self.host.as_str()))
+            .filter(|host| host.parse::<std::net::IpAddr>().is_err())
+    }
+
+    pub fn destination_ip(&self) -> Option<std::net::IpAddr> {
+        if !self.ip_reported {
+            return None;
+        }
+        if self.destination_port.is_some() {
+            Some(self.destination.parse::<std::net::SocketAddr>().ok()?.ip())
+        } else {
+            self.destination.parse().ok()
+        }
     }
 }
 
@@ -1201,6 +1232,8 @@ mod tests {
             "process":"demo", "processPath":"/synthetic/demo"
         }));
         assert_eq!(c.host_endpoint(), "example.invalid:443");
+        assert_eq!(c.rule_domain(), Some("example.invalid"));
+        assert_eq!(c.destination_ip(), Some("192.0.2.1".parse().unwrap()));
         assert_eq!(c.destination, "192.0.2.1:443");
         assert_eq!(c.kind, "Mixed");
         assert_eq!(c.network, "tcp");
@@ -1213,9 +1246,16 @@ mod tests {
             "destinationPort":80, "process":" ", "processPath":"/synthetic/only"
         }));
         assert_eq!(c.host_endpoint(), "[2001:db8::1]:80");
+        assert!(c.rule_domain().is_none() && c.destination_ip().is_none());
         assert_eq!(c.destination, c.host_endpoint());
         assert!(c.process.is_empty());
         assert_eq!(c.process_path, "/synthetic/only");
+        let c = row(json!({"host":"original.test", "sniffHost":"served.test",
+            "destinationIP":"2001:db8::1", "destinationPort":443}));
+        assert_eq!(c.rule_domain(), Some("served.test"));
+        assert_eq!(c.destination_ip(), Some("2001:db8::1".parse().unwrap()));
+        let c = row(json!({"remoteDestination":"unrelated.test"}));
+        assert!(c.rule_domain().is_none() && c.destination_ip().is_none());
         let c = row(json!({"destinationPort":65536,"process":false,"processPath":null}));
         assert!(c.process.is_empty() && c.process_path.is_empty());
         assert_eq!(c.destination_port, None);

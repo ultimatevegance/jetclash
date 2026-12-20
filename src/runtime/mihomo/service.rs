@@ -21,6 +21,8 @@ fn compatible(old: &Plan, new: &Plan) -> bool {
         && old.dir == new.dir
         && old.endpoints.controller == new.endpoints.controller
         && old.endpoints.secret == new.endpoints.secret
+        && old.dns.is_none()
+        && new.dns.is_none()
         && old.ports().eq(new.ports())
         && can_reload(&old.net, &new.net)
 }
@@ -81,12 +83,6 @@ pub(super) fn change_route(
     }
 }
 
-#[derive(Clone, Copy)]
-enum Replay {
-    Profile,
-    Rollback,
-}
-
 fn with_confirmed_core<T>(
     confirm: impl Fn() -> Result<()>,
     operation: impl FnOnce() -> Result<T>,
@@ -99,20 +95,16 @@ fn with_confirmed_core<T>(
 
 fn restore_verified(
     replay: Replay,
-    plan: &Plan,
     confirm: impl Fn() -> Result<()>,
     restore: impl FnOnce() -> Result<()>,
-    selections: impl FnOnce() -> Result<BTreeMap<String, String>>,
+    verify: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     with_confirmed_core(confirm, || {
         restore()?;
-        // Profile choices can become obsolete. Rollback must reproduce the
-        // entire observed map, including the absence of automatic group pins.
-        if matches!(replay, Replay::Rollback) {
-            ensure!(
-                selections()? == plan.selected,
-                "恢复原代理节点失败 · Selection rollback failed"
-            );
+        // A profile can lose members. Rule changes and rollback must preserve
+        // the entire route, including the absence of automatic group pins.
+        if matches!(replay, Replay::Exact) {
+            verify()?;
         }
         Ok(())
     })
@@ -121,10 +113,11 @@ fn restore_verified(
 fn change(
     previous: &Plan,
     next: &Plan,
+    replay: Replay,
     mut apply: impl FnMut(&Plan, Replay) -> Result<Applied>,
     commit: impl FnOnce() -> Result<()>,
 ) -> Outcome {
-    let failed = match apply(next, Replay::Profile) {
+    let failed = match apply(next, replay) {
         Ok(Applied::Unchanged(error)) => return Outcome::Rejected(error),
         Ok(Applied::Declined) => return Outcome::Rejected(anyhow::anyhow!(STOP_FIRST)),
         Ok(Applied::Loaded) => match commit() {
@@ -135,7 +128,7 @@ fn change(
     };
     // An ambiguous transport failure may have committed the new config to
     // the service watchdog even if the running core still uses the old one.
-    match apply(previous, Replay::Rollback) {
+    match apply(previous, Replay::Exact) {
         Ok(Applied::Loaded) => {
             Outcome::Restored(failed.context("已保留先前配置 · Previous configuration restored"))
         }
@@ -208,7 +201,7 @@ impl Live {
             self.verify_config(&self.plan, &status)?;
             with_confirmed_core(
                 || session.confirm_core(),
-                || self.api.restore_selections(&self.plan.selected),
+                || self.plan.apply_selections(&self.api),
             )
         });
         self.control = control;
@@ -252,10 +245,9 @@ impl Live {
         self.verify(plan)?;
         restore_verified(
             replay,
-            plan,
             || session.confirm_core(),
-            || self.api.restore_selections(&plan.selected),
-            || self.api.selections(),
+            || plan.apply_selections(&self.api),
+            || plan.verify_route(&self.api),
         )?;
         self.tun = Some(plan.net.tun);
         Ok(Applied::Loaded)
@@ -300,7 +292,7 @@ impl Mihomo {
             previous.service && live.control == Control::Ready,
             STOP_FIRST
         );
-        let next = Plan::build(
+        let mut next = Plan::build(
             &self.root,
             state,
             state.active(),
@@ -322,10 +314,15 @@ impl Mihomo {
             live.control = Control::Recheck;
             live.tun = None;
         })?;
+        let replay = Replay::for_change(approval);
+        if matches!(replay, Replay::Exact) {
+            next.inherit_route(&previous);
+        }
         before_change()?;
         match change(
             &previous,
             &next,
+            replay,
             |plan, replay| live.stage(plan, replay),
             commit,
         ) {
@@ -558,6 +555,7 @@ mod tests {
         let result = change(
             &old,
             &new,
+            Replay::Profile,
             |plan, _| {
                 assert!(plan.net.tun, "unexpected rollback");
                 Ok(Applied::Unchanged(anyhow::anyhow!("asset validation")))
@@ -568,6 +566,7 @@ mod tests {
         let result = change(
             &old,
             &new,
+            Replay::Profile,
             |plan, _| {
                 if plan.net.tun {
                     bail!("lost stage reply")
@@ -585,6 +584,11 @@ mod tests {
         assert!(compatible(&old, &new));
         new.net.dns_enabled = true;
         assert!(compatible(&old, &new));
+        let doc = serde_json::json!({"dns": {"enable": true, "listen": "127.0.0.1:5353"}});
+        new.dns = dns::Listener::from_config(doc.as_object().unwrap()).unwrap();
+        assert!(new.dns.is_some());
+        assert!(!compatible(&old, &new));
+        new.dns = None;
         new.endpoints.secret = "changed".into();
         assert!(!compatible(&old, &new));
         new.endpoints.secret.clear();
@@ -602,6 +606,7 @@ mod tests {
         let result = change(
             &old,
             &new,
+            Replay::Profile,
             |_, _| {
                 attempts += 1;
                 Ok(Applied::Declined)
@@ -620,6 +625,7 @@ mod tests {
             let result = change(
                 &old,
                 &new,
+                Replay::Profile,
                 |p, _| {
                     calls.push(p.net.tun);
                     ensure!(!(p.net.tun && fail_apply), "unverified");
@@ -633,7 +639,13 @@ mod tests {
             assert!(matches!(result, Outcome::Restored(_)));
             assert_eq!(calls, [true, false]);
         }
-        let result = change(&old, &new, |_, _| bail!("no reply"), || panic!());
+        let result = change(
+            &old,
+            &new,
+            Replay::Profile,
+            |_, _| bail!("no reply"),
+            || panic!(),
+        );
         assert!(matches!(result, Outcome::Uncertain(_)));
     }
 }

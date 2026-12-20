@@ -172,6 +172,11 @@ impl Form {
         self.caption = text.into();
         self
     }
+    pub fn for_profile(mut self, name: &str) -> Self {
+        self.title.push_str(" · ");
+        self.title.push_str(name);
+        self
+    }
     pub fn button(mut self, label: Label) -> Self {
         self.button = label;
         self
@@ -323,6 +328,12 @@ impl QuickItems {
     }
 }
 
+enum QuickSource {
+    Overview,
+    Tray,
+    Member(dashboard::members::Level),
+}
+
 struct Quick {
     input: Entity<InputState>,
     index: usize,
@@ -332,7 +343,7 @@ struct Quick {
     yaml: std::sync::Weak<str>,
     mode: Mode,
     profile: Uuid,
-    from_tray: bool,
+    source: QuickSource,
     order: Vec<usize>,
     list: UniformListScrollHandle,
 }
@@ -414,6 +425,10 @@ fn confirmation_current(command: &Command, opened: &Arc<State>, current: &Arc<St
         Command::Forwards(snapshot, _) if !Arc::ptr_eq(snapshot, current) => false,
         Command::ApplyRules(snapshot, ..) => {
             Arc::ptr_eq(snapshot, opened) && jetclash::rules::same_context(snapshot, current)
+        }
+        Command::ApplyImpact(_) | Command::UndoImpact(_) => {
+            jetclash::rules::same_context(opened, current)
+                && opened.active().selected == current.active().selected
         }
         _ => Arc::ptr_eq(opened, current),
     }
@@ -583,6 +598,9 @@ impl JetClash {
     }
 
     pub(super) fn dialog_state_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // This hook receives profile removals even when the picker is closed.
+        self.home
+            .retain_profiles(self.state.profiles.iter().map(|p| p.id));
         let Some(d) = &self.dialog else { return };
         if d.ticket.is_some() {
             return;
@@ -592,6 +610,9 @@ impl JetClash {
                 !confirmation_current(&c.command, &c.state, &self.state)
                     || match c.command.as_ref() {
                         Command::Tun { expected, .. } => **expected != self.core,
+                        Command::ApplyImpact(review) | Command::UndoImpact(review) => {
+                            !review.current(&self.state, &self.core) || !self.inspect.reviewing(review)
+                        }
                         #[cfg(unix)]
                         Command::ExclusiveConfirmed(..) => {
                             self.core.running || self.core.system || self.core.recovery
@@ -623,12 +644,13 @@ impl JetClash {
                             .home_groups()
                             .map(|g| (&g.name, &g.now))
                             .eq(rows.iter().map(|(name, now)| (name, now))),
-                        QuickItems::Proxies(group) if q.from_tray => self
-                            .tray_group(&group.name)
-                            .is_none_or(|g| g.now != group.now || !group.same_delay_source(g)),
-                        QuickItems::Proxies(group) => {
-                            self.route().is_none_or(|g| !same_choices(group, g))
-                        }
+                        QuickItems::Proxies(group) => match &q.source {
+                            QuickSource::Tray => self
+                                .tray_group(&group.name)
+                                .is_none_or(|g| g.now != group.now || !group.same_delay_source(g)),
+                            QuickSource::Member(level) => level.live(self).is_none_or(|g| !same_choices(group, g)),
+                            QuickSource::Overview => self.route().is_none_or(|g| !same_choices(group, g)),
+                        },
                     }
             }
             Purpose::Edit(_) => d.fields.iter().any(|f| {
@@ -835,6 +857,8 @@ impl JetClash {
             Command::RollbackCore(_) => t("回滚", "Roll back"),
             Command::ResetCore(_) => t("恢复内置内核", "Restore bundled core"),
             Command::Close(_) => t("关闭连接", "Close connections"),
+            Command::ApplyImpact(_) => t("应用", "Apply"),
+            Command::UndoImpact(_) => t("撤销本次变更", "Undo this change"),
             _ => t("确认", "Confirm"),
         };
         self.open_dialog(
@@ -995,7 +1019,24 @@ impl JetClash {
             .map(|g| (g.name.clone(), g.now.clone()))
             .collect();
         if rows.len() > 1 {
-            self.open_quick(QuickItems::Groups(rows), false, w, cx);
+            self.open_quick(QuickItems::Groups(rows), QuickSource::Overview, w, cx);
+        }
+    }
+    pub(super) fn quick_member(
+        &mut self,
+        level: dashboard::members::Level,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.modal()
+            && let Some(g) = level.live(self).filter(|g| g.selectable)
+        {
+            self.open_quick(
+                QuickItems::Proxies(g.clone()),
+                QuickSource::Member(level),
+                w,
+                cx,
+            );
         }
     }
     pub(super) fn quick_for(
@@ -1007,21 +1048,21 @@ impl JetClash {
         if self.modal() {
             return;
         }
-        let target = match requested {
-            None => self.route(),
-            Some(name) => self.tray_group(name),
+        let (target, source) = match requested {
+            None => (self.route(), QuickSource::Overview),
+            Some(name) => (self.tray_group(name), QuickSource::Tray),
         };
         let Some(g) = target.filter(|g| g.selectable && !g.nodes.is_empty()) else {
             self.navigate(Watch::Proxies, w, cx);
             return;
         };
-        self.open_quick(QuickItems::Proxies(g.clone()), requested.is_some(), w, cx);
+        self.open_quick(QuickItems::Proxies(g.clone()), source, w, cx);
     }
 
     fn open_quick(
         &mut self,
         items: QuickItems,
-        from_tray: bool,
+        source: QuickSource,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1073,7 +1114,7 @@ impl JetClash {
             mode: self.state.network.mode,
             order,
             profile: self.state.active,
-            from_tray,
+            source,
             list: UniformListScrollHandle::new(),
         };
         quick.reset(cx);
@@ -1336,9 +1377,14 @@ impl JetClash {
         self.submit_command(cmd, cx);
     }
     fn submit_command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        let impact = matches!(&cmd, Command::ApplyImpact(_) | Command::UndoImpact(_));
+        let undo = matches!(&cmd, Command::UndoImpact(_));
         if let Some(ticket) = self.dispatch(cmd, cx)
             && let Some(d) = &mut self.dialog
         {
+            if impact {
+                self.inspect.commit_impact(ticket, undo);
+            }
             d.ticket = Some(ticket);
             d.error = None;
             d.retry_source = None;

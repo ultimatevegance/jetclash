@@ -44,6 +44,9 @@ ureq = { version = "3.6", default-features = false, features = ["rustls", "json"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 socket2 = "0.6"
 tokio = { version = "1", features = ["test-util"] }
@@ -54,6 +57,7 @@ nix = { version = "0.32", features = ["signal"] }
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
+    "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
     "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects",
     "Win32_System_Threading", "Win32_System_Pipes", "Win32_UI_WindowsAndMessaging"
 ] }

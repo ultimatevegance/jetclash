@@ -50,6 +50,24 @@ enum Control {
     Toggle(bool),
     Detail(String),
 }
+
+pub(super) fn unknown_tun_hint() -> Label {
+    t(
+        "无法确认虚拟网卡状态。可尝试关闭 TUN。",
+        "Adapter status unknown. You can try turning TUN off.",
+    )
+}
+
+fn tun_control(core: &CoreStatus, macos: bool) -> Control {
+    if core.tun_unknown {
+        Control::Detail(t("未知", "Unknown").into())
+    } else if macos && !core.service && !core.tun {
+        Control::Detail(t("检查系统服务", "Check system service").into())
+    } else {
+        Control::Toggle(core.tun)
+    }
+}
+
 impl From<bool> for Control {
     fn from(b: bool) -> Self {
         Self::Toggle(b)
@@ -338,11 +356,7 @@ impl JetClash {
                         Shield,
                         t("TUN 模式", "TUN mode"),
                         self.tun_hint(),
-                        if core.tun_unknown {
-                            Control::Detail(t("未知", "Unknown").into())
-                        } else {
-                            Control::Toggle(core.tun)
-                        }
+                        tun_control(core, cfg!(target_os = "macos"))
                     );
                     if !core.service && n.tun && !core.tun {
                         setting!(
@@ -362,7 +376,10 @@ impl JetClash {
                         "dns",
                         Split,
                         t("DNS 覆写", "DNS override"),
-                        if n.dns_enabled {
+                        profiles::display_name(self.state.active()),
+                        if self.state.active().dns_needs_review() {
+                            t("已暂停", "Paused")
+                        } else if self.state.active().dns_enabled(n) {
                             t("已启用", "On")
                         } else {
                             t("跟随配置", "Profile")
@@ -536,21 +553,31 @@ impl JetClash {
                         "service",
                         Wrench,
                         t("检查系统服务", "Check system service"),
-                        ""
-                    );
-                    #[cfg(unix)]
-                    setting!(
-                        "exclusive",
-                        Shield,
-                        t("独占服务模式", "Exclusive service mode"),
-                        t(
-                            "需单独授权，可能中断其他应用的连接",
-                            "Separate consent required. May interrupt other apps."
-                        ),
+                        if cfg!(unix) {
+                            t(
+                                "手动检查内核和协议。服务需另行安装。",
+                                "Manual core and protocol check. Requires a separate service installation.",
+                            )
+                        } else {
+                            t(
+                                "仅检查协议，不支持服务会话。",
+                                "Protocol check only. No service sessions.",
+                            )
+                        },
                         ""
                     );
                     #[cfg(unix)]
                     if !core.service {
+                        setting!(
+                            "exclusive",
+                            Shield,
+                            t("独占服务模式", "Exclusive service mode"),
+                            t(
+                                "需单独授权，可能中断其他应用的连接",
+                                "Separate consent required. May interrupt other apps."
+                            ),
+                            ""
+                        );
                         setting!(
                             "exclusive-tun",
                             Shield,
@@ -782,22 +809,19 @@ impl JetClash {
     }
     pub(super) fn tun_hint(&self) -> Label {
         if self.core.tun_unknown {
-            t(
-                "无法确认虚拟网卡状态。可尝试关闭 TUN。",
-                "Adapter status unknown. You can try turning TUN off.",
-            )
+            unknown_tun_hint()
         } else if self.core.service {
             t(
                 "TUN 开关仅对本次独占服务会话生效。",
                 "The TUN switch applies only to this service session.",
             )
-        } else if self.state.network.tun && !self.core.tun {
-            t("已配置，但尚未运行。", "Configured, currently inactive.")
         } else if cfg!(target_os = "macos") {
             t(
                 "macOS 需要受信任的系统服务才能开启 TUN",
                 "TUN on macOS requires a trusted system service",
             )
+        } else if self.state.network.tun && !self.core.tun {
+            t("已配置，但尚未运行。", "Configured, currently inactive.")
         } else {
             t(
                 "使用虚拟网卡接管流量，需要系统权限",
@@ -831,7 +855,10 @@ impl JetClash {
         if cfg!(target_os = "macos") && !self.core.service {
             return self.confirm(
                 t("TUN 需要系统服务", "TUN requires a system service").into(),
-                t("当前安装包不含特权服务安装程序。若已具备兼容服务，可停止本地内核后在「设置 → 内核」中选择「通过独占服务启动 TUN」。检查服务不会更改网络设置。", "This package has no privileged service installer. If a compatible service is available, stop the local core, then choose “Start TUN with the exclusive service” in Settings → Core. Checking the service leaves network settings unchanged.").into(),
+                format!("{}\n\n{}", super::service::experimental_warning(), t(
+                    "此安装包不含服务安装程序。请使用本地内核并关闭 TUN。检查服务不会更改网络设置。",
+                    "This package includes no service installer. Use the local core with TUN off. Checking the service leaves network settings unchanged.",
+                )),
                 Command::Probe(Probe::Service), w, cx,
             );
         }
@@ -923,16 +950,6 @@ impl JetClash {
                     );
                 }
                 let tun = key == "exclusive-tun";
-                let mut detail = String::new();
-                if tun {
-                    detail.push_str(tun_warning());
-                    detail.push_str("\n\n");
-                }
-                if i18n::language() != "en" {
-                    detail.push_str(t("即使启动失败，也可能停止其他应用的内核、清除它的系统代理并中断网络连接。此授权仅本次有效。","Even a failed start may stop another app’s core, clear its system proxy and interrupt connections. This consent is valid once."));
-                    detail.push_str("\n\n");
-                }
-                detail.push_str(jetclash_service::EXCLUSIVE_WARNING);
                 self.confirm(
                     if tun {
                         t(
@@ -943,7 +960,7 @@ impl JetClash {
                         t("独占启动系统服务？", "Start exclusive service?")
                     }
                     .into(),
-                    detail,
+                    exclusive_warning(tun),
                     Command::ExclusiveConfirmed(self.state.clone(), tun),
                     w,
                     cx,
@@ -998,9 +1015,63 @@ impl JetClash {
     }
 }
 
+#[cfg(unix)]
+fn exclusive_warning(tun: bool) -> String {
+    let mut detail = format!("{}\n\n", super::service::experimental_warning());
+    if tun {
+        detail.push_str(tun_warning());
+        detail.push_str("\n\n");
+    }
+    if i18n::language() != "en" {
+        detail.push_str(t(
+            "即使启动失败，也可能停止其他应用的内核、清除它的系统代理并中断网络连接。此授权仅本次有效。",
+            "Even a failed start may stop another app’s core, clear its system proxy and interrupt connections. This consent is valid once.",
+        ));
+        detail.push_str("\n\n");
+    }
+    detail.push_str(jetclash_service::EXCLUSIVE_WARNING);
+    detail
+}
+
 fn tun_warning() -> Label {
     t(
         "Mihomo 将创建虚拟网卡，并按 TUN 配置修改系统路由和 DNS。可能需要系统权限，连接可能短暂中断。",
         "Mihomo will create a virtual adapter and apply its routes and DNS settings. System permission may be needed. Connections may be interrupted.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Control, CoreStatus, tun_control};
+
+    #[cfg(unix)]
+    #[test]
+    fn tun_presentation_both_exclusive_confirmations_preserve_warnings() {
+        for tun in [false, true] {
+            let text = super::exclusive_warning(tun);
+            assert!(text.contains("experimental and unverified"));
+            assert!(text.contains("No service distribution has been validated"));
+            assert_eq!(text.contains(super::tun_warning()), tun);
+            assert!(text.ends_with(jetclash_service::EXCLUSIVE_WARNING));
+        }
+    }
+
+    #[test]
+    fn tun_control_distinguishes_service_check_from_toggle_and_unknown_state() {
+        let mut core = CoreStatus::default();
+        assert!(
+            matches!(tun_control(&core, true), Control::Detail(s) if s == "Check system service")
+        );
+        assert!(matches!(tun_control(&core, false), Control::Toggle(false)));
+        core.service = true;
+        assert!(matches!(tun_control(&core, true), Control::Toggle(false)));
+        core.service = false;
+        core.tun = true;
+        assert!(matches!(tun_control(&core, true), Control::Toggle(true)));
+        core.tun = false;
+        core.tun_unknown = true;
+        for macos in [true, false] {
+            assert!(matches!(tun_control(&core, macos), Control::Detail(s) if s == "Unknown"));
+        }
+    }
 }

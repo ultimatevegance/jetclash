@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::TestSupportExt;
 use jetclash::{metrics::Sample, runtime::log::timestamp};
 
 #[derive(Clone, Copy)]
@@ -9,6 +10,21 @@ pub(super) enum Signal {
 }
 
 impl Signal {
+    pub(super) fn color(self, p: Palette) -> Rgba {
+        match self {
+            Self::Download => p.traffic.download,
+            Self::Upload => p.traffic.upload,
+            Self::Connections => p.green,
+        }
+    }
+
+    fn marker_radius(self, radius: Pixels) -> Pixels {
+        match self {
+            Self::Upload => radius * 0.33,
+            _ => radius,
+        }
+    }
+
     fn value(self, sample: &Sample) -> u64 {
         match self {
             Self::Download => sample.down,
@@ -162,7 +178,8 @@ impl Plot {
         (1. - self.end.saturating_sub(sample.timestamp_ms) as f32 / self.span as f32).clamp(0., 1.)
     }
 
-    fn draw(&self, w: &mut Window, b: Bounds<Pixels>, signal: Signal, color: Rgba) {
+    fn draw(&self, w: &mut Window, b: Bounds<Pixels>, signal: Signal, p: Palette) {
+        let color = signal.color(p);
         let Some(last) = self.samples.last() else {
             return;
         };
@@ -186,7 +203,8 @@ impl Plot {
         for (radius, paint) in [(6., color.alpha(0.18)), (3., color)] {
             let r = px(radius);
             w.paint_quad(
-                fill(Bounds::new(at - point(r, r), size(r * 2., r * 2.)), paint).corner_radii(r),
+                fill(Bounds::new(at - point(r, r), size(r * 2., r * 2.)), paint)
+                    .corner_radii(signal.marker_radius(r)),
             );
         }
     }
@@ -251,13 +269,33 @@ impl JetClash {
             |_, _, _| (),
             move |b, _, w, _| {
                 bounds.set(b);
-                plot.draw(w, b, Signal::Upload, p.chart[1]);
-                plot.draw(w, b, Signal::Download, p.chart[0]);
+                plot.draw(w, b, Signal::Upload, p);
+                plot.draw(w, b, Signal::Download, p);
             },
         )
         .size_full();
+        let down = selected.map_or(self.metrics.down, |(s, _)| s.down);
+        let up = selected.map_or(self.metrics.up, |(s, _)| s.up);
+        let label = if !self.core.running && selected.is_none() {
+            t("内核已停止", "Core stopped").to_owned()
+        } else {
+            format!(
+                "{} · {} {} · {} {}",
+                selected.map_or_else(
+                    || t("现在", "Now").to_owned(),
+                    |(s, _)| timestamp(s.timestamp_ms / 1000, "%T")
+                ),
+                t("下载", "Down"),
+                rate(down),
+                t("上传", "Up"),
+                rate(up)
+            )
+        };
         let chart = div()
             .id("traffic-chart")
+            .test_support()
+            .role(Role::Group)
+            .aria_label(label)
             .flex_1()
             .min_w_0()
             .h_full()
@@ -307,21 +345,19 @@ impl JetClash {
                     cx.notify();
                 }
             }));
-        let reading = |label: &'static str, n: u64, color: Rgba| {
+        let reading = |label: &'static str, n: u64, signal: Signal| {
+            let color = signal.color(p);
+            let missing = !self.core.running && selected.is_none();
             row()
                 .gap(px(6.))
                 .min_w_0()
-                .child(dot(color, 7.))
+                .child(dot(color, 7.).rounded(signal.marker_radius(px(3.5))))
                 .child(text(label, 12., p.muted).truncate())
                 .child(
                     strong(
-                        if !self.core.running && selected.is_none() {
-                            "—".into()
-                        } else {
-                            rate(n)
-                        },
+                        if missing { "—".into() } else { rate(n) },
                         12.,
-                        p.dim,
+                        if missing { p.dim } else { color },
                     )
                     .whitespace_nowrap(),
                 )
@@ -342,8 +378,12 @@ impl JetClash {
                     .gap(px(7.))
                     .flex_shrink_0()
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .when(!narrow, |s| {
+                        s.child(icon(Icon::Trend, 18., p.traffic.accent))
+                    })
                     .child(
                         headline(t("实时流量", "Live traffic"), p)
+                            .text_color(p.traffic.accent)
                             .min_w_0()
                             .truncate(),
                     )
@@ -354,16 +394,8 @@ impl JetClash {
                 row()
                     .gap(px(if narrow { 12. } else { 20. }))
                     .my(px(if short { 8. } else { 15. }))
-                    .child(reading(
-                        t("下载", "Down"),
-                        selected.map_or(self.metrics.down, |(s, _)| s.down),
-                        p.chart[0],
-                    ))
-                    .child(reading(
-                        t("上传", "Up"),
-                        selected.map_or(self.metrics.up, |(s, _)| s.up),
-                        p.chart[1],
-                    ))
+                    .child(reading(t("下载", "Down"), down, Signal::Download))
+                    .child(reading(t("上传", "Up"), up, Signal::Upload))
                     .when_some(selected, |s, (sample, _)| {
                         s.child(spacer()).child(text(
                             timestamp(sample.timestamp_ms / 1000, "%T"),

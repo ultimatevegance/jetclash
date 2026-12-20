@@ -35,6 +35,22 @@ fn quick_orders_keep_favorites_first_and_search_returns_original_indices() {
 }
 
 #[test]
+fn quick_member_rejects_lost_write_access_or_visibility() {
+    let before = Group {
+        name: "nested".into(),
+        selectable: true,
+        ..Default::default()
+    };
+    let mut live = before.clone();
+    assert!(super::same_choices(&before, &live));
+    live.selectable = false;
+    assert!(!super::same_choices(&before, &live));
+    live.selectable = true;
+    live.hidden = true;
+    assert!(!super::same_choices(&before, &live));
+}
+
+#[test]
 fn quick_group_search_accepts_group_or_current_proxy() {
     let items = QuickItems::Groups(vec![
         ("欧洲".into(), "DE".into()),

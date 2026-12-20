@@ -25,6 +25,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod dns;
 mod file;
 mod forwarding;
 mod routing;
@@ -32,6 +33,7 @@ mod routing;
 mod service;
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
+const DNS_UNAVAILABLE: &str = "DNS 监听地址不可用，请检查地址和 TCP、UDP 端口。 · DNS listener unavailable. Check the address and both TCP and UDP ports.";
 const GEO: &[&str] = &["Country.mmdb", "geoip.dat", "geosite.dat"];
 
 /// Resolve the supervisor's launch receipt or the original packaged engine.
@@ -169,10 +171,10 @@ fn available(port: u16, udp: bool) -> bool {
     TcpListener::bind((LOCAL, port)).is_ok() && (!udp || UdpSocket::bind((LOCAL, port)).is_ok())
 }
 
-fn unused(n: &Network, avoid: u16) -> Result<u16> {
+fn unused(n: &Network, avoid: &[u16]) -> Result<u16> {
     for _ in 0..32 {
         let port = TcpListener::bind((LOCAL, 0))?.local_addr()?.port();
-        if port != avoid
+        if !avoid.contains(&port)
             && !n.ports().any(|p| p == port)
             && !n.active_forwards().any(|f| f.target_port == port)
             && UdpSocket::bind((LOCAL, port)).is_ok()
@@ -218,6 +220,23 @@ fn preflight_forwards(net: &Network, old: Option<&Network>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Replay {
+    Profile,
+    Engine,
+    Exact,
+}
+
+impl Replay {
+    fn for_change(approval: Option<&crate::rules::Approval>) -> Self {
+        if approval.is_some() {
+            Self::Exact
+        } else {
+            Self::Profile
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Plan {
     bin: PathBuf,
@@ -226,14 +245,67 @@ struct Plan {
     dir: PathBuf,
     net: Network,
     endpoints: Endpoints,
+    dns: Option<dns::Listener>,
     yaml: Arc<str>,
     gateways: forwarding::Gateways,
     rules: crate::rules::RulePlan,
     selected: BTreeMap<String, String>,
+    global_default: Option<String>,
+    global_visited: bool,
+    // A replay needs the exact selector even when nobody has chosen GLOBAL.
+    global_snapshot_only: bool,
     service: bool,
 }
 
 impl Plan {
+    fn endpoints(
+        n: &Network,
+        old: Option<&Plan>,
+        service: bool,
+        dns: Option<u16>,
+    ) -> Result<Endpoints> {
+        let dns = dns.unwrap_or(0);
+        let mixed = match old {
+            Some(old)
+                if n.mixed_port == old.net.mixed_port
+                    && !n.ports().skip(1).any(|p| p == old.endpoints.mixed) =>
+            {
+                old.endpoints.mixed
+            }
+            None if !available(n.mixed_port, true) => unused(n, &[dns])?,
+            _ => n.mixed_port,
+        };
+        let controller = match n.controller_port {
+            Some(user) => user,
+            None => match old {
+                Some(old)
+                    if old.net.controller_port.is_none()
+                        && !n.ports().any(|p| p == old.endpoints.controller)
+                        && mixed != old.endpoints.controller =>
+                {
+                    old.endpoints.controller
+                }
+                _ => unused(n, &[mixed, dns])?,
+            },
+        };
+        let secret = if !service && !n.controller_secret.is_empty() {
+            n.controller_secret.clone()
+        } else if let Some(old) = old.filter(|p| {
+            p.service == service
+                && p.endpoints.controller == controller
+                && (service || p.net.controller_secret.is_empty())
+        }) {
+            old.endpoints.secret.clone()
+        } else {
+            Uuid::new_v4().simple().to_string()
+        };
+        Ok(Endpoints {
+            mixed,
+            controller,
+            secret,
+        })
+    }
+
     fn build(
         root: &Path,
         state: &State,
@@ -274,50 +346,20 @@ impl Plan {
             );
         }
         let bin = engine.resolve(root, bin)?;
-        let mixed = match old {
-            Some(old)
-                if n.mixed_port == old.net.mixed_port
-                    && !n.ports().skip(1).any(|p| p == old.endpoints.mixed) =>
-            {
-                old.endpoints.mixed
-            }
-            None if !available(n.mixed_port, true) => unused(n, 0)?,
-            _ => n.mixed_port,
-        };
-        let controller = match n.controller_port {
-            Some(user) => user,
-            None => match old {
-                Some(old)
-                    if old.net.controller_port.is_none()
-                        && !n.ports().any(|p| p == old.endpoints.controller)
-                        && mixed != old.endpoints.controller =>
-                {
-                    old.endpoints.controller
-                }
-                _ => unused(n, mixed)?,
-            },
-        };
-        let secret = if !service && !n.controller_secret.is_empty() {
-            n.controller_secret.clone()
-        } else if let Some(old) = old.filter(|p| {
-            p.service == service
-                && p.endpoints.controller == controller
-                && (service || p.net.controller_secret.is_empty())
-        }) {
-            old.endpoints.secret.clone()
-        } else {
-            Uuid::new_v4().simple().to_string()
-        };
-        let endpoints = Endpoints {
-            mixed,
-            controller,
-            secret,
-        };
-        let mut doc = config::compile(state, profile, &endpoints)?;
+        let (mut doc, endpoints) = config::compile_with_endpoints(state, profile, |dns| {
+            Self::endpoints(n, old, service, dns)
+        })?;
         if let Some(review) = approval {
             review.check(&doc)?;
         }
         let map = doc.as_object_mut().context("Invalid compiled profile")?;
+        let dns = dns::Listener::from_config(map)?;
+        // The current IPC cannot attest privileged TCP and UDP sockets. Do
+        // not infer service readiness from a bind performed as the GUI user.
+        ensure!(
+            !service || dns.is_none(),
+            "使用独占服务前，请移除 DNS 监听地址。 · Remove DNS listen before using the exclusive service."
+        );
         map.shift_remove("mode");
         map.shift_remove("log-level");
         let gateways = if profile.id == state.active {
@@ -326,6 +368,7 @@ impl Plan {
             // Inactive profile validation runs the validator only.
             forwarding::Gateways::default()
         };
+        let global_default = routing::global_default(&doc);
         let yaml = config::yaml(&doc)?.into();
         let rules = crate::rules::RulePlan::prepare(
             &dir,
@@ -338,12 +381,16 @@ impl Plan {
             root: root.to_owned(),
             engine,
             dir,
-            net: n.clone(),
+            net: profile.network_with_dns(n),
             endpoints,
+            dns,
             yaml,
             gateways,
             rules,
             selected: profile.selected.clone(),
+            global_default,
+            global_visited: n.mode == Mode::Global,
+            global_snapshot_only: false,
             service,
         })
     }
@@ -365,9 +412,47 @@ impl Plan {
             ),
             "Unknown log level"
         );
-        self.selected = api.selections()?;
+        let selected = api.selections()?;
+        self.global_snapshot_only |= !self.selected.contains_key("GLOBAL");
+        self.selected = selected;
+        self.global_visited |= mode == Mode::Global;
         self.net.mode = mode;
         self.net.log_level = level;
+        Ok(())
+    }
+
+    // Copy only the live route. Keep the candidate's listeners, privileges,
+    // provider files and controller identity from the validated plan.
+    fn inherit_route(&mut self, previous: &Self) {
+        self.net.mode = previous.net.mode;
+        self.net.log_level.clone_from(&previous.net.log_level);
+        self.selected.clone_from(&previous.selected);
+        self.global_visited = previous.global_visited;
+        self.global_snapshot_only = previous.global_snapshot_only;
+    }
+
+    fn verify_route_config(&self, status: &crate::controller::LiveConfig) -> Result<()> {
+        ensure!(
+            Mode::parse(&status.mode) == Some(self.net.mode),
+            "代理模式未生效 · Mode mismatch"
+        );
+        ensure!(
+            status.log_level.eq_ignore_ascii_case(&self.net.log_level),
+            "Mihomo log level mismatch"
+        );
+        Ok(())
+    }
+
+    fn verify_route(&self, api: &Controller) -> Result<()> {
+        self.verify_selections(api.selections()?)?;
+        self.verify_route_config(&api.config()?)
+    }
+
+    fn verify_selections(&self, actual: BTreeMap<String, String>) -> Result<()> {
+        ensure!(
+            actual == self.selected,
+            "代理节点与变更前不一致 · Selection mismatch"
+        );
         Ok(())
     }
 }
@@ -450,7 +535,24 @@ impl Plan {
                 "端口 {port} 已被占用 · Port already in use"
             );
         }
+        self.preflight_dns(old)?;
         preflight_forwards(&self.net, old.map(|plan| &plan.net))
+    }
+
+    fn preflight_dns(&self, old: Option<&Plan>) -> Result<()> {
+        if let Some(listener) = self.dns
+            && !old
+                .and_then(|plan| plan.dns)
+                .is_some_and(|d| d.address == listener.address)
+        {
+            // A non-disruptive check before stopping the previous core.
+            let address = listener.address;
+            ensure!(
+                TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok(),
+                DNS_UNAVAILABLE
+            );
+        }
+        Ok(())
     }
 
     fn ports(&self) -> impl Iterator<Item = u16> {
@@ -677,7 +779,7 @@ impl Live {
                     if let Process::Service(session) = &live.process {
                         session.confirm_core()?;
                     }
-                    live.api.restore_selections(&live.plan.selected)?;
+                    live.plan.apply_selections(&live.api)?;
                     #[cfg(unix)]
                     if let Process::Service(session) = &live.process {
                         session.confirm_core()?;
@@ -709,16 +811,17 @@ impl Live {
             status.mixed_port == plan.endpoints.mixed && status.allow_lan == plan.net.allow_lan,
             "监听配置未生效 · Listener mismatch"
         );
-        ensure!(
-            Mode::parse(&status.mode) == Some(plan.net.mode),
-            "代理模式未生效 · Mode mismatch"
-        );
-        ensure!(
-            status.log_level.eq_ignore_ascii_case(&plan.net.log_level),
-            "Mihomo log level mismatch"
-        );
+        plan.verify_route_config(status)?;
         verify_tun(plan.net.tun, status.tun_enabled())?;
         plan.rules.verify(&self.api)?;
+        if let Some(listener) = plan.dns {
+            // wait_ready retries asynchronously opened sockets. Unchanged
+            // listeners must already be present during a hot reload.
+            ensure!(
+                matches!(&self.process, Process::Child(child) if dns::owns(child.id(), listener.address)),
+                DNS_UNAVAILABLE
+            );
+        }
         if let Some(forwards) = &self.forwards.server {
             forwards.check()?;
         }
@@ -752,7 +855,7 @@ impl Live {
         self.verify(&plan)?;
         self.forwards.prepare(&plan)?;
         self.publish_config(&plan)?;
-        self.api.restore_selections(&plan.selected)?;
+        plan.apply_selections(&self.api)?;
         self.tun = Some(plan.net.tun);
         self.plan = plan;
         Ok(())
@@ -817,8 +920,8 @@ fn check_tun_permission(service: bool, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-// Mihomo applies DNS, TUN and named listeners even without `force`. Keep the
-// existing proxy and controller sockets while editing these settings.
+// Changes to resolver settings can preserve sockets. The caller checks the
+// actual compiled listener separately, including inherited and advanced YAML.
 fn can_reload(old: &Network, next: &Network) -> bool {
     if old == next {
         return true;
@@ -855,6 +958,9 @@ pub struct CoreStatus {
     pub version: String,
     pub rule_count: usize,
     pub fallback: Option<Arc<str>>,
+    /// Reachable group targets in the compiled rules, in overview order.
+    /// `None` means the running configuration is unavailable.
+    pub rule_targets: Option<Arc<[String]>>,
     pub mixed: u16,
     pub controller: u16,
     pub since: u64,
@@ -911,6 +1017,7 @@ impl Mihomo {
             if !status.control_unavailable {
                 status.rule_count = live.plan.rules.count;
                 status.fallback.clone_from(&live.plan.rules.fallback);
+                status.rule_targets = Some(live.plan.rules.targets.clone());
             }
             status.mixed = live.plan.endpoints.mixed;
             status.controller = live.plan.endpoints.controller;
@@ -1144,7 +1251,9 @@ impl Mihomo {
         next.validate()?;
         // The old listener is still intact up to this point. After this
         // boundary an interrupted transition must run its full recovery.
-        self.transition(previous, next, true, ready, || change.commit())
+        self.transition(previous, next, true, Replay::Engine, ready, || {
+            change.commit()
+        })
     }
     #[cfg(unix)]
     pub fn start_exclusive_after_confirmation(&mut self, state: &State, tun: bool) -> Result<()> {
@@ -1337,17 +1446,27 @@ impl Mihomo {
         )?;
         next.validate()?;
         let Some(prev) = old else {
+            // A stopped profile needs syntax and policy validation. Socket
+            // availability and OS permissions are checked at actual launch.
             preflight_forwards(&next.net, None)?;
             before_change()?;
             return commit();
         };
-        self.transition(prev, next, restart, before_change, commit)
+        self.transition(
+            prev,
+            next,
+            restart,
+            Replay::for_change(approval),
+            before_change,
+            commit,
+        )
     }
     fn transition(
         &mut self,
         mut prev: Plan,
         mut next: Plan,
         restart: bool,
+        replay: Replay,
         before_change: impl FnOnce() -> Result<()>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -1356,8 +1475,13 @@ impl Mihomo {
         // Keep the original lease (including any takeover state) and PAC URL
         // through both attempts. Only a changed target needs a fresh lease.
         let rebind = self.proxy.active() && !same_proxy(&prev, &next);
-        let hot =
-            !restart && !rebind && can_reload(&prev.net, &next.net) && prev.engine == next.engine;
+        // Mihomo caches the address before its two bind goroutines complete.
+        // A same-address reload also retains the previous socket routing mark.
+        let hot = !restart
+            && !rebind
+            && prev.dns == next.dns
+            && can_reload(&prev.net, &next.net)
+            && prev.engine == next.engine;
         // Mihomo can resolve a datagram's policy after the listener is gone,
         // before it has a visible tracker. Even a later reload after a pause
         // must not assign that name to an IPv4 UDP relay. The compiled YAML
@@ -1366,15 +1490,12 @@ impl Mihomo {
         let hot =
             hot && (!self.live.as_ref().is_some_and(|l| l.udp_activated) || prev.yaml == next.yaml);
         prev.capture_route(self.api()?)?;
-        // An engine-only update keeps the same profile and all live overrides.
-        // A real profile switch must never inherit another profile's choices.
-        if prev.engine != next.engine {
-            next.net.mode = prev.net.mode;
-            next.net.log_level.clone_from(&prev.net.log_level);
-            next.selected.clone_from(&prev.selected);
+        // Only engine and approved rule changes keep the same live route.
+        if matches!(replay, Replay::Engine | Replay::Exact) {
+            next.inherit_route(&prev);
         }
         before_change()?;
-        self.install_transition(prev, next, hot, rebind, commit)
+        self.install_transition(prev, next, hot, rebind, replay, commit)
     }
 
     fn install_transition(
@@ -1383,6 +1504,7 @@ impl Mihomo {
         next: Plan,
         hot: bool,
         rebind: bool,
+        replay: Replay,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let change = if hot {
@@ -1397,7 +1519,13 @@ impl Mihomo {
             }
             self.replace(next, rebind)
         };
-        if let Err(error) = change.and_then(|()| commit()) {
+        let result = change.and_then(|()| {
+            if matches!(replay, Replay::Exact) {
+                prev.verify_route(self.api()?)?;
+            }
+            commit()
+        });
+        if let Err(error) = result {
             if let Err(recovery) = prev.rules.ensure_files() {
                 return Err(error.context(self.recovery_failure(recovery)));
             }
@@ -1511,11 +1639,7 @@ impl Mihomo {
     }
     pub fn remember(&mut self, group: String, node: Option<String>) {
         if let Some(live) = &mut self.live {
-            if let Some(node) = node {
-                live.plan.selected.insert(group, node);
-            } else {
-                live.plan.selected.remove(&group);
-            }
+            live.plan.remember(group, node);
         }
     }
 }
@@ -1651,7 +1775,7 @@ mod tests {
         crate::watchdog::libtest_entry()?;
         let temp = tempfile::tempdir()?;
         let mut state = State::default();
-        state.network.mixed_port = unused(&state.network, 0)?;
+        state.network.mixed_port = unused(&state.network, &[])?;
         let mut core = Mihomo::new(&temp.path().canonicalize()?);
         core.start(&state)?;
         let before = core.status();
@@ -1723,7 +1847,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let mut state = State::default();
-        state.network.mixed_port = unused(&state.network, 0)?;
+        state.network.mixed_port = unused(&state.network, &[])?;
         let mut core = Mihomo::new(&root);
         core.start(&state)?;
         let pid = core.status().pid.unwrap();
@@ -1798,10 +1922,14 @@ mod tests {
                 controller: 50002,
                 secret: String::new(),
             },
+            dns: None,
             yaml: "".into(),
             gateways: Default::default(),
             rules: Default::default(),
             selected: BTreeMap::new(),
+            global_default: None,
+            global_visited: false,
+            global_snapshot_only: false,
             service: false,
         }
     }
@@ -1905,7 +2033,7 @@ mod tests {
         old.endpoints.controller = held.local_addr()?.port();
         old.preflight(Some(&old))?;
         let error = core
-            .install_transition(old.clone(), old, false, false, || {
+            .install_transition(old.clone(), old, false, false, Replay::Profile, || {
                 panic!("committed failed spawn")
             })
             .unwrap_err();
@@ -1922,7 +2050,7 @@ mod tests {
         let held = TcpListener::bind((LOCAL, 0)).unwrap();
         let port = held.local_addr().unwrap().port();
         state.network.mixed_port = port;
-        let other = unused(&state.network, 0).unwrap();
+        let other = unused(&state.network, &[]).unwrap();
         assert_ne!(other, port);
         assert_eq!(state.network.mixed_port, port);
         assert!(dir.path().read_dir().unwrap().next().is_none());

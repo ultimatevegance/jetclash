@@ -236,7 +236,7 @@ fn raw(yaml: &str) -> Option<Value> {
             max_recorded_anchor_bytes:16*1024*1024,
         },
     };
-    serde_saphyr::from_str_with_options(yaml.trim_start_matches('\u{feff}'), options).ok()
+    jetclash_subscription::decode_profile_yaml(yaml.trim_start_matches('\u{feff}'), options).ok()
 }
 
 pub(super) struct Document(Value);
@@ -257,7 +257,15 @@ impl Document {
 
     pub(super) fn command(&self, previous: &Profile) -> Option<Command> {
         let mut next = previous.clone();
-        next.yaml = serde_saphyr::to_string(&self.0).ok()?.into();
+        // Keep explicit JSON numbers numeric. Re-emitting them as plain YAML
+        // would reinterpret a numeric REALITY ID as a string on reload.
+        let original = previous.yaml.trim_start_matches('\u{feff}');
+        next.yaml = if serde_json::from_str::<serde::de::IgnoredAny>(original).is_ok() {
+            serde_json::to_string_pretty(&self.0).ok()?
+        } else {
+            serde_saphyr::to_string(&self.0).ok()?
+        }
+        .into();
         next.validate().ok()?;
         if raw(&next.yaml)? != self.0 {
             return None;
@@ -458,5 +466,42 @@ impl Document {
             list.push(value);
             Ok(list.len() - 1)
         }
+    }
+}
+
+#[cfg(test)]
+mod reality_tests {
+    use super::{Command, Document, Nodes, Profile, Value};
+
+    #[test]
+    fn json_numeric_id_survives_structured_port_edit() {
+        let json = r#"{"proxies":[{"name":"A","type":"vless","uuid":"test","server":"example.invalid","port":443,"reality-opts":{"short-id":1234}}]}"#;
+        let mut doc = Document::load(json).unwrap();
+        let mut fields = Nodes.fields(doc.items(Nodes).first()).unwrap();
+        fields[3] = "8443".into();
+        doc.put(Nodes, Some(0), &fields).unwrap();
+        let Command::Edit { profile, .. } = doc.command(&Profile::local("test", json)).unwrap()
+        else {
+            panic!("expected profile edit")
+        };
+        let output = Document::load(&profile.yaml).unwrap();
+        assert_eq!(output.0["proxies"][0]["port"], 8443);
+        assert_eq!(output.0["proxies"][0]["reality-opts"]["short-id"], 1234);
+    }
+
+    #[test]
+    fn reality_short_id_survives_structured_port_edit() {
+        let yaml = "proxies: [{name: A, type: vless, uuid: test, server: example.invalid, port: 443, reality-opts: {short-id: 1234e123}}]";
+        let mut doc = Document::load(yaml).unwrap();
+        let mut fields = Nodes.fields(doc.items(Nodes).first()).unwrap();
+        fields[3] = "8443".into();
+        doc.put(Nodes, Some(0), &fields).unwrap();
+        let Command::Edit { profile, .. } = doc.command(&Profile::local("test", yaml)).unwrap()
+        else {
+            panic!("expected profile edit")
+        };
+        let output: Value = serde_saphyr::from_str(&profile.yaml).unwrap();
+        assert_eq!(output["proxies"][0]["port"], 8443);
+        assert_eq!(output["proxies"][0]["reality-opts"]["short-id"], "1234e123");
     }
 }

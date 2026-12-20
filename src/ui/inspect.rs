@@ -8,6 +8,7 @@ use jetclash::{
 };
 use std::{collections::VecDeque, sync::Weak};
 mod columns;
+mod connection_rule;
 mod library;
 mod overview;
 use columns::{Column, Layout};
@@ -23,6 +24,7 @@ pub(super) struct Inspector {
     editor: Option<columns::Editor>,
     horizontal: ScrollHandle,
     detail: Option<(FocusHandle, Detail)>,
+    connection_rule: Option<connection_rule::Picker>,
     overview: Option<overview::Overview>,
     overview_button: Option<FocusHandle>,
     providers: bool,
@@ -130,6 +132,16 @@ impl Detail {
                     .flex_1()
                     .truncate()
                     .when(i18n::rtl(), |s| s.text_right()),
+                )
+                .child(
+                    action(
+                        "connection-rule",
+                        connection_rule::label(),
+                        Some(Icon::Rules),
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|app, _, w, cx| app.pick_connection_rule(w, cx))),
                 )
                 .when(selected > 0, |s| {
                     s.child(link("clear-fields", t("取消选择", "Deselect"), p).on_click(
@@ -245,6 +257,7 @@ impl Detail {
 
 impl JetClash {
     fn back_to_connections(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.inspect.connection_rule = None;
         self.inspect.detail = None;
         self.focus.focus(w, cx);
         cx.notify();
@@ -551,10 +564,41 @@ fn log_rows(
     if level.is_none() && !oldest && matches!(matcher, Matcher::All) {
         return Rows::all(records.len());
     }
+    // Adjacent log entries usually share a second. A text-only query can
+    // skip time formatting altogether; regexes still see the complete date.
+    let search_time = match matcher {
+        Matcher::Invalid | Matcher::All => false,
+        Matcher::Plain { query, .. } => query
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"-: ".contains(&b)),
+        Matcher::Expression(_) => true,
+    };
+    let mut last_time = None;
     let mut rows: Vec<_> = records
         .iter()
         .enumerate()
-        .filter(|(_, r)| level.is_none_or(|v| v == r.level) && matcher.matches(&r.message))
+        .filter(|(_, r)| {
+            if level.is_some_and(|v| v != r.level) {
+                return false;
+            }
+            if matcher.matches(&r.message)
+                || matcher.matches(r.level.key())
+                || matcher.matches(level_name(r.level))
+            {
+                return true;
+            }
+            if !search_time {
+                return false;
+            }
+            if let Some((second, found)) = last_time
+                && second == r.time
+            {
+                return found;
+            }
+            let found = matcher.matches(&timestamp(r.time, "%Y-%m-%d %H:%M:%S"));
+            last_time = Some((r.time, found));
+            found
+        })
         .map(|(i, _)| i)
         .collect();
     if oldest {
@@ -1388,6 +1432,9 @@ impl JetClash {
             return overview.render(p, cx);
         }
         if let Some((focus, detail)) = &self.inspect.detail {
+            if let Some(picker) = &self.inspect.connection_rule {
+                return picker.render(focus, p, cx);
+            }
             return detail.render(focus, p, cx);
         }
         if let Some(editor) = &self.inspect.editor {
@@ -1472,9 +1519,9 @@ impl JetClash {
                         .gap(px(6.))
                         .flex_shrink_0()
                         .child(dot(p.green, 6.))
-                        .child(icon(Icon::ArrowUp, 14., p.blue))
+                        .child(icon(Icon::ArrowUp, 14., p.traffic.upload))
                         .child(text(rate(self.metrics.up), 12., p.dim))
-                        .child(icon(Icon::ArrowDown, 14., p.blue))
+                        .child(icon(Icon::ArrowDown, 14., p.traffic.download))
                         .child(text(rate(self.metrics.down), 12., p.dim)),
                 )
             })
@@ -1816,6 +1863,16 @@ mod tests {
             &Search::default().compile("dns"),
         );
         assert_eq!((rows.len, rows.at(0), rows.at(1)), (2, 3, 0));
+        let by_level = log_rows(&logs, None, false, &Search::default().compile("WARNING"));
+        assert_eq!((by_level.len, by_level.at(0)), (1, 1));
+        let time = super::timestamp(0, "%H:%M:%S");
+        let by_time = log_rows(
+            &logs,
+            Some(Level::Error),
+            false,
+            &Search::default().compile(&time),
+        );
+        assert_eq!(by_time.len, 3);
         assert!(
             log_rows(&logs, None, false, &Matcher::All)
                 .indices

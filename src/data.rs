@@ -18,6 +18,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod dns;
 mod forwarding;
 mod sites;
 pub use forwarding::{ForwardProtocol, PortForward};
@@ -301,6 +302,7 @@ pub struct Preferences {
     pub silent: bool,
     pub start_core: bool,
     pub close_on_switch: bool,
+    pub auto_select_parent: bool,
     pub tray_speed: bool,
     pub tray_menu: Vec<String>,
     pub tray_event: String,
@@ -376,6 +378,7 @@ impl Default for Preferences {
             silent: false,
             start_core: true,
             close_on_switch: false,
+            auto_select_parent: false,
             tray_speed: false,
             show_memory: true,
             show_graph: true,
@@ -710,6 +713,8 @@ pub struct Profile {
     pub group_test_urls: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_library: Vec<crate::rules::Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dns_override: Option<dns::Override>,
     #[serde(default)]
     pub chain: Option<Vec<String>>,
 }
@@ -768,6 +773,7 @@ impl Profile {
             selected: BTreeMap::new(),
             group_test_urls: BTreeMap::new(),
             rule_library: Vec::new(),
+            dns_override: None,
             chain: None,
         }
     }
@@ -861,7 +867,7 @@ impl State {
             input.len() as u64 <= MAX_STATE,
             "Application state exceeds 64 MiB"
         );
-        let state: Self = serde_json::from_slice(input).map_err(|e| {
+        let mut state: Self = serde_json::from_slice(input).map_err(|e| {
             anyhow::anyhow!(
                 "状态文件格式错误 · Invalid state file ({}:{})",
                 e.line(),
@@ -869,6 +875,7 @@ impl State {
             )
         })?;
         state.validate()?;
+        state.review_dns();
         Ok(state)
     }
     pub fn validate(&self) -> Result<()> {

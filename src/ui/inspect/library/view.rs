@@ -1,14 +1,14 @@
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 
-fn note(value: impl Into<SharedString>, p: Palette) -> Div {
+pub(super) fn note(value: impl Into<SharedString>, p: Palette) -> Div {
     text(value, 13., p.dim)
         .min_w_0()
         .whitespace_normal()
         .when(i18n::rtl(), |s| s.text_right())
 }
 
-fn panel(p: Palette) -> Div {
+pub(super) fn panel(p: Palette) -> Div {
     card(p).flex_shrink_0().p(px(16.)).gap(px(12.))
 }
 
@@ -106,6 +106,9 @@ impl JetClash {
         cx: &Context<Self>,
     ) -> Div {
         let library = &self.inspect.library;
+        if let Some(review) = &library.impact {
+            return review.render(self, width, p, cx);
+        }
         if let Some(edit) = &library.edit {
             return self.rule_detail(edit, p, cx);
         }
@@ -293,6 +296,28 @@ impl JetClash {
                     .min_w_0()
                     .flex_1()
                     .truncate(),
+            )
+            .when(
+                ready
+                    && self.core.usable_port().is_some()
+                    && self.state.network.mode == Mode::Rule
+                    && edit
+                        .bindings(&self.state, Change::Apply)
+                        .is_some_and(|rows| {
+                            jetclash::worker::RuleChange::changes(&self.state, &rows)
+                        }),
+                |s| {
+                    s.child(
+                        action(
+                            "library-compare",
+                            t("对比活动连接", "Compare connections"),
+                            Some(Icon::Split),
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|app, _, w, cx| app.start_impact(w, cx))),
+                    )
+                },
             )
             .when(ready, |s| {
                 s.child(

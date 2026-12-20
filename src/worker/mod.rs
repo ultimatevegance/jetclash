@@ -1,15 +1,19 @@
 //! Serialized control plane with bounded queues. GPUI owns only view state.
 //! Long reads, transfers and tests hand results back with a generation; a
 //! result from a previous route must never update the current dashboard.
+mod activation;
 mod background;
 mod cleanup;
 mod core_updates;
+mod impact;
 mod memory;
 mod profiles;
 mod providers;
 mod routing;
 
+pub use activation::SUPERSEDED as PROFILE_SUPERSEDED;
 pub use core_updates::{CoreProgress, CoreTarget, InstallPhase};
+pub use impact::{RuleChange, RuleImpact};
 
 use crate::{
     controller::{Connections, Group, Provider, RuleTable},
@@ -41,7 +45,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Watch {
     #[default]
     Home,
@@ -149,6 +153,11 @@ pub enum Command {
         expected: Box<CoreStatus>,
     },
     Network(Box<Network>),
+    ProfileDns {
+        expected: Arc<State>,
+        enabled: bool,
+        yaml: String,
+    },
     Forwards(Arc<State>, Vec<crate::data::PortForward>),
     Preferences(Box<Preferences>),
     Select {
@@ -171,6 +180,10 @@ pub enum Command {
         Vec<crate::rules::Binding>,
         Option<crate::rules::Approval>,
     ),
+    PreviewImpact(Arc<RuleChange>, Arc<AtomicBool>),
+    ApplyImpact(Arc<RuleImpact>),
+    CheckImpact(Arc<RuleImpact>, Arc<AtomicBool>),
+    UndoImpact(Arc<RuleImpact>),
     UpdateProvider(String, bool),
     UpdateProviders(Vec<String>, bool),
     UpdateGeo,
@@ -180,6 +193,10 @@ pub enum Command {
     Edit {
         profile: Box<Profile>,
         previous: Box<Profile>,
+    },
+    EditConnectionRule {
+        previous: Box<Profile>,
+        rules: String,
     },
     Activate(Uuid),
     Delete(Uuid),
@@ -226,6 +243,9 @@ pub enum Event {
     Selection(String, Option<String>),
     Rules(Arc<RuleTable>),
     RulePreview(u64, Arc<crate::rules::Snapshot>),
+    RuleImpact(u64, Arc<RuleImpact>),
+    /// A route mutation can start and fail without publishing a new state.
+    ImpactExpired,
     Providers(Arc<Vec<Provider>>),
     ProviderProgress {
         rules: bool,
@@ -244,6 +264,7 @@ pub enum Event {
     Media(Vec<Check>),
     Sites(Vec<(String, Result<u64, String>)>),
     Interfaces(Vec<Interface>),
+    Service(jetclash_service::Diagnostic),
     Detail(String, String),
     Yaml(String, String),
     Dashboard(String),
@@ -292,6 +313,7 @@ enum Kind {
     Maintenance,
     UpdateProviders(bool),
     FetchRules,
+    Impact,
     Probe,
     StartupCheck,
     CoreCheck,
@@ -421,6 +443,10 @@ pub struct Worker {
     pending_reads: HashSet<Kind>,
     batch: Option<profiles::Batch>,
     provider_tickets: HashMap<bool, u64>,
+    // Even after a ticket is cancelled, a PUT may still be draining. Rule
+    // comparisons must wait for the actual mutation jobs to finish.
+    pending_mutations: usize,
+    impact_epoch: Arc<AtomicBool>,
     cleanup: Option<cleanup::Batch>,
     forward_cleanup: Option<(Uuid, cleanup::Batch)>,
     route: Arc<AtomicBool>,
@@ -529,6 +555,8 @@ impl Worker {
             pending_reads: HashSet::new(),
             batch: None,
             provider_tickets: HashMap::new(),
+            pending_mutations: 0,
+            impact_epoch: Arc::default(),
             cleanup: None,
             forward_cleanup: None,
             route: Arc::new(AtomicBool::new(false)),
@@ -627,6 +655,7 @@ impl Worker {
         }
         self.refresh_status();
         self.init_core_updates();
+        let mut input = activation::Input::new(rx);
         let mut tick = Instant::now();
         while !self.stopped.load(Ordering::Acquire) && !self.events.is_closed() {
             let period = if !self.pending_delays.is_empty() {
@@ -642,7 +671,7 @@ impl Worker {
             }
             let wait = self.sample_deadline(period.saturating_sub(tick.elapsed()));
             // Never queue a long run of DELETEs ahead of a route change.
-            let message = rx.recv_timeout(
+            let message = input.recv_timeout(
                 if self.cleanup.as_ref().is_some_and(cleanup::Batch::ready)
                     || self
                         .forward_cleanup
@@ -656,6 +685,12 @@ impl Worker {
             );
             if self.stopped.load(Ordering::Acquire) {
                 break;
+            }
+            if let Ok(Message::Run(ticket, Command::Activate(_))) = &message
+                && input.superseded(*ticket)
+            {
+                self.emit(Event::Done(*ticket, Err(activation::SUPERSEDED.into())));
+                continue;
             }
             match message {
                 Ok(Message::Cleanup(generation, result)) => {
@@ -802,9 +837,24 @@ impl Worker {
                         }));
                 self.commit(next, reload, false)?;
             }
+            ProfileDns {
+                expected,
+                enabled,
+                yaml,
+            } => {
+                ensure!(
+                    crate::rules::same_context(&expected, &self.state),
+                    "订阅已更新，请重新打开编辑器 · The profile changed while editing"
+                );
+                let mut next = (*self.state).clone();
+                next.profile_mut(next.active)?.set_dns(enabled, yaml)?;
+                self.commit(next, true, false)?;
+            }
             Network(mut network) => {
                 ensure!(
                     network.tun == self.state.network.tun
+                        && network.dns_enabled == self.state.network.dns_enabled
+                        && network.dns_yaml == self.state.network.dns_yaml
                         && network.forwards == self.state.network.forwards,
                     "设置已更改，请重新确认 · State changed; confirm again"
                 );
@@ -882,6 +932,10 @@ impl Worker {
                     Ok(Output::Event(Event::RulePreview(ticket, Arc::new(rules))))
                 });
             }
+            PreviewImpact(change, cancel) => return self.preview_impact(ticket, change, cancel),
+            ApplyImpact(before) => self.apply_impact(ticket, &before, false)?,
+            UndoImpact(after) => self.apply_impact(ticket, &after, true)?,
+            CheckImpact(after, cancel) => return self.check_impact(ticket, after, cancel),
             ApplyRules(snapshot, bindings, approval) => {
                 ensure!(
                     crate::rules::same_context(&snapshot, &self.state),
@@ -1003,6 +1057,18 @@ impl Worker {
         approval: Option<&crate::rules::Approval>,
         verify: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.commit_guarded(next, reload, change, approval, || Ok(()), verify)
+    }
+
+    fn commit_guarded(
+        &mut self,
+        next: State,
+        reload: bool,
+        change: Change,
+        approval: Option<&crate::rules::Approval>,
+        before: impl FnOnce() -> Result<()>,
+        verify: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         next.validate()?;
         if next.global != self.state.global
             || next.network.builtins != self.state.network.builtins
@@ -1015,7 +1081,8 @@ impl Worker {
         // an edit consumes a recovery point. No runtime change precedes it.
         let mut snapshot = None;
         let mut started = false;
-        let mut before_change = || -> Result<()> {
+        let before_change = || -> Result<()> {
+            before()?;
             if change != Change::Edit || (reload && self.state.preferences.backup_on_change) {
                 // A queued delete could remove the very snapshot we would reuse.
                 ensure!(

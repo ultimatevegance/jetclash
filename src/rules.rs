@@ -1,6 +1,9 @@
 //! Optional, local rule overlays. Each snapshot is validated on receipt and
 //! when reopening a saved state. Refreshing a subscription leaves it intact.
 mod catalog;
+pub mod coverage;
+pub mod impact;
+mod targets;
 #[cfg(test)]
 mod tests;
 pub use catalog::{Behavior, CATALOG, Publisher, Source, source};
@@ -208,12 +211,16 @@ pub(crate) fn fetch(
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
     if std::env::var_os("GPUI_KIT_DRIVER").is_some() {
         // Never issue public requests during the native automation run.
-        ensure!(source.id == "github", UNAVAILABLE);
+        let fixture: &[u8] = match source.id {
+            "github" => b"+.example.invalid\napi.example.invalid\n",
+            "lan" => b"payload:\n  - 127.0.0.1/32\n",
+            _ => anyhow::bail!(UNAVAILABLE),
+        };
         for _ in 0..9 {
             std::thread::sleep(Duration::from_millis(50));
             ensure!(!cancelled(), CANCELLED);
         }
-        return Snapshot::parse(source, b"+.example.invalid\napi.example.invalid\n".to_vec());
+        return Snapshot::parse(source, fixture.to_vec());
     }
     let proxy = port
         .map(|port| {
@@ -383,6 +390,7 @@ pub fn same_context(before: &State, after: &State) -> bool {
         && old.name == new.name
         && old.source.as_ref().map(|s| &s.url) == new.source.as_ref().map(|s| &s.url)
         && old.enhancement == new.enhancement
+        && old.dns_override == new.dns_override
         && old.chain == new.chain
         && old.rule_library == new.rule_library
         && before.global == after.global
@@ -392,26 +400,27 @@ pub fn same_context(before: &State, after: &State) -> bool {
 #[derive(Clone)]
 pub struct Approval {
     digest: String,
-    line: usize,
-    rule: String,
+    // Undoing a first install has no previous enabled line to check. The
+    // profile rules must still be the ones reviewed before that install.
+    focus: Option<(usize, String)>,
 }
 
 impl Approval {
     /// Enhancement scripts may depend on the time. Compare the actual
     /// compiled document with the preview, including pre-existing exceptions.
     pub(crate) fn check(&self, config: &Value) -> Result<()> {
-        let rules = config["rules"].as_array().context(INVALID)?;
+        let rules = config["rules"].as_array().map_or(&[][..], Vec::as_slice);
         let base: Vec<_> = rules
             .iter()
             .filter(|rule| rule.as_str().and_then(managed_route).is_none())
             .collect();
         ensure!(
-            self.line
-                .checked_sub(1)
-                .and_then(|i| rules.get(i))
-                .and_then(Value::as_str)
-                == Some(&self.rule)
-                && self.digest == jetclash_updates::digest(&serde_json::to_vec(&base)?),
+            self.focus.as_ref().is_none_or(|(line, expected)| {
+                line.checked_sub(1)
+                    .and_then(|i| rules.get(i))
+                    .and_then(Value::as_str)
+                    == Some(expected)
+            }) && self.digest == jetclash_updates::digest(&serde_json::to_vec(&base)?),
             "设置已更改，请重新确认 · State changed; confirm again"
         );
         Ok(())
@@ -451,8 +460,30 @@ impl Layout {
     pub fn approve(&self, binding: &Binding, line: usize) -> Approval {
         Approval {
             digest: self.digest.clone(),
-            line,
-            rule: binding.rule(),
+            focus: Some((line, binding.rule())),
+        }
+    }
+
+    pub(crate) fn review(&self, rows: &[Binding], id: &str) -> Approval {
+        let mut top = 0;
+        let mut end = self.before_match
+            + rows
+                .iter()
+                .filter(|b| b.enabled && b.placement == Placement::First)
+                .count();
+        for row in rows.iter().filter(|b| b.enabled) {
+            let index = match row.placement {
+                Placement::First => &mut top,
+                Placement::BeforeMatch => &mut end,
+            };
+            *index += 1;
+            if row.source().id == id {
+                return self.approve(row, *index);
+            }
+        }
+        Approval {
+            digest: self.digest.clone(),
+            focus: None,
         }
     }
 }
@@ -544,6 +575,7 @@ pub(crate) struct RulePlan {
     routes: BTreeMap<usize, (String, String)>,
     pub(crate) count: usize,
     pub(crate) fallback: Option<Arc<str>>,
+    pub(crate) targets: Arc<[String]>,
 }
 
 impl RulePlan {
@@ -568,19 +600,7 @@ impl RulePlan {
         let rules = config["rules"].as_array().map_or(&[][..], Vec::as_slice);
         // The sidebar and quick switcher only need this summary. Reuse the
         // final enhanced document instead of requesting /rules on every start.
-        let fallback = rules
-            .iter()
-            .rev()
-            .filter_map(Value::as_str)
-            .find_map(|line| {
-                let mut fields = line.split(',').map(str::trim);
-                let kind = fields.next()?;
-                if kind.eq_ignore_ascii_case("MATCH") || kind.eq_ignore_ascii_case("FINAL") {
-                    fields.next().filter(|s| !s.is_empty()).map(Arc::from)
-                } else {
-                    None
-                }
-            });
+        let (fallback, targets) = targets::summary(config, rules);
         let mut routes = BTreeMap::new();
         if !files.is_empty() {
             for (index, line) in rules.iter().enumerate() {
@@ -595,6 +615,7 @@ impl RulePlan {
             routes,
             count: rules.len(),
             fallback,
+            targets,
         })
     }
 

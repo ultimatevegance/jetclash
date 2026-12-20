@@ -80,6 +80,30 @@ impl JetClash {
     }
     pub(super) fn edit_setting(&mut self, key: Label, w: &mut Window, cx: &mut Context<Self>) {
         let n = &self.state.network;
+        if key == "dns" {
+            let expected = self.state.clone();
+            let profile = expected.active();
+            let template = profile.network_with_dns(n);
+            let form = network::form(&template, key).for_profile(&profiles::display_name(profile));
+            self.form(form, w, cx, move |app, values| {
+                ensure!(
+                    jetclash::rules::same_context(&expected, &app.state),
+                    "{}",
+                    t(
+                        "订阅已更新，请重新打开编辑器",
+                        "The profile changed while editing"
+                    )
+                );
+                let mut edited = template.clone();
+                network::save(&mut edited, key, values)?;
+                Ok(Command::ProfileDns {
+                    expected: expected.clone(),
+                    enabled: edited.dns_enabled,
+                    yaml: edited.dns_yaml,
+                })
+            });
+            return;
+        }
         let pref = self.display_preferences();
         let dark = Palette::new(pref, w.appearance()).dark;
         let automatic = t("自动", "Automatic");
@@ -165,13 +189,13 @@ impl JetClash {
                 .flag("defaults",t("自定义列表保留默认绕过规则","Keep default exclusions with custom bypass rules"),n.use_default_bypass)
                 .area("bypass",t("手动代理绕过列表","Manual proxy bypass list"),&n.bypass,t("留空使用默认规则","Leave blank to use defaults"))
                 .advanced().code("script","PAC · JavaScript",&n.pac_script,"javascript"),
-            "dns" | "tun-config"=>network::form(n,key),
+            "tun-config"=>network::form(n,key),
             "extra"=>Form::new(t("高级内核配置","Advanced configuration"),Icon::Code)
                 .caption(t("附加字段将覆盖订阅设置，可能开放额外端口。请只添加你了解的配置。","Fields override the profile and may expose additional listeners. Review every entry."))
                 .code("config","Mihomo · YAML",&n.extra_yaml,"yaml"),
             _=>return,
         };
-        let original_network = matches!(key, "dns" | "tun-config").then(|| n.clone());
+        let original_network = (key == "tun-config").then(|| n.clone());
         self.form(form, w, cx, move |app, v| {
             let mut n = app.state.network.clone();
             ensure!(
@@ -204,7 +228,7 @@ impl JetClash {
                     n.bypass = v.get("bypass").trim().into();
                     n.pac_script = v.get("script").into();
                 }
-                "dns" | "tun-config" => network::save(&mut n, key, v)?,
+                "tun-config" => network::save(&mut n, key, v)?,
                 "extra" => n.extra_yaml = v.get("config").into(),
                 _ => return edit_prefs(app.display_preferences().clone(), key, v, dark),
             }

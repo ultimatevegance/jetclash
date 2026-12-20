@@ -10,6 +10,7 @@ mod inspect;
 mod profiles;
 mod providers;
 mod proxies;
+mod service;
 mod settings;
 mod share;
 mod shell;
@@ -92,6 +93,7 @@ pub struct JetClash {
     modal_layer: motion::ModalLayer,
     search: Entity<InputState>,
     search_options: Search,
+    page_searches: shell::PageSearches,
     dialog: Option<dialog::Dialog>,
     chain_editor: Option<chain::ChainEditor>,
     structured_editor: Option<structured::Editor>,
@@ -246,6 +248,7 @@ impl JetClash {
             modal_layer: Default::default(),
             search,
             search_options: Search::default(),
+            page_searches: Default::default(),
             dialog: None,
             chain_editor: None,
             structured_editor: None,
@@ -336,6 +339,21 @@ impl JetClash {
         if driven() && matches!(cmd, Command::ExclusiveConfirmed(..)) {
             return None;
         }
+        if driven()
+            && let Command::ProfileDns {
+                enabled: true,
+                yaml,
+                ..
+            } = &cmd
+            && (self.state.network.tun
+                || self.state.network.allow_lan
+                || !jetclash::runtime::config::network_section(yaml, "dns").is_ok_and(
+                    |(body, _)| !body.keys().any(|key| key.eq_ignore_ascii_case("listen")),
+                ))
+        {
+            self.notify("DNS listeners disabled during automation".into(), true, cx);
+            return None;
+        }
         let busy = matches!(
             cmd,
             Command::Start
@@ -348,9 +366,13 @@ impl JetClash {
                 | Command::System(_)
                 | Command::Tun { .. }
                 | Command::Network(_)
+                | Command::ProfileDns { .. }
                 | Command::Forwards(..)
                 | Command::Activate(_)
                 | Command::ApplyRules(..)
+                | Command::ApplyImpact(_)
+                | Command::UndoImpact(_)
+                | Command::EditConnectionRule { .. }
                 | Command::Restore(_)
         );
         match self.client.send(cmd) {
@@ -448,6 +470,16 @@ impl JetClash {
         proxies::lookup_delay(&self.delays, &self.state, group, node)
     }
     fn copy(&mut self, value: String, cx: &mut Context<Self>) {
+        #[cfg(all(debug_assertions, feature = "ui-driver"))]
+        if driven() {
+            // The native automation process has no reason to touch a user's
+            // pasteboard. Its disposable toast doubles as an in-memory sink.
+            self.notify(t("已复制到剪贴板", "Copied to clipboard").into(), false, cx);
+            if let Some(notice) = &mut self.notice {
+                notice.copied = Some(value);
+            }
+            return;
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(value));
         self.notify(
             t("已复制到剪贴板", "Copied to clipboard").to_string(),
@@ -463,6 +495,8 @@ impl JetClash {
                 value: localized(&value),
                 error,
                 opened: Some(Instant::now()),
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                copied: None,
             });
         }
         cx.notify();
@@ -477,7 +511,9 @@ impl JetClash {
                 | Event::Core(_)
                 | Event::CoreUpdateStatus(_)
                 | Event::Groups(_)
+                | Event::ImpactExpired
                 | Event::Selection(..)
+                | Event::ProviderProgress { .. }
                 | Event::Rules(_)
         );
         let mut tray = false;
@@ -638,6 +674,7 @@ impl JetClash {
             Event::RulePreview(ticket, snapshot) => {
                 self.inspect.rule_preview(ticket, snapshot);
             }
+            Event::RuleImpact(ticket, result) => self.inspect.stage_impact(ticket, result),
             Event::Providers(rows) => self.providers = rows,
             Event::ProviderProgress {
                 rules,
@@ -700,6 +737,12 @@ impl JetClash {
                     .join("\n\n");
                 self.show_text(t("网络接口", "Network interfaces").into(), text, w, cx);
             }
+            Event::Service(diagnostic) => self.show_text(
+                t("系统服务", "Service").into(),
+                service::diagnostic_text(diagnostic),
+                w,
+                cx,
+            ),
             Event::Detail(title, body) => self.show_text(localized(&title), body, w, cx),
             Event::Yaml(title, body) => self.show_text(title, body, w, cx),
             Event::Dashboard(url) => cx.open_url(&url),
@@ -730,11 +773,14 @@ impl JetClash {
                     cx,
                 );
             }
+            Event::ImpactExpired => {}
             Event::Notice(value) => self.notify(value, false, cx),
             Event::Error(value) => self.notify(value, true, cx),
             Event::Done(ticket, outcome) => {
                 self.finish_consent(ticket, w, cx);
-                if self.inspect.rule_download_done(ticket, &outcome) {
+                if self.inspect.rule_download_done(ticket, &outcome)
+                    || self.finish_impact(ticket, &outcome, w, cx)
+                {
                     return true;
                 }
                 if self.chain_done(ticket, &outcome, w, cx)
@@ -778,9 +824,13 @@ impl JetClash {
                     d.ticket = None;
                     if outcome.is_err() {
                         d.offer_core_recheck();
+                        self.dialog_state_changed(w, cx);
                     }
                 }
                 match outcome {
+                    // A faster selection replaced this queued request. Its
+                    // successor owns the success or error shown to the user.
+                    Err(reason) if reason == jetclash::worker::PROFILE_SUPERSEDED => {}
                     Err(reason) => self.notify(reason, true, cx),
                     Ok(()) if submitted => self.close_dialog(w, cx),
                     Ok(()) if !visible => return false,
@@ -789,6 +839,7 @@ impl JetClash {
             }
         }
         if check_dialog {
+            self.expire_impact(w, cx);
             self.dialog_state_changed(w, cx);
         }
         if tray {
