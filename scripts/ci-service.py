@@ -112,6 +112,11 @@ def check_result(result, generation=None):
         }
         if sys.platform == "win32":
             required["upgrade"].append("failed demand start preserved the owner lock and registration")
+        if sys.platform == "darwin":
+            required["upgrade"].extend([
+                "maintenance and owner locks blocked repair and removal",
+                "failed uninstall restored the previous grant, job and service",
+            ])
         if generation not in required:
             raise ValueError("Missing service generation")
         reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]

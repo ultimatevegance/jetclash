@@ -127,6 +127,80 @@ fn unloaded(grant: &Grant) -> Result<()> {
     Ok(())
 }
 
+// An idle job may still have an administrator transaction in flight, or
+// a former child holding the workspace lock. Use the OS BSD lock on each
+// existing object, with no creation or unlink, before running the helper.
+fn contended(grant: &Grant) -> Result<()> {
+    crate::runner::guard("macOS")?;
+    ensure!(generation()? == Generation::Upgrade);
+    ready(grant)?;
+    let prior = fs::metadata(DIR)?.ino();
+    let plist = fs::metadata(PLIST)?.ino();
+    for lock in ["/private/var/db/jetclash", "/private/var/db/jetclash/owner"] {
+        for action in [Action::Repair, Action::Uninstall] {
+            let script = format!("echo held\n{}", bootstrap(action, grant)?);
+            let (code, output) = utility::run(
+                Command::new("/usr/bin/sudo").args([
+                    "-n",
+                    "/usr/bin/lockf",
+                    "-kns",
+                    "-t",
+                    "5",
+                    lock,
+                    "/bin/sh",
+                    "-c",
+                    &script,
+                ]),
+                Duration::from_secs(50),
+            )?;
+            ensure!(
+                code == 1 && output == "held\n",
+                "Contended {action:?}: {code}"
+            );
+            ensure!(fs::metadata(DIR)?.ino() == prior && fs::metadata(PLIST)?.ino() == plist);
+            ready(grant)?;
+        }
+    }
+    println!("PASS: maintenance and owner locks blocked repair and removal");
+    Ok(())
+}
+
+// Make only this VM's sealed service directory temporarily immutable. The
+// production uninstaller must restore the plist and job after bootout and
+// unlink succeed but the directory rename fails. Hold the old file open
+// so an early rejection cannot look like a successful rollback.
+fn rollback(grant: &Grant) -> Result<()> {
+    use std::os::macos::fs::MetadataExt as _;
+    crate::runner::guard("macOS")?;
+    ensure!(generation()? == Generation::Upgrade);
+    ready(grant)?;
+    let prior = protected(Path::new(DIR), true, Some(0o755))?.metadata()?;
+    let old = protected(Path::new(PLIST), false, Some(0o644))?;
+    ensure!(prior.st_flags() & libc::UF_IMMUTABLE == 0);
+    let immutable = |set: bool| -> Result<()> {
+        let now = protected(Path::new(DIR), true, Some(0o755))?.metadata()?;
+        ensure!(now.dev() == prior.dev() && now.ino() == prior.ino());
+        let flag = if set { "uchg" } else { "nouchg" };
+        let (code, _) = utility::run(
+            Command::new("/usr/bin/sudo").args(["-n", "/usr/bin/chflags", flag, DIR]),
+            Duration::from_secs(5),
+        )?;
+        ensure!(code == 0, "Could not change the test directory flag");
+        Ok(())
+    };
+    immutable(true)?;
+    let rejected = maintenance(Action::Uninstall, grant, false);
+    immutable(false)?;
+    rejected?;
+    ensure!(fs::metadata(DIR)?.st_flags() == prior.st_flags());
+    ensure!(old.metadata()?.nlink() == 0 && fs::metadata(PLIST)?.ino() != old.metadata()?.ino());
+    ready(grant)?;
+    crate::runner::disabled_session(|| Ok(()))?;
+    ready(grant)?;
+    println!("PASS: failed uninstall restored the previous grant, job and service");
+    Ok(())
+}
+
 fn interrupt(grant: &Grant, which: Loss, child: u32) -> Result<()> {
     crate::runner::guard("macOS")?;
     ensure!(adapter::enabled() && peer()? == *grant && job_loaded()? && status() == Status::Busy);
@@ -219,6 +293,7 @@ fn installed_service() -> Result<()> {
             recovery::revoked(Status::Untrusted, change_acl)?;
             ready(&grant)?;
             println!("PASS: grant revocation stopped the core and retired the lease");
+            contended(&grant).context("Competing maintenance")?;
         }
         if let Some((scope, cases)) = adapter::selected() {
             for case in cases {
@@ -246,6 +321,7 @@ fn installed_service() -> Result<()> {
         println!("PASS: repaired generation");
         if generation == Generation::Upgrade {
             unloaded(&grant)?;
+            rollback(&grant).context("Restore a partially removed registration")?;
         }
         Ok(())
     })();

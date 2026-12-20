@@ -67,16 +67,24 @@ class ServiceFixtureTests(unittest.TestCase):
             S["restored"]({"DNS": "private", "Proxy": "private"}, {"DNS": "other"})
         self.assertEqual(str(error.exception), "Changed VM state: DNS, Proxy")
 
+    @patch("sys.platform", "win32")
     @patch.dict(os.environ, JETCLASH_TEST_SCOPE="service")
     def test_exactly_one_executed_test(self):
         previous = "test fixture ... PASS: previous generation idle and registered for upgrade\n"
         upgrade = ("PASS: upgrade rejected stale authorization and bound both new binaries\n"
                    "PASS: grant revocation stopped the core and retired the lease\n"
                    "PASS: explicit repair restored an interrupted registration\n")
-        with patch("sys.platform", "win32"):
+        with patch("sys.platform", "darwin"):
             result = subprocess.CompletedProcess([], 0, stdout=upgrade + "test result: ok. 1 passed; 0 failed;")
-            with self.assertRaisesRegex(ValueError, "failed demand start"):
+            with self.assertRaisesRegex(ValueError, "maintenance and owner locks"):
                 S["check_result"](result, "upgrade")
+            result.stdout += "\nPASS: maintenance and owner locks blocked repair and removal\n"
+            with self.assertRaisesRegex(ValueError, "failed uninstall"):
+                S["check_result"](result, "upgrade")
+            result.stdout += "PASS: failed uninstall restored the previous grant, job and service\n"
+            S["check_result"](result, "upgrade")
+        with self.assertRaisesRegex(ValueError, "failed demand start"):
+            S["check_result"](result, "upgrade")
         upgrade += "PASS: failed demand start preserved the owner lock and registration\n"
         for status, passed, failed in [(0, 0, 0), (0, 1, 1), (1, 1, 0), (0, 2, 0), (0, 1, 0)]:
             line = f"test result: ok. {passed} passed; {failed} failed; 0 ignored"

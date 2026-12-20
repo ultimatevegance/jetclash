@@ -61,7 +61,18 @@ fn state(grant: &Grant, installed: &Installation) -> Status {
     if installed.grant.is_none() {
         return Status::NotInstalled;
     }
-    let consent = consent(false);
+    registration(grant, installed, consent(false), || {
+        // SAFETY: the bridge only probes the pinned root Mach service.
+        decode(unsafe { jc_local_connect(grant.service.as_ptr(), 0) })
+    })
+}
+
+fn registration(
+    grant: &Grant,
+    installed: &Installation,
+    consent: Status,
+    probe: impl FnOnce() -> Status,
+) -> Status {
     if installed.registered && consent == Status::ApprovalRequired {
         return consent;
     }
@@ -69,10 +80,7 @@ fn state(grant: &Grant, installed: &Installation) -> Status {
         return Status::NeedsRepair;
     }
     match consent {
-        Status::Ready => {
-            // SAFETY: the bridge only probes the pinned root Mach service.
-            decode(unsafe { jc_local_connect(grant.service.as_ptr(), 0) })
-        }
+        Status::Ready => probe(),
         Status::NotInstalled => Status::NeedsRepair,
         status => status,
     }
@@ -128,23 +136,28 @@ fn bootstrap(action: Action, grant: &Grant) -> Result<String> {
     ))
 }
 
+fn may_prompt(action: Action, current: Status, installed: &Installation) -> bool {
+    match action {
+        Action::OpenSettings => false,
+        Action::Install => current == Status::NotInstalled && installed.grant.is_none(),
+        Action::Repair => {
+            installed.grant.is_some() && matches!(current, Status::NeedsRepair | Status::Ready)
+        }
+        Action::Uninstall => installed.grant.is_some() && current != Status::Busy,
+    }
+}
+
 pub(super) fn manage(action: Action) -> Status {
     let (grant, installed) = match inspect() {
         Ok(pair) => pair,
         Err(status) => return status,
     };
     let current = state(&grant, &installed);
-    match action {
-        Action::OpenSettings if current == Status::ApprovalRequired => return consent(true),
-        Action::OpenSettings => return current,
-        Action::Install if current != Status::NotInstalled => return current,
-        Action::Repair if !matches!(current, Status::NeedsRepair | Status::Ready) => {
-            return current;
-        }
-        Action::Uninstall if installed.grant.is_none() || current == Status::Busy => {
-            return current;
-        }
-        _ => {}
+    if action == Action::OpenSettings && current == Status::ApprovalRequired {
+        return consent(true);
+    }
+    if !may_prompt(action, current, &installed) {
+        return current;
     }
     let Ok(command) = bootstrap(action, &grant) else {
         return Status::Untrusted;
@@ -170,6 +183,42 @@ pub(super) fn manage(action: Action) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoked_background_access_precedes_repair_and_does_not_probe_or_restart_the_job() {
+        let current = Grant {
+            uid: 501,
+            desktop: [1; 20],
+            service: [2; 20],
+            sha256: "a".repeat(64),
+        };
+        let mut next = current.clone();
+        next.desktop[0] ^= 1;
+        let installed = Installation {
+            registered: true,
+            grant: Some(current.clone()),
+        };
+        let no_probe = || panic!("must not demand-start a disabled or obsolete service");
+        for grant in [&current, &next] {
+            let state = registration(grant, &installed, Status::ApprovalRequired, no_probe);
+            assert_eq!(state, Status::ApprovalRequired);
+            for action in [Action::Install, Action::Repair, Action::OpenSettings] {
+                assert!(!may_prompt(action, state, &installed));
+            }
+            assert!(may_prompt(Action::Uninstall, state, &installed));
+        }
+        for status in [Status::Failed, Status::Unsupported, Status::Untrusted] {
+            assert_eq!(registration(&current, &installed, status, no_probe), status);
+            assert!(!may_prompt(Action::Repair, status, &installed));
+        }
+        let stale = registration(&next, &installed, Status::Ready, no_probe);
+        assert_eq!(stale, Status::NeedsRepair);
+        assert!(may_prompt(Action::Repair, stale, &installed));
+        let busy = registration(&current, &installed, Status::Ready, || Status::Busy);
+        assert_eq!(busy, Status::Busy);
+        assert!(!may_prompt(Action::Repair, busy, &installed));
+        assert!(!may_prompt(Action::Uninstall, busy, &installed));
+    }
 
     #[test]
     fn only_closed_operations_and_validated_hashes_reach_the_authorization_sheet() -> Result<()> {
