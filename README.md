@@ -8,7 +8,7 @@ JetClash is a standalone desktop proxy client built with Rust and GPUI. Manage M
 
 ## Release status
 
-**Downloads are paused.** We withdrew the previous build because TUN setup was incomplete. Before publishing another build, we will verify service installation, administrator approval, TUN routing and DNS, and network recovery after stopping or losing the core.
+**Downloads are paused.** We withdrew the previous build because TUN setup was incomplete. Isolated macOS and Windows Server tests now cover service upgrades, routing, DNS and crash recovery. The packaged app still needs interactive approval, cancellation, upgrade and network recovery checks on both desktop platforms.
 
 Developers can [build from source](#build-from-source) with stable [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35). Keep TUN off in development builds.
 
@@ -41,12 +41,13 @@ Screenshots show the native app with synthetic data.
 - **[Port forwarding](docs/port-forwarding.md):** In **Settings → Network → Port forwarding**, add a TCP or UDP forward to a fixed host and port. New and restored entries start paused. Review the target before enabling: any local process can use the listener on `127.0.0.1`. Check [UDP transport compatibility](docs/port-forwarding.md#choosing-a-udp-proxy) when selecting a node. [UDP on macOS](docs/port-forwarding.md#udp-on-macos) requires a supported proxy over TCP or a direct native IPv6 address.
 - **Backups:** New local and WebDAV archives omit the app’s controller secret. Restoring keeps the current computer’s secret. Keep archives private: they still contain subscription links, proxy credentials and original YAML.
 - **Access:** The controller secret authenticates Mihomo API calls. It does not restrict access to the proxy listener or local forwards.
-- **TUN (pending system tests):** Run JetClash as a standard user. Approve installation of the JetClash service, then confirm routing separately from **Overview**, the tray or a shortcut. During a TUN session on macOS and Windows, the service runs the bundled Mihomo with system privileges. The adapter, routes and DNS can affect other users of the computer.
+- **TUN (pending desktop acceptance):** Run JetClash as a standard user. Approve installation of the JetClash service, then confirm routing separately from **Overview**, the tray or a shortcut. During a TUN session on macOS and Windows, the service runs the bundled Mihomo with system privileges. The adapter, routes and DNS can affect other users of the computer.
   - **Settings → Network → JetClash TUN service → Check** shows available setup, repair or removal actions. Stopping the core ends the session. Authorization stays in place until revoked. Starting the core again leaves TUN off.
+  - **TUN status unknown:** Choose **Retry TUN cleanup** in Overview or the tray. A ready service alone cannot confirm cleanup. After recovery, choose **Start core** to resume ordinary proxy mode. If the warning persists, keep the app and recovery record in place and check the system proxy, routes and DNS before updating or removing JetClash.
   - **Profiles:** Use trusted profiles. For a file or HTTPS proxy provider, refresh the cache in ordinary proxy mode first. JetClash checks the nodes before handing them to the service. Encrypted providers and providers with a separate download proxy need ordinary mode.
   - **macOS 13+:** Place the app at `/Applications/JetClash.app`. The default build is locally signed without Apple notarization. Check the download source and checksum before confirming the first launch in **Privacy & Security**. Approve service installation separately and allow background operation in **Login Items** if prompted. After replacing the app, use **Repair service** to authorize the new build.
   - **Windows x64:** Copy the full verified package into a protected `%ProgramFiles%\JetClash` folder. Approve the service through UAC. Uninstall the service before removing the app.
-  - **Validation:** Interactive approval, routing and recovery still need [isolated system checks](PORTING.md#desktop-and-system-integration).
+  - **Validation:** See [what the virtual machines tested](PORTING.md#desktop-and-system-integration) and the [release checklist](packaging/TUN.md).
 
 ## Build from source
 

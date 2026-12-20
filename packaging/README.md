@@ -273,9 +273,16 @@ recovery, repair and removal in isolated test environments on the target OSes.
    manually on the candidate branch. Choose `check` for native tests or
    `package` to also build, verify, smoke-test and hash each package on
    its runner. Neither mode uploads packages. `assemble` additionally retains
-   CI artifacts for seven days. The separate `service` scope tests installation
-   on disposable hosted VMs with an isolated client and no TUN activation.
-   Manual runs cannot publish a release.
+   CI artifacts for seven days. Manual runs cannot publish a release.
+
+   The [isolated VM checks](TUN.md) use existing administrator rights and
+   publish no artifacts. `service` tests upgrades and recovery with TUN off.
+   `adapter`, `resolver` and `desktop` route only synthetic ranges. `resolver`
+   also tests system DNS. Only `takeover` may replace VM default routes; it
+   requires the independent `vm_default_route` checkbox. Leave that checkbox
+   clear for every other scope. Check the restored network baseline on all
+   three guests. Record interactive approval, denial and final-package testing
+   separately, including the exact commit and SHA-256 of each distribution.
 2. After approval, pin the new version in the workflow's tag filter and
    publisher `RELEASE_REF`, rerun the checks, then tag the tested commit.
    Only that tag push triggers publication. The tag must point to the exact
