@@ -10,9 +10,10 @@ BASE = "https://ultimatevegance.github.io/jetclash/"
 REPO = "https://github.com/ultimatevegance/jetclash"
 VERSION = "v0.0.1"
 KEYS = """language theme system light dark download help title intro mac other
-home profiles proxies connections zoom close packages requirements signing
+home profiles proxies connections impact zoom close
+scenario before after guide packages requirements signing
 windows_runtime linux_runtime
-start setup service supply difference controls privacy local""".split()
+start setup service supply difference controls profile choices privacy local""".split()
 
 
 def pages():

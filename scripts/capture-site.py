@@ -3,13 +3,16 @@
 
 Place a trusted ui-driver build in target/site-capture/driver before running.
 Use --preview for a short layout check without publishing any assets.
+--overview and --impact select just one page. All traffic ends at local fixtures.
 """
 import base64
 import contextlib
+import hashlib
 import http.server
 import importlib.util
 import json
 import math
+import mmap
 import os
 from pathlib import Path
 import socket
@@ -36,6 +39,8 @@ CITIES = ["🇯🇵 Tokyo", "🇭🇰 Hong Kong", "🇸🇬 Singapore", "🇰�
 HOSTS = [name + ".test" for name in
          "sync.atlas video.orbit api.studio images.lens git.forge music.wave "
          "docs.paper cdn.motion chat.team files.vault live.radio mail.post".split()]
+REVIEW_HOSTS = ("api.example.invalid", "git.example.invalid", "assets.example.invalid",
+                "archive.forge.test", "docs.studio.test", "cdn.team.test")
 
 
 class Plans(ui.Profiles):
@@ -75,7 +80,12 @@ class Node(ui.Echo):
                 return
             port, = struct.unpack("!H", ui.read_exact(s, 2))
             s.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
-            if host in HOSTS and port == 443:
+            if host in REVIEW_HOSTS and port == 443:
+                # Keep these exact synthetic connections open across the reload.
+                s.settimeout(45)
+                while data := s.recv(32):
+                    s.sendall(data)
+            elif host in HOSTS and port == 443:
                 super().handle()
             elif host == ui.LOCAL and port == self.server.probe:
                 while s.recv(4096):
@@ -110,15 +120,26 @@ def fixture(stack):
     return url, plans.payload.decode()
 
 
-def seed(home, url, yaml):
+def seed(home, url, yaml, review=None):
+    if review:
+        config = json.loads(yaml)
+        config["rules"] = ["MATCH,Global"]
+        yaml = json.dumps(config, ensure_ascii=False)
     profiles = [dict(id=str(uuid.uuid4()), name=plan[0], updated=int(time.time()), yaml=yaml,
                      source=dict(url=f"{url}/plan/{i}", interval=720, timeout_secs=10))
                 for i, plan in enumerate(PLANS)]
+    if review:
+        old = "api.example.invalid\narchive.forge.test\n"
+        profiles[0]["rule_library"] = [dict(
+            snapshot=dict(source="github", downloaded=int(time.time()) - 86400,
+                          sha256=hashlib.sha256(old.encode()).hexdigest(), body=old),
+            enabled=True, placement="first", target="Workspace")]
     with socket.socket() as sock:
         sock.bind((ui.LOCAL, 0))
         mixed = sock.getsockname()[1]
-    preferences = dict(appearance="dark", design_theme="mouve", accent="8451C9", test_url=url + "/probe",
+    preferences = dict(appearance=review or "dark", design_theme="mouve", accent="8451C9", test_url=url + "/probe",
                        test_sites=[], live_interval_ms=500, pause_on_blur=False,
+                       hotkeys_enabled=False, check_app_on_launch=False, auto_check_update=False,
                        connection_secondary="rule",
                        connection_columns="host chains ulSpeed dlSpeed upload download time".split())
     state = dict(format=1, profiles=profiles, active=profiles[0]["id"], preferences=preferences,
@@ -127,8 +148,17 @@ def seed(home, url, yaml):
     return mixed
 
 
+def connect(s, host):
+    host = host.encode()
+    s.sendall(b"\x05\x01\x00")
+    assert ui.read_exact(s, 2) == b"\x05\x00"
+    s.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + struct.pack("!H", 443))
+    reply = ui.read_exact(s, 4)
+    assert reply[:2] == b"\x05\x00", reply
+    ui.read_exact(s, 6 if reply[3] == 1 else 18)
+
+
 def stream(index, mixed, start, stop, table):
-    host = HOSTS[index].encode()
     while not stop.is_set():
         def active(t):
             if table.is_set():
@@ -138,12 +168,7 @@ def stream(index, mixed, start, stop, table):
             stop.wait(.15)
             continue
         with socket.create_connection((ui.LOCAL, mixed), timeout=4) as s:
-            s.sendall(b"\x05\x01\x00")
-            assert ui.read_exact(s, 2) == b"\x05\x00"
-            s.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + struct.pack("!H", 443))
-            reply = ui.read_exact(s, 4)
-            assert reply[:2] == b"\x05\x00", reply
-            ui.read_exact(s, 6 if reply[3] == 1 else 18)
+            connect(s, HOSTS[index])
             while not stop.is_set():
                 t = time.monotonic() - start
                 if not active(t):
@@ -157,7 +182,8 @@ def stream(index, mixed, start, stop, table):
 
 
 def capture(app, page, theme, lang, preview):
-    app.click(page)
+    if page != "impact":
+        app.click(page)
     app.run("wait 350")
     app.dismiss()
     name = f"{page}-{theme}-{lang}"
@@ -172,7 +198,52 @@ def capture(app, page, theme, lang, preview):
     print(name, flush=True)
 
 
-def shoot(app, mixed, lang, preview):
+def comparison(app, mixed, lang, theme, preview):
+    app.run("resize 1192 771")
+    app.wait_visible("quick-switch", 12)
+    app.click("rules")
+    app.click("rule-tab-2")
+    app.click("library-category-1")
+    app.click("library-github")
+    app.wait_visible("library-download")
+    app.click("library-download")
+    app.wait_visible("library-compare")
+    with contextlib.ExitStack() as live:
+        def open_targets(hosts):
+            for host in hosts:
+                s = live.enter_context(socket.create_connection((ui.LOCAL, mixed), timeout=4))
+                connect(s, host)
+                s.sendall(b"sample")
+                assert ui.read_exact(s, 6) == b"sample"
+
+        open_targets(REVIEW_HOSTS)
+        app.click("library-compare")
+        app.wait_visible("impact-apply")
+        app.click("impact-apply")
+        app.wait_visible("submit")
+        app.save()
+        app.wait_visible("impact-undo")
+        binding, = json.loads(app.state.read_text())["profiles"][0]["rule_library"]
+        assert binding["snapshot"]["body"].encode() == ui.RULE_FIXTURE
+        assert binding["target"] == "Workspace"
+        open_targets(REVIEW_HOSTS[:-1])
+        app.click("impact-read")
+        app.wait_visible("impact-undo")
+        app.click("impact-copy")
+        assert app.wait_visible("driver-clipboard")["label"] == (
+            "Rule list comparison\nBaseline: 6 connections, 6 targets\n"
+            "Membership (targets): added 2, removed 1, retained 1, outside 2, unknown 0\n"
+            "New trackers for baseline targets: 5\n"
+            "Routes (targets): changed 4, same 1, mixed 0, old only 1, none 0, unknown 0\n"
+            "Matches (targets): this list 3, other rules 2, both 0\n")
+        app.dismiss()
+        capture(app, "impact", theme, lang, preview)
+
+
+def shoot(app, mixed, lang, preview, overview=False):
+    # Window restoration can override the driver's initial size on macOS.
+    # Keep the published gallery at a single aspect ratio across languages.
+    app.run("resize 1192 771")
     app.click("profiles")
     app.click("update-all")
     app.run("wait 2000")
@@ -191,12 +262,12 @@ def shoot(app, mixed, lang, preview):
         jobs = [pool.submit(stream, i, mixed, start, stop, table) for i in range(len(HOSTS))]
         try:
             app.run("wait 3500" if preview else "wait 66500")
-            for theme in (["dark"] if preview else ["dark", "light"]):
+            for theme in (["dark"] if preview and not overview else ["dark", "light"]):
                 if theme == "light":
                     app.appearance()
                     app.click("appearance-light")
                     app.run("wait 450")
-                for page in ("home", "profiles", "proxies", "connections"):
+                for page in (("home",) if overview else ("home", "profiles", "proxies", "connections")):
                     if page == "proxies":
                         table.set()
                     capture(app, page, theme, lang, preview)
@@ -208,16 +279,31 @@ def shoot(app, mixed, lang, preview):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions are required")
     for key in list(os.environ):
         if key.lower().endswith("_proxy"):
             del os.environ[key]
     os.environ["NO_PROXY"] = "*"
+    WORK.mkdir(exist_ok=True, parents=True)
     SHOTS.mkdir(exist_ok=True, parents=True)
+    executable = ui.BINARY if os.environ.get("JETCLASH_UI_BINARY") else WORK / "driver"
+    with executable.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        for marker in (b"driver-clipboard", ui.RULE_FIXTURE, b"GPUI_KIT_DRIVER_SIZE"):
+            if image.find(marker) < 0:
+                raise SystemExit("A current offline driver with in-memory clipboard is required")
     with contextlib.ExitStack() as stack:
         plans = fixture(stack)
         preview = "--preview" in sys.argv
         for lang in (["zh"] if "--zh-only" in sys.argv else ["en"] if preview else ["en", "zh"]):
-            home = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=WORK)))
-            mixed = seed(home, *plans)
-            with ui.Driver(home, "zh-CN" if lang == "zh" else "en", WORK, WORK / "driver") as app:
-                shoot(app, mixed, lang, preview)
+            modes = [] if "--impact" in sys.argv else [None]
+            if "--overview" not in sys.argv:
+                modes.extend(["dark"] if preview else ["dark", "light"])
+            for theme in modes:
+                home = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=WORK)))
+                mixed = seed(home, *plans, review=theme)
+                with ui.Driver(home, "zh-CN" if lang == "zh" else "en", WORK, executable) as app:
+                    if theme:
+                        comparison(app, mixed, lang, theme, preview)
+                    else:
+                        shoot(app, mixed, lang, preview, "--overview" in sys.argv)

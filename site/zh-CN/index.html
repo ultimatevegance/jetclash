@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — 流量走哪条路，由你决定</title>
-<meta name="description" content="原生桌面代理客户端。导入自己的订阅，切换节点，查看每条连接命中了哪条规则。">
+<meta name="description" content="原生桌面代理客户端。切换节点，对比规则列表，查看新连接走哪条路。">
 <meta property="og:title" content="JetClash — 流量走哪条路，由你决定">
-<meta property="og:description" content="原生桌面代理客户端。导入自己的订阅，切换节点，查看每条连接命中了哪条规则。">
+<meta property="og:description" content="原生桌面代理客户端。切换节点，对比规则列表，查看新连接走哪条路。">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-zh.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/zh-CN/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/zh-CN/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>流量走哪条路，由你决定</h1>
-    <p>原生桌面代理客户端。导入自己的订阅，切换节点，查看每条连接命中了哪条规则。</p>
+    <p>原生桌面代理客户端。切换节点，对比规则列表，查看新连接走哪条路。</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">配置</button>
       <button data-shot="proxies" aria-pressed="false">节点</button>
       <button data-shot="connections" aria-pressed="false">连接</button>
+      <button data-shot="impact" aria-pressed="false">规则对比</button>
     </div>
     <button disabled class="frame" aria-label="放大截图" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>更新规则列表会有哪些变化？</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">规则库指南 ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>更新 GitHub 上的规则列表前，先看看当前连接的哪些目标地址会被加入或移出列表。排在前面的规则仍可能优先生效。</li>
+        <li>应用更新后，新建一条连接。对比命中的规则和途经的每个节点，也可以撤销更改，或只分享变更数量。</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        规则对比 <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>下载客户端</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>如何开始使用？</summary><p>导入可信的配置文件或订阅。如果内核尚未运行，先启动内核，再选择节点。将应用的代理指向本地端口；如果应用遵循系统代理设置，也可以开启系统代理。</p></details>
       <details><summary>包含订阅吗？</summary><p>JetClash 管理你自己的配置，不提供订阅或代理节点。</p></details>
-      <details><summary>系统代理和 TUN 有什么区别？</summary><p>系统代理只影响遵循该设置的应用。TUN 通过虚拟网卡路由流量，各平台均需要系统权限。macOS 还需要另行安装兼容的可信服务。Windows 上，JetClash 对服务的操作仅限于检查状态。</p></details>
+      <details><summary>系统代理和 TUN 有什么区别？</summary><p>系统代理只影响遵循该设置的应用。TUN 通过虚拟网卡路由流量，各平台均需要系统权限。JetClash 未附带经过验证的服务。在 macOS 上使用 TUN 需另行安装兼容的可信服务，建议使用本地模式并关闭 TUN。在 Windows 上，JetClash 仅支持服务诊断。</p></details>
+      <details><summary>每份配置可以单独设置什么？</summary><p>每份配置都能单独保存节点选择和 DNS 覆写设置。在“概览”中，沿着选中的策略组逐层查看子组的选择。</p></details>
       <details><summary>网站会保存哪些信息？</summary><p>语言和外观偏好仅保存在当前浏览器中。本站不跟踪访问行为，也不使用统计分析工具。</p></details>
     </div>
   </section>

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — Tu tráfico, tus rutas.</title>
-<meta name="description" content="Un cliente proxy nativo para escritorio. Importa tus suscripciones, cambia de proxy y consulta qué regla se aplica a cada conexión.">
+<meta name="description" content="Un cliente proxy nativo para escritorio. Cambia de proxy, compara listas de reglas y comprueba qué ruta siguen las nuevas conexiones.">
 <meta property="og:title" content="JetClash — Tu tráfico, tus rutas.">
-<meta property="og:description" content="Un cliente proxy nativo para escritorio. Importa tus suscripciones, cambia de proxy y consulta qué regla se aplica a cada conexión.">
+<meta property="og:description" content="Un cliente proxy nativo para escritorio. Cambia de proxy, compara listas de reglas y comprueba qué ruta siguen las nuevas conexiones.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/es/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/es/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>Tu tráfico, tus rutas.</h1>
-    <p>Un cliente proxy nativo para escritorio. Importa tus suscripciones, cambia de proxy y consulta qué regla se aplica a cada conexión.</p>
+    <p>Un cliente proxy nativo para escritorio. Cambia de proxy, compara listas de reglas y comprueba qué ruta siguen las nuevas conexiones.</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">Perfiles</button>
       <button data-shot="proxies" aria-pressed="false">Proxies</button>
       <button data-shot="connections" aria-pressed="false">Conexiones</button>
+      <button data-shot="impact" aria-pressed="false">Cambios de reglas</button>
     </div>
     <button disabled class="frame" aria-label="Ampliar captura" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>¿Qué cambia al actualizar una lista de reglas?</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">Guía de la biblioteca de reglas ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>Antes de actualizar una lista de reglas de GitHub, consulta qué destinos de las conexiones activas entran o salen de la lista. Las reglas anteriores pueden seguir teniendo prioridad.</li>
+        <li>Abre una conexión nueva tras aplicar la actualización. Compara la regla aplicada y cada proxy de la ruta, deshaz el cambio o comparte solo las cifras.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        Cambios de reglas <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>Descargas</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>¿Cómo empiezo?</summary><p>Importa un perfil o una suscripción de confianza, inicia el núcleo si es necesario y elige un proxy. Configura tu aplicación para usar el puerto local o activa el proxy del sistema si es compatible.</p></details>
       <details><summary>¿Incluye suscripciones?</summary><p>JetClash gestiona tus propios perfiles. No ofrece suscripciones ni servidores proxy.</p></details>
-      <details><summary>¿Qué diferencia hay entre el proxy del sistema y TUN?</summary><p>Solo las aplicaciones que respetan la configuración del sistema usan ese proxy. TUN dirige el tráfico por una interfaz de red virtual y requiere privilegios del sistema en todas las plataformas. En macOS también debes instalar por separado un servicio compatible y de confianza. En Windows, JetClash solo puede consultar el estado del servicio.</p></details>
+      <details><summary>¿Qué diferencia hay entre el proxy del sistema y TUN?</summary><p>Solo las aplicaciones que respetan la configuración del sistema usan ese proxy. TUN dirige el tráfico por una interfaz de red virtual y requiere privilegios del sistema en todas las plataformas. JetClash no incluye ningún servicio validado. En macOS, TUN requiere instalar por separado un servicio compatible y de confianza. Recomendamos usar el modo local con TUN desactivado en macOS. En Windows, JetClash solo permite diagnosticar el servicio.</p></details>
+      <details><summary>¿Qué puedo configurar en cada perfil?</summary><p>Guarda por separado los proxies elegidos y los ajustes de DNS que sustituyen a los predeterminados en cada perfil. En Resumen, sigue el grupo seleccionado para ver las opciones elegidas en cada subgrupo.</p></details>
       <details><summary>¿Qué guarda este sitio?</summary><p>Tus preferencias de idioma y apariencia se guardan solo en este navegador. El sitio no utiliza herramientas de seguimiento ni de análisis.</p></details>
     </div>
   </section>

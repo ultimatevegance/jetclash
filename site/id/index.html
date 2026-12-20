@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — Tentukan rute lalu lintas Anda.</title>
-<meta name="description" content="Klien proksi natif untuk desktop. Impor langganan, ganti proksi, dan lihat aturan yang berlaku untuk setiap koneksi.">
+<meta name="description" content="Klien proksi natif untuk desktop. Ganti proksi, bandingkan daftar aturan, dan periksa rute yang dilalui koneksi baru.">
 <meta property="og:title" content="JetClash — Tentukan rute lalu lintas Anda.">
-<meta property="og:description" content="Klien proksi natif untuk desktop. Impor langganan, ganti proksi, dan lihat aturan yang berlaku untuk setiap koneksi.">
+<meta property="og:description" content="Klien proksi natif untuk desktop. Ganti proksi, bandingkan daftar aturan, dan periksa rute yang dilalui koneksi baru.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/id/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/id/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>Tentukan rute lalu lintas Anda.</h1>
-    <p>Klien proksi natif untuk desktop. Impor langganan, ganti proksi, dan lihat aturan yang berlaku untuk setiap koneksi.</p>
+    <p>Klien proksi natif untuk desktop. Ganti proksi, bandingkan daftar aturan, dan periksa rute yang dilalui koneksi baru.</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">Profil</button>
       <button data-shot="proxies" aria-pressed="false">Proksi</button>
       <button data-shot="connections" aria-pressed="false">Koneksi</button>
+      <button data-shot="impact" aria-pressed="false">Perubahan aturan</button>
     </div>
     <button disabled class="frame" aria-label="Perbesar tangkapan layar" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>Apa yang berubah saat daftar aturan diperbarui?</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">Panduan pustaka aturan ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>Sebelum memperbarui daftar aturan dari GitHub, lihat tujuan koneksi aktif yang akan masuk atau keluar dari daftar. Aturan di urutan sebelumnya masih bisa diprioritaskan.</li>
+        <li>Buka koneksi baru setelah menerapkan pembaruan. Bandingkan aturan yang cocok dan setiap proksi yang dilalui, batalkan perubahan, atau bagikan jumlahnya saja.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        Perubahan aturan <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>Unduhan</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>Bagaimana cara memulai?</summary><p>Impor profil atau langganan tepercaya, jalankan inti jika perlu, lalu pilih proksi. Arahkan proksi aplikasi ke porta lokal atau aktifkan proksi sistem jika didukung aplikasi.</p></details>
       <details><summary>Apakah sudah termasuk langganan?</summary><p>JetClash mengelola profil milik Anda. JetClash tidak menyediakan langganan atau server proksi.</p></details>
-      <details><summary>Apa perbedaan proksi sistem dan TUN?</summary><p>Hanya aplikasi yang mengikuti pengaturan proksi sistem yang menggunakan proksi tersebut. TUN mengarahkan lalu lintas melalui antarmuka jaringan virtual dan memerlukan hak akses sistem di semua platform. Di macOS, Anda juga perlu memasang layanan tepercaya yang kompatibel secara terpisah. Di Windows, JetClash hanya dapat memeriksa status layanan.</p></details>
+      <details><summary>Apa perbedaan proksi sistem dan TUN?</summary><p>Proksi sistem hanya berlaku untuk aplikasi yang mengikuti pengaturannya. TUN mengarahkan lalu lintas melalui antarmuka jaringan virtual dan memerlukan hak akses sistem di semua platform. JetClash tidak menyertakan layanan yang sudah divalidasi. Di macOS, TUN memerlukan layanan tepercaya yang kompatibel dan dipasang terpisah. Kami menyarankan mode lokal dengan TUN nonaktif di macOS. Di Windows, JetClash hanya mendukung diagnostik layanan.</p></details>
+      <details><summary>Apa yang bisa saya atur untuk tiap profil?</summary><p>Simpan pilihan proksi dan pengaturan pengganti DNS secara terpisah untuk tiap profil. Di Ringkasan, telusuri grup yang dipilih untuk melihat pilihan di setiap subgrup.</p></details>
       <details><summary>Apa yang disimpan situs ini?</summary><p>Pilihan bahasa dan tampilan hanya disimpan di peramban ini. Situs ini tidak menggunakan pelacakan atau analitik.</p></details>
     </div>
   </section>

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — Your traffic, your routes.</title>
-<meta name="description" content="A native desktop proxy client. Import your subscriptions, switch proxies and see which rule each connection follows.">
+<meta name="description" content="A native desktop proxy client. Switch proxies, compare rule lists and check which route new connections take.">
 <meta property="og:title" content="JetClash — Your traffic, your routes.">
-<meta property="og:description" content="A native desktop proxy client. Import your subscriptions, switch proxies and see which rule each connection follows.">
+<meta property="og:description" content="A native desktop proxy client. Switch proxies, compare rule lists and check which route new connections take.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/en/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/en/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="./assets/jetclash.png">
 <script src="./assets/preferences.js"></script>
 <link rel="stylesheet" href="./assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="./assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>Your traffic, your routes.</h1>
-    <p>A native desktop proxy client. Import your subscriptions, switch proxies and see which rule each connection follows.</p>
+    <p>A native desktop proxy client. Switch proxies, compare rule lists and check which route new connections take.</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">Profiles</button>
       <button data-shot="proxies" aria-pressed="false">Proxies</button>
       <button data-shot="connections" aria-pressed="false">Connections</button>
+      <button data-shot="impact" aria-pressed="false">Rule changes</button>
     </div>
     <button disabled class="frame" aria-label="Enlarge screenshot" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>What changes when a rule list updates?</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">Rule library guide ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>Before updating a GitHub rule list, see which active destinations enter or leave the list. Earlier rules can still take priority.</li>
+        <li>Open a new connection after applying the update. Compare the matched rule and every proxy hop, undo the change or share just the counts.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        Rule changes <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>Downloads</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>How do I get started?</summary><p>Import a trusted profile or subscription, start the core if needed, then select a proxy. To route an app through JetClash, point it at the local port or enable the system proxy if the app supports it.</p></details>
       <details><summary>Are subscriptions included?</summary><p>JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.</p></details>
-      <details><summary>How does the system proxy differ from TUN?</summary><p>Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires system privileges on all platforms. macOS also requires a compatible trusted service, installed separately. On Windows, JetClash can check service status only.</p></details>
+      <details><summary>How does the system proxy differ from TUN?</summary><p>Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires system privileges on all platforms. JetClash bundles no validated service. On macOS, TUN needs a compatible, trusted service installed separately. We recommend local mode with TUN off. On Windows, JetClash supports service diagnostics only.</p></details>
+      <details><summary>What can I set per profile?</summary><p>Keep proxy selections and DNS overrides separate for each profile. In Overview, follow the selected group to its nested choices.</p></details>
       <details><summary>What does this site store?</summary><p>Your language and appearance choices stay in this browser. This site uses no tracking or analytics.</p></details>
     </div>
   </section>

@@ -42,6 +42,12 @@
       render();
     };
   }
+  document.querySelector(".show-impact").onclick = () => {
+    const impact = document.querySelector('[data-shot="impact"]');
+    impact.click();
+    impact.focus({ preventScroll: true });
+    document.querySelector(".preview").scrollIntoView({ block: "start" });
+  };
   const frame = document.querySelector(".frame");
   frame.disabled = false;
   frame.onclick = () => {

@@ -16,7 +16,7 @@ build = run_path(str(Path(__file__).with_name("build-site.py")))
 SITE = build["SITE"]
 BASE = build["BASE"]
 LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
-SHOTS = "home profiles proxies connections".split()
+SHOTS = "home profiles proxies connections impact".split()
 DOWNLOAD = "https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/"
 FILES = {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip",
          "JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip",
@@ -40,6 +40,9 @@ class Page(HTMLParser):
         assert self.tags[0][1]["lang"] == lang
         assert self.tags[0][1]["dir"] == ("rtl" if lang in ("ar", "fa") else "ltr")
         assert [a["data-shot"] for _, a in self.tags if "data-shot" in a] == SHOTS
+        assert "rule-changes" in ids and sum(tag == "details" for tag, _ in self.tags) == 5
+        assert [a["href"] for tag, a in self.tags if tag == "a" and "rule-library" in a["href"]] == [
+            build["REPO"] + "/blob/v0.0.1/docs/rule-library.md"]
         assert [a["href"] for t, a in self.tags if a.get("rel") == "canonical"] == [BASE + lang + "/"]
         assert {a["hreflang"]: a["href"] for t, a in self.tags if "hreflang" in a} == {
             "x-default": BASE, **{code: BASE + code + "/" for code in LANGS}}
@@ -79,11 +82,20 @@ def static():
         for text in ("v0.0.1", "Mihomo v1.19.35", "x86-64-v2", "Visual C++ v14", "x64",
                      "glibc 2.38", "TUN", "Rust", "GPUI"):
             assert text in html
+    shots = set()
     for view in SHOTS:
         for mode in ("dark", "light"):
             for lang in ("en", "zh"):
                 path = SITE / "assets/shots" / f"{view}-{mode}-{lang}.webp"
-                assert path.read_bytes()[8:12] == b"WEBP", path
+                image = path.read_bytes()
+                assert image[:4] == b"RIFF" and image[8:16] == b"WEBPVP8 ", path
+                assert int.from_bytes(image[4:8], "little") == len(image) - 8, path
+                assert image[23:26] == b"\x9d\x01\x2a", path
+                assert int.from_bytes(image[26:28], "little") == 2384, path
+                assert int.from_bytes(image[28:30], "little") == 1542, path
+                shots.add(path)
+    assert len(shots) == 20 and shots == set((SITE / "assets/shots").iterdir())
+    assert len({path.read_bytes() for path in shots}) == len(shots)
     for file in SITE.rglob("*"):
         assert not file.is_symlink() and (file.is_dir() or file.stat().st_size), file
     print("Static pages, release links and screenshot inventory OK")
@@ -165,6 +177,11 @@ def browser(screens, axe):
                 page.click(f'[data-shot="{view}"]')
                 page.wait_for_function("s => document.querySelector('.frame img').currentSrc.endsWith(s)",
                                        arg=f"{view}-dark-{shot}.webp")
+            page.click('[data-shot="home"]')
+            page.click(".show-impact")
+            assert page.evaluate("""document.activeElement.matches('[data-shot="impact"][aria-pressed="true"]')""")
+            page.wait_for_function("s => document.querySelector('.frame img').currentSrc.endsWith(s)",
+                                   arg=f"impact-dark-{shot}.webp")
             page.focus(".frame")
             page.keyboard.press("Enter")
             page.locator("dialog img").evaluate("img => img.decode()")
@@ -193,6 +210,8 @@ def browser(screens, axe):
         fallback.click('.fallback a[lang="tt"]')
         fallback.wait_for_url(base + "tt/")
         assert fallback.locator("h1").is_visible()
+        assert not fallback.locator(".show-impact").is_visible()
+        assert fallback.locator("#rule-changes a").is_visible()
         chrome.close()
         server.shutdown()
     assert not errors, errors

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — 通信の経路を、自分で選ぶ</title>
-<meta name="description" content="デスクトップ向けのネイティブプロキシクライアント。サブスクリプションを取り込み、プロキシを切り替え、接続ごとに適用されたルールを確認できます。">
+<meta name="description" content="デスクトップ向けのネイティブプロキシクライアント。プロキシの切り替えやルールリストの比較、新しい接続の経路の確認ができます。">
 <meta property="og:title" content="JetClash — 通信の経路を、自分で選ぶ">
-<meta property="og:description" content="デスクトップ向けのネイティブプロキシクライアント。サブスクリプションを取り込み、プロキシを切り替え、接続ごとに適用されたルールを確認できます。">
+<meta property="og:description" content="デスクトップ向けのネイティブプロキシクライアント。プロキシの切り替えやルールリストの比較、新しい接続の経路の確認ができます。">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/ja/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/ja/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>通信の経路を、自分で選ぶ</h1>
-    <p>デスクトップ向けのネイティブプロキシクライアント。サブスクリプションを取り込み、プロキシを切り替え、接続ごとに適用されたルールを確認できます。</p>
+    <p>デスクトップ向けのネイティブプロキシクライアント。プロキシの切り替えやルールリストの比較、新しい接続の経路の確認ができます。</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">プロファイル</button>
       <button data-shot="proxies" aria-pressed="false">プロキシ</button>
       <button data-shot="connections" aria-pressed="false">接続</button>
+      <button data-shot="impact" aria-pressed="false">ルールの差分</button>
     </div>
     <button disabled class="frame" aria-label="画面を拡大" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>ルールリストを更新すると何が変わりますか？</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">ルールライブラリガイド ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>GitHub のルールリストを更新する前に、現在の接続先のうち、リストに追加されるものと除外されるものを確認できます。上位のルールが優先される場合もあります。</li>
+        <li>更新を適用したら、新しい接続を開始します。適用されたルールと経由した各プロキシを比較し、変更を元に戻したり、件数だけを共有したりできます。</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        ルールの差分 <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>ダウンロード</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>最初に何をすればいいですか？</summary><p>信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。アプリのプロキシにローカルポートを指定するか、対応アプリの場合はシステムプロキシを有効にします。</p></details>
       <details><summary>サブスクリプションは付属しますか？</summary><p>JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。</p></details>
-      <details><summary>システムプロキシと TUN の違いは？</summary><p>システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送し、どの OS でもシステム権限が必要です。macOS では互換性のある信頼できるサービスを別途インストールする必要があります。Windows で JetClash がサービスに対して行えるのは状態の確認のみです。</p></details>
+      <details><summary>システムプロキシと TUN の違いは？</summary><p>システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送し、どの OS でもシステム権限が必要です。JetClash に検証済みのサービスは付属しません。macOS で TUN を使うには、互換性のある信頼できるサービスを別途インストールする必要があります。TUN をオフにしてローカルモードでの利用をおすすめします。Windows ではサービスの診断のみ可能です。</p></details>
+      <details><summary>プロファイルごとに何を設定できますか？</summary><p>プロキシの選択と DNS の上書き設定をプロファイルごとに保存できます。「概要」では、選択中のグループから下位グループをたどり、各階層の選択内容を確認できます。</p></details>
       <details><summary>このサイトは何を保存しますか？</summary><p>言語と外観の設定をこのブラウザにのみ保存します。追跡やアクセス解析は行いません。</p></details>
     </div>
   </section>

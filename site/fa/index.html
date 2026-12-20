@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — مسیر ترافیکتان را انتخاب کنید</title>
-<meta name="description" content="کلاینت بومی پراکسی برای دسکتاپ. اشتراک‌هایتان را وارد کنید، پراکسی را تغییر دهید و ببینید هر اتصال از کدام قانون پیروی می‌کند.">
+<meta name="description" content="کلاینت بومی پراکسی برای دسکتاپ. پراکسی را عوض کنید، فهرست‌های قوانین را مقایسه کنید و ببینید اتصال‌های جدید از چه مسیری می‌گذرند.">
 <meta property="og:title" content="JetClash — مسیر ترافیکتان را انتخاب کنید">
-<meta property="og:description" content="کلاینت بومی پراکسی برای دسکتاپ. اشتراک‌هایتان را وارد کنید، پراکسی را تغییر دهید و ببینید هر اتصال از کدام قانون پیروی می‌کند.">
+<meta property="og:description" content="کلاینت بومی پراکسی برای دسکتاپ. پراکسی را عوض کنید، فهرست‌های قوانین را مقایسه کنید و ببینید اتصال‌های جدید از چه مسیری می‌گذرند.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/fa/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/fa/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>مسیر ترافیکتان را انتخاب کنید</h1>
-    <p>کلاینت بومی پراکسی برای دسکتاپ. اشتراک‌هایتان را وارد کنید، پراکسی را تغییر دهید و ببینید هر اتصال از کدام قانون پیروی می‌کند.</p>
+    <p>کلاینت بومی پراکسی برای دسکتاپ. پراکسی را عوض کنید، فهرست‌های قوانین را مقایسه کنید و ببینید اتصال‌های جدید از چه مسیری می‌گذرند.</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">پروفایل‌ها</button>
       <button data-shot="proxies" aria-pressed="false">پراکسی‌ها</button>
       <button data-shot="connections" aria-pressed="false">اتصال‌ها</button>
+      <button data-shot="impact" aria-pressed="false">تغییرات قوانین</button>
     </div>
     <button disabled class="frame" aria-label="بزرگ‌نمایی تصویر" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>با به‌روزرسانی فهرست قوانین چه چیزی تغییر می‌کند؟</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">راهنمای کتابخانهٔ قوانین ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>پیش از به‌روزرسانی فهرست قوانین از GitHub، ببینید کدام مقصدهای اتصال‌های فعال به فهرست اضافه یا از آن حذف می‌شوند. قوانین قبلی ممکن است همچنان اولویت داشته باشند.</li>
+        <li>پس از اعمال به‌روزرسانی، اتصال جدیدی برقرار کنید. قانون اعمال‌شده و تک‌تک پراکسی‌های مسیر را مقایسه کنید، تغییر را لغو کنید یا فقط تعداد موارد را به اشتراک بگذارید.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        تغییرات قوانین <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>دانلودها</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>چطور شروع کنم؟</summary><p>یک پروفایل یا اشتراک معتبر وارد کنید، در صورت نیاز هسته را اجرا کنید و سپس پراکسی را انتخاب کنید. پراکسی برنامه را روی درگاه محلی تنظیم کنید یا اگر برنامه پشتیبانی می‌کند، پراکسی سیستم را روشن کنید.</p></details>
       <details><summary>آیا اشتراک هم ارائه می‌شود؟</summary><p>JetClash پروفایل‌های خودتان را مدیریت می‌کند و اشتراک یا سرور پراکسی ارائه نمی‌دهد.</p></details>
-      <details><summary>تفاوت پراکسی سیستم با TUN چیست؟</summary><p>فقط برنامه‌هایی که از تنظیمات سیستم پیروی می‌کنند از پراکسی سیستم استفاده می‌کنند. TUN ترافیک را از یک رابط شبکهٔ مجازی عبور می‌دهد و در همهٔ سیستم‌عامل‌ها به مجوزهای سیستمی نیاز دارد. در macOS باید یک سرویس سازگار و قابل اعتماد را نیز جداگانه نصب کنید. در Windows قابلیت JetClash برای کار با سرویس به بررسی وضعیت آن محدود است.</p></details>
+      <details><summary>تفاوت پراکسی سیستم با TUN چیست؟</summary><p>پراکسی سیستم فقط روی برنامه‌هایی اثر می‌گذارد که از تنظیمات آن پیروی می‌کنند. TUN ترافیک را از یک رابط شبکهٔ مجازی عبور می‌دهد و در همهٔ سیستم‌عامل‌ها به مجوزهای سیستمی نیاز دارد. همراه JetClash سرویس تأییدشده‌ای ارائه نمی‌شود. برای استفاده از TUN در macOS باید سرویس سازگار و قابل اعتمادی را جداگانه نصب کنید. در macOS توصیه می‌کنیم TUN را خاموش و از حالت محلی استفاده کنید. در Windows فقط عیب‌یابی سرویس امکان‌پذیر است.</p></details>
+      <details><summary>برای هر پروفایل چه تنظیماتی در دسترس است؟</summary><p>پراکسی‌های انتخابی و تنظیمات جایگزین DNS را برای هر پروفایل جداگانه ذخیره کنید. در «نمای کلی»، از گروه انتخاب‌شده شروع کنید و انتخاب‌های هر زیرگروه را دنبال کنید.</p></details>
       <details><summary>این سایت چه چیزی ذخیره می‌کند؟</summary><p>تنظیمات زبان و ظاهر فقط در همین مرورگر ذخیره می‌شوند. این سایت ابزار ردیابی یا تحلیل بازدید ندارد.</p></details>
     </div>
   </section>

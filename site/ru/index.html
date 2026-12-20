@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — Ваш трафик, ваши маршруты.</title>
-<meta name="description" content="Нативный прокси-клиент для компьютера. Импортируйте подписки, меняйте прокси и проверяйте, какое правило сработало для каждого соединения.">
+<meta name="description" content="Нативный прокси-клиент для компьютера. Меняйте прокси, сравнивайте списки правил и проверяйте маршруты новых соединений.">
 <meta property="og:title" content="JetClash — Ваш трафик, ваши маршруты.">
-<meta property="og:description" content="Нативный прокси-клиент для компьютера. Импортируйте подписки, меняйте прокси и проверяйте, какое правило сработало для каждого соединения.">
+<meta property="og:description" content="Нативный прокси-клиент для компьютера. Меняйте прокси, сравнивайте списки правил и проверяйте маршруты новых соединений.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/ru/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/ru/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>Ваш трафик, ваши маршруты.</h1>
-    <p>Нативный прокси-клиент для компьютера. Импортируйте подписки, меняйте прокси и проверяйте, какое правило сработало для каждого соединения.</p>
+    <p>Нативный прокси-клиент для компьютера. Меняйте прокси, сравнивайте списки правил и проверяйте маршруты новых соединений.</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">Профили</button>
       <button data-shot="proxies" aria-pressed="false">Прокси</button>
       <button data-shot="connections" aria-pressed="false">Соединения</button>
+      <button data-shot="impact" aria-pressed="false">Изменения правил</button>
     </div>
     <button disabled class="frame" aria-label="Увеличить снимок экрана" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>Что изменится при обновлении списка правил?</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">Руководство по библиотеке правил ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>Перед обновлением списка правил с GitHub проверьте, какие адреса назначения активных соединений добавятся в список или исчезнут из него. Правила выше по списку по-прежнему могут иметь приоритет.</li>
+        <li>После обновления откройте новое соединение. Сравните сработавшее правило и все прокси на маршруте, отмените изменение или поделитесь только числом добавленных и удалённых адресов.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        Изменения правил <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>Загрузки</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>С чего начать?</summary><p>Импортируйте профиль или подписку из надёжного источника, при необходимости запустите ядро и выберите прокси. Укажите локальный порт в настройках прокси вашего приложения или включите системный прокси, если приложение его поддерживает.</p></details>
       <details><summary>Подписки входят в комплект?</summary><p>JetClash управляет вашими профилями и не предоставляет подписки или прокси-серверы.</p></details>
-      <details><summary>Чем системный прокси отличается от TUN?</summary><p>Системный прокси используют лишь приложения, учитывающие настройки системы. TUN направляет трафик через виртуальный сетевой интерфейс и требует системных прав на всех платформах. В macOS нужно отдельно установить совместимую доверенную службу. В Windows JetClash может только проверять состояние службы.</p></details>
+      <details><summary>Чем системный прокси отличается от TUN?</summary><p>Системный прокси используют лишь приложения, учитывающие настройки системы. TUN направляет трафик через виртуальный сетевой интерфейс и требует системных прав на всех платформах. В комплект JetClash не входит проверенная служба. В macOS для TUN нужно отдельно установить совместимую доверенную службу. В этой системе рекомендуем локальный режим с отключённым TUN. В Windows доступна только диагностика службы.</p></details>
+      <details><summary>Что можно настроить для каждого профиля?</summary><p>Для каждого профиля можно отдельно выбрать прокси и переопределить настройки DNS. В разделе «Обзор» пройдите от выбранной группы к вложенным, чтобы увидеть выбор на каждом уровне.</p></details>
       <details><summary>Что сохраняет этот сайт?</summary><p>Язык и оформление сохраняются только в этом браузере. Сайт не использует средства отслеживания и аналитики.</p></details>
     </div>
   </section>

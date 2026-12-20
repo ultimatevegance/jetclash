@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — Dein Datenverkehr, deine Routen.</title>
-<meta name="description" content="Ein nativer Proxy-Client für den Desktop. Importiere Abos, wechsle den Proxy und sieh nach, welche Regel für jede Verbindung gilt.">
+<meta name="description" content="Ein nativer Proxy-Client für den Desktop. Wechsle den Proxy, vergleiche Regellisten und prüfe, welche Route neue Verbindungen nehmen.">
 <meta property="og:title" content="JetClash — Dein Datenverkehr, deine Routen.">
-<meta property="og:description" content="Ein nativer Proxy-Client für den Desktop. Importiere Abos, wechsle den Proxy und sieh nach, welche Regel für jede Verbindung gilt.">
+<meta property="og:description" content="Ein nativer Proxy-Client für den Desktop. Wechsle den Proxy, vergleiche Regellisten und prüfe, welche Route neue Verbindungen nehmen.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/de/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/de/">
@@ -27,7 +27,7 @@
 <link rel="icon" href="../assets/jetclash.png">
 <script src="../assets/preferences.js"></script>
 <link rel="stylesheet" href="../assets/site.css">
-<noscript><style>.tools,.switch,.frame svg{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
 <script defer src="../assets/site.js"></script>
 </head>
 <body id="top">
@@ -55,7 +55,7 @@
   <div class="hero">
     <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
     <h1>Dein Datenverkehr, deine Routen.</h1>
-    <p>Ein nativer Proxy-Client für den Desktop. Importiere Abos, wechsle den Proxy und sieh nach, welche Regel für jede Verbindung gilt.</p>
+    <p>Ein nativer Proxy-Client für den Desktop. Wechsle den Proxy, vergleiche Regellisten und prüfe, welche Route neue Verbindungen nehmen.</p>
     <div class="actions">
       <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
@@ -70,6 +70,7 @@
       <button data-shot="profiles" aria-pressed="false">Profile</button>
       <button data-shot="proxies" aria-pressed="false">Proxys</button>
       <button data-shot="connections" aria-pressed="false">Verbindungen</button>
+      <button data-shot="impact" aria-pressed="false">Regeländerungen</button>
     </div>
     <button disabled class="frame" aria-label="Bild vergrößern" aria-haspopup="dialog">
       <picture>
@@ -84,6 +85,22 @@
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
+  <section id="rule-changes">
+    <div>
+      <h2>Was ändert sich beim Aktualisieren einer Regelliste?</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">Leitfaden zur Regelbibliothek ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>Prüfe vor dem Update einer Regelliste auf GitHub, welche Ziele aktiver Verbindungen zur Liste hinzukommen oder wegfallen. Weiter oben stehende Regeln können weiterhin Vorrang haben.</li>
+        <li>Öffne nach dem Update eine neue Verbindung. Vergleiche die angewandte Regel und alle Proxys auf der Route, mache die Änderung rückgängig oder teile nur die Zahlen.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        Regeländerungen <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
   <section id="download">
     <div><h2>Downloads</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
     <div>
@@ -99,7 +116,8 @@
     <div>
       <details open><summary>Wie fange ich an?</summary><p>Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle dann einen Proxy. Stelle in deiner App den lokalen Proxy-Port ein oder aktiviere den Systemproxy, sofern die App ihn unterstützt.</p></details>
       <details><summary>Ist ein Abo enthalten?</summary><p>JetClash verwaltet deine eigenen Profile. Abos und Proxyserver musst du selbst mitbringen.</p></details>
-      <details><summary>Was unterscheidet den Systemproxy von TUN?</summary><p>Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt auf allen Plattformen Systemrechte. Unter macOS musst du zusätzlich einen kompatiblen, vertrauenswürdigen Dienst installieren. Unter Windows kann JetClash nur den Status des Dienstes abfragen.</p></details>
+      <details><summary>Was unterscheidet den Systemproxy von TUN?</summary><p>Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt auf allen Plattformen Systemrechte. JetClash enthält keinen geprüften Dienst. Unter macOS musst du für TUN einen kompatiblen, vertrauenswürdigen Dienst separat installieren. Wir empfehlen dort den lokalen Modus mit deaktiviertem TUN. Unter Windows unterstützt JetClash nur die Diagnose des Dienstes.</p></details>
+      <details><summary>Was kann ich pro Profil einstellen?</summary><p>Speichere deine Proxy-Auswahl und DNS-Überschreibungen für jedes Profil getrennt. In der Übersicht kannst du von der ausgewählten Gruppe aus die Auswahl in jeder Untergruppe nachverfolgen.</p></details>
       <details><summary>Was speichert diese Website?</summary><p>Deine Sprach- und Anzeigeeinstellungen bleiben in diesem Browser. Diese Website verwendet weder Tracking noch Nutzungsanalysen.</p></details>
     </div>
   </section>
