@@ -140,9 +140,16 @@ py -3.12 scripts/smoke-package.py
 
 [原生窗口测试](README.md#native-window-and-single-instance-behavior)使用优化版 GPUI、合成配置及随机回环端口。逐项检查隐藏时的流量、二次启动唤回原窗口、强制退出后的锁和监听释放、重新启动替换过期记录、正常退出保存窗口尺寸并清理文件。
 
-Windows 的 `window` 范围仅在新建的 Server 2025 x64 虚拟机内运行。先用非交互窗口站验证首窗口被拒绝时的退出码、尺寸保留及资源清理。GPUI 要求窗口站具备 `WSF_VISIBLE`，正常启动测试因此在虚拟机已有的 `WinSta0` 上新建独立桌面，核实它不接收输入。两次测试均使用中等完整性的普通用户令牌，不修改窗口站权限或切换输入桌面。
+Windows 的 `window` 范围仅在新建的 Server 2025 x64 虚拟机内运行。先用非交互窗口站验证首窗口被拒绝时的退出码 `25`、尺寸保留及资源清理。GPUI 要求窗口站具备 `WSF_VISIBLE`，正常启动测试因此在虚拟机已有的 `WinSta0` 上新建独立桌面，核实它不接收输入。两次测试均使用中等完整性的普通用户令牌，不修改窗口站权限或切换输入桌面。
 
-macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。Apple Silicon 本机测试 `426e121de578e25ddb8e20dbf1912a2eb91fbe0f` 的 ZIP（SHA-256 `faa930c8e31248603bc8e685a2dabccdac9ae9e8ff46e2c7a4d44673653cf1c7`）已通过上述五项及网络基线检查。该结果只覆盖这份本地构建。
+macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。
+
+以下是 `eb73cada8d8d52ba2ab4d6fb812fd3a0779bc77c` 的独立窗口测试结果。两份 ZIP 均通过五项窗口行为和网络基线检查，摘要仅对应当次测试构建。
+
+| 环境 | ZIP SHA-256 | 附加检查 |
+| --- | --- | --- |
+| [Windows Server 2025 x64](https://github.com/ultimatevegance/jetclash/actions/runs/50688328209) | `252aeefac5aa4178b075efe9efd99c1a33eb70c79d5c55f6e861bc3d5540f4a3` | 16 个嵌入着色器、无图形会话时拒绝启动及清理、安装文件完整性 |
+| Apple Silicon 本机 | `e976eaeae0ff5d670d70e686205b89c9a43aa012e378d1b17066018172509b08` | 本地签名、DMG 与 ZIP 核对、从原始 ZIP 按摘要重新提取 |
 
 `candidate` 将四平台构建合并成一份保留七天的 CI 产物。三台新虚拟机用其中的原始 ZIP 作为 `installed` 的升级包，另一台 Windows 虚拟机用同一 ZIP 执行 `window`。只重新构建升级前的对照包。核对产物 ID、提交、`SHA256SUMS.txt` 本身和八个文件的 SHA-256；每台虚拟机都须在验收前后通过整份清单检查。macOS 另将原始 DMG 只读挂载并与 ZIP 比对。手动运行没有发布权限。
 

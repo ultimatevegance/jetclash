@@ -2,7 +2,7 @@
 
 JetClash is a Rust desktop application with a native GPUI interface and a stable Mihomo core. Use the [acceptance contract](PARITY-CONTRACT.md) to record results for a specific build and platform.
 
-**Verified on macOS ARM64:** real Mihomo v1.19.35 startup, reload and rollback on dynamically selected loopback ports; rule-library application and recovery with local data; native UI checks with synthetic inputs. These runs cover the application and its local core. System-wide routing and privileged operations remain unverified.
+**Local macOS ARM64 checks:** real Mihomo v1.19.35 startup, reload and rollback on dynamically selected loopback ports; rule-library application and recovery with local data; native UI checks with synthetic inputs. These runs left system networking and service registration unchanged. See [isolated VM results](packaging/TUN.md) for privileged operations and routing.
 
 **Other native runners:** Check the [CI run for the build](https://github.com/ultimatevegance/jetclash/actions/workflows/ci.yml). A passing native job covers compilation, the platform's Rust tests and local Mihomo integration. Manual packaging runs and tag builds also unpack and verify the application and run its installation check. Desktop behavior and system-wide integration need a separate session on each OS.
 
@@ -92,7 +92,7 @@ Installation and repair leave TUN off. After a separate confirmation, the servic
 
 On macOS and Windows a missing cleanup receipt blocks startup, automatic retries and service maintenance across launches. **Retry TUN cleanup** requires confirmation against the current settings and core status. The service checks for a surviving child and pending work; a session that could have committed also requires a network audit. A service status of **Ready** does not clear the record. Recovery leaves the core stopped until the user starts it again. Keep the record if verification fails.
 
-The [hosted VM runs and release checklist](packaging/TUN.md) separate service upgrades, adapter and resolver tests, the desktop Worker handoff and default routing. Only `takeover` replaces the VM's default routes and requires a separate opt-in. Tests use synthetic destinations, loopback responders and existing runner privileges. They do not exercise the administrator dialog or send application traffic to an external proxy.
+The [hosted VM runs and release checklist](packaging/TUN.md) separate service upgrades, adapter and resolver tests, the desktop Worker handoff and default routing. Only `takeover` replaces the VM's default routes and requires a separate opt-in. Set `service_candidate` to exercise the exact service, core and databases from a successful assembly with a dedicated test client. Tests use synthetic destinations, loopback responders and existing runner privileges. They do not exercise the administrator dialog or send application traffic to an external proxy.
 
 The `installed` test verifies two packaged versions on both Mac architectures and Windows x64, including same-path upgrade, repair and removal. The [native window check](packaging/README.md#native-window-and-single-instance-behavior) exercises single-instance forwarding, ordinary proxy traffic and crash cleanup on a Mac with Metal or a private Windows desktop. `candidate` uses the original assembled files for the VM checks and records the manifest hash. These tests keep TUN off.
 
