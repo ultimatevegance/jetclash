@@ -72,8 +72,9 @@ fn client(ch: &mut Channel) -> Result<()> {
     if let Some((_, cases)) = adapter::selected() {
         for case in cases {
             expect(ch, "adapter")?;
-            case.run()?;
+            let owners = case.run()?;
             send(ch, "released")?;
+            wire::write(ch, &owners, 1024)?;
         }
     }
     if adapter::enabled() {
@@ -380,7 +381,8 @@ fn installed_service() -> Result<()> {
                 send(&mut ch, "adapter")?;
                 expect(&mut ch, "released")?;
                 ensure!(fs::read_dir(&data)?.count() == 1);
-                println!("PASS: {case:?}");
+                let owners: Vec<[bool; 2]> = wire::read(&mut ch, 1024)?;
+                case.report(&owners)?;
             }
             println!("PASS: isolated {scope} matrix");
         }

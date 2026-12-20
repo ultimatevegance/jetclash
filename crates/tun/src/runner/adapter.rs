@@ -1,6 +1,7 @@
 //! Explicitly opted-in, isolated device checks. The only auto-routes are
 //! the two reserved test pools. System DNS registration needs a separate
 //! selection. There are no remote upstreams, user nodes or direct outbounds.
+mod traffic;
 use super::*;
 use crate::hosted::{DNS4, DNS6, V4, V6};
 use ipnet::IpNet;
@@ -144,9 +145,10 @@ impl Case {
         Ok(adapter)
     }
 
-    pub(crate) fn run(self) -> Result<()> {
+    pub(crate) fn run(self) -> Result<Vec<[bool; 2]>> {
         super::guard(if cfg!(windows) { "Windows" } else { "macOS" })?;
         ensure!(selected().is_some_and(|(_, cases)| cases.contains(&self)));
+        let mut owners = Vec::new();
         exercise(self.settings()?, self.ipv6, |session, doc| {
             session.commit().context("Native activation")?;
             check(session, doc, true)?;
@@ -155,12 +157,44 @@ impl Case {
                 reconfigure(session, doc).context("Active rule reload")?;
                 self.verify_traffic().context("Traffic after reload")?;
             }
+            if self.auto && self.dns == "disabled" {
+                owners =
+                    traffic::run(session, doc, self.ipv6).context("TUN application traffic")?;
+            }
             // Exercise a full lease renewal after activation.
             std::thread::sleep(Duration::from_millis(1300));
             check(session, doc, true).context("Active controller after heartbeat")
         })
-        .with_context(|| format!("{self:?}"))
+        .with_context(|| format!("{self:?}"))?;
+        Ok(owners)
     }
+
+    pub(crate) fn report(self, owners: &[[bool; 2]]) -> Result<()> {
+        let tested = self.auto && self.dns == "disabled";
+        ensure!(
+            owners.len()
+                == if tested {
+                    1 + usize::from(self.ipv6)
+                } else {
+                    0
+                }
+        );
+        for (i, [tcp, udp]) in owners.iter().enumerate() {
+            let family = if i == 0 { "IPv4" } else { "IPv6" };
+            println!(
+                "PASS: {} {family} TCP/UDP loopback SOCKS, rule and chain; process observed: tcp={tcp}, udp={udp}",
+                self.stack
+            );
+        }
+        println!("PASS: {self:?}");
+        Ok(())
+    }
+}
+
+fn read(session: &Session, path: &str) -> Result<Value> {
+    let mut answer = session.access().request("GET", path, None, WAIT)?;
+    ensure!(answer.status() == 200);
+    Ok(serde_json::from_slice(&answer.body_mut().read_to_vec()?)?)
 }
 
 // Exercise real controller writes under an active lease. The only test
@@ -180,15 +214,10 @@ fn reconfigure(session: &Session, doc: &Value) -> Result<()> {
     };
     let original = identity()?;
     let access = session.access();
-    let read = |path: &str| -> Result<Value> {
-        let mut answer = access.request("GET", path, None, WAIT)?;
-        ensure!(answer.status() == 200);
-        Ok(serde_json::from_slice(&answer.body_mut().read_to_vec()?)?)
-    };
     let verify = |changed: bool, level: &str| -> Result<()> {
-        let current = read("/configs")?;
+        let current = read(session, "/configs")?;
         ensure!(policy.matches(&current, true) && current["log-level"] == level);
-        let rules = read("/rules")?;
+        let rules = read(session, "/rules")?;
         let rules = rules["rules"].as_array().context("Missing active rules")?;
         ensure!(rules.len() == 1 + usize::from(changed));
         if changed {

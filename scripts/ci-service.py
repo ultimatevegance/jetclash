@@ -126,6 +126,13 @@ def check_result(result, generation=None):
                         "Service termination and verified cleanup"):
             if result.stdout.splitlines().count("PASS: " + report) != 1:
                 raise ValueError(f"Incomplete {scope} results: " + report)
+        expected = (["mixed IPv4", "gvisor IPv4", "gvisor IPv6", "system IPv4",
+                     "system IPv6", "mips IPv4", "mips IPv6"] if scope == "adapter" else [])
+        observed = re.findall(
+            r"^PASS: (\w+ IPv[46]) TCP/UDP loopback SOCKS, rule and chain; process observed: "
+            r"tcp=(?:true|false), udp=(?:true|false)$", result.stdout, re.M)
+        if sorted(observed) != sorted(expected):
+            raise ValueError(f"Incomplete {scope} results: application traffic")
 
 
 def baseline(mac):

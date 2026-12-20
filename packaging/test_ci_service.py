@@ -46,6 +46,13 @@ class ServiceFixtureTests(unittest.TestCase):
                        "PASS: desktop termination and explicit recovery, armed=true",
                        "PASS: Core termination and verified cleanup",
                        "PASS: Service termination and verified cleanup"]
+            if scope == "adapter":
+                reports += [
+                    f"PASS: {stack} IPv{family} TCP/UDP loopback SOCKS, rule and chain; "
+                    "process observed: tcp=true, udp=false"
+                    for stack in ("mixed", "gvisor", "system", "mips")
+                    for family in (4, 6) if family == 4 or stack != "mixed"
+                ]
             with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope):
                 for item in reports:
                     for partial in (reports + [item], [r for r in reports if r != item]):
