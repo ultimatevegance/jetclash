@@ -8,7 +8,7 @@ JetClash is a standalone desktop proxy client built with Rust and GPUI. Manage M
 
 ## Download and install
 
-Choose one package from [JetClash v0.0.1](https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1). Each includes [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35). All x86_64 packages require a CPU that supports **x86-64-v2**.
+Choose one package from [JetClash v0.0.1](https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1). Each includes stable [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35). All x86_64 packages require a CPU that supports **x86-64-v2**.
 
 | Platform | Release assets |
 | --- | --- |
@@ -44,14 +44,24 @@ sha256sum JetClash-linux-x86_64.zip
 
 Screenshots show the native app with synthetic data.
 
-### Routing and diagnostics
+### Routing and diagnostics in the current source
+
+- **Proxies:** Choose a member of `GLOBAL` or follow nested groups. In Rule mode, **Switch parent** can also select the child group in a manual parent when you choose a node.
+- **[DNS overrides](docs/dns.md):** In **Settings → Network → DNS override**, edit the active profile. Leave fields blank to inherit settings. If the subscription source or provider’s resolver policies change, review the paused override and save it with the switch on to approve it again.
+- **[Rule library](docs/rule-library.md):** Download and preview one of 22 lists from MetaCubeX, Loyalsoldier, HaGeZi and gaoyifan. Choose a policy and position, then confirm. Updates are manual. The original YAML stays unchanged.
+- **Compare connections:** In Rule mode, select **Compare connections** before applying a list. Keep the view open, reconnect to the same destination, then select **Check new connections**. List membership alone cannot tell you which rule won.
+- **[Connections](docs/network-debugging.md):** Inspect snapshots and anonymous summaries, or create or edit a local rule for the **active profile** from a row. Sampling can miss short connections. One connection can carry multiple requests. HAR import and request-level debugging are proposals.
+- **Search:** Connections, Rules and Logs each retain their own search in memory as you switch pages.
+- **Overview:** In **Settings → Appearance → Overview and sidebar layout**, enable Public IP, Sites or System information. These cards start hidden. Showing them makes no network requests. Select a card to run a check or review the route in Diagnostics.
+
+### Local access and system privileges
 
 - **[Port forwarding](docs/port-forwarding.md):** In **Settings → Network → Port forwarding**, add a TCP or UDP forward to a fixed host and port. New and restored entries start paused. Review the target before enabling: any local process can use the listener on `127.0.0.1`. Check [UDP transport compatibility](docs/port-forwarding.md#choosing-a-udp-proxy) when selecting a node. [UDP on macOS](docs/port-forwarding.md#udp-on-macos) requires a supported proxy over TCP or a direct native IPv6 address.
 - **Backups:** New local and WebDAV archives omit the app’s controller secret. Restoring keeps the current computer’s secret. Keep archives private: they still contain subscription links, proxy credentials and original YAML.
-- **Rules:** The per-profile [rule library](docs/rule-library.md) lists 22 predefined rule sets from MetaCubeX, Loyalsoldier, HaGeZi and gaoyifan. Download a set, preview it, assign a proxy group, then confirm to apply. Updates are manual. The original YAML stays unchanged.
-- **Connections:** Inspect snapshots and anonymous summaries. Short connections can fall between samples, and one connection can carry multiple requests. HAR import and request-level debugging are [proposed features](docs/network-debugging.md).
-- **Overview:** In **Settings → Appearance → Overview and sidebar layout**, enable Public IP, Sites or System information. These cards start hidden. Showing them makes no network requests. Select a card to run a check or review the route in Diagnostics.
-- **TUN:** Requires system privileges on all platforms. macOS also requires a compatible trusted service, installed separately. On Windows, JetClash can check service status only. See [service requirements](crates/service/README.md).
+- **Access:** The controller secret authenticates Mihomo API calls. It does not restrict access to the proxy listener or local forwards.
+- **Service and TUN:** Use the local core with TUN off. The macOS local core cannot enable TUN. TUN requires system privileges. Actual routing and DNS behavior remain unverified on all platforms.
+  - JetClash does not install, repair or remove privileged services. No service distribution has been validated for JetClash. Exclusive sessions on macOS and Linux are experimental and unverified. Even a failed start can stop another app’s core and clear its system proxy.
+  - Windows supports manual service protocol checks only. On macOS and Linux the check first verifies the [protected core installation](crates/service/README.md#packaging). A compatible reply does not establish that the service can start a trusted core or route traffic.
 
 ## Build from source
 

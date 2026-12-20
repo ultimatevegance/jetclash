@@ -1,6 +1,6 @@
 # JetClash acceptance contract
 
-Accept one observable behavior at a time. Record the build, OS, architecture, desktop session, Mihomo version, input fixture and initial state. The [implementation and verification guide](PORTING.md) lists current evidence and the limits of each test.
+Accept one observable behavior at a time. Record the build, OS, architecture, desktop session, stable Mihomo version, input fixture and initial state. The [implementation and verification guide](PORTING.md) lists evidence and test limits. Comparison results alone do not authorize a release.
 
 ## What to check
 
@@ -12,6 +12,12 @@ Accept one observable behavior at a time. Record the build, OS, architecture, de
 | Runtime privacy | Check permissions, preview, logs, validation failures and extracted archives for generated credentials. End the owner process during active use and after hot reload. Check that the core exits, runtime credentials are cleaned up and unrelated replacement files survive. |
 | User action | Entry point, availability, confirmation, visible result, saved choice after reopening and an actionable error on failure. Check the window, tray, shortcut and deep link separately wherever each applies. |
 | Profile change | Source content, subscription metadata, effective YAML, ordered nodes and rules, selected group members and actual route to a controlled destination. Check preview, validation, activation and refresh separately. |
+| REALITY | Compare quoted and plain `short-id` values with leading zeros and exponent-like text. Verify exact spelling in the effective proxy and unchanged unrelated YAML values. |
+| DNS override | Use two profiles. Change a provider resolver policy, verify the override pauses, then revert the policy. Require fresh approval before resuming. Check that unrelated edits preserve approval and the other profile stays unchanged. |
+| Proxy selection | Follow `GLOBAL` through nested groups. Distinguish browsing from changing a selection. In Rule mode test **Switch parent** off, on, and with a parent already selecting the child. Compare live and saved choices. |
+| [Rule comparison](docs/rule-library.md) | Record active connections before applying a list. After confirmation, keep an old connection open and create a new one to the same target. Check membership, actual rule, payload and chain separately. Include an earlier winning rule, missing data, cancellation, confirmed undo and a stale comparison. Inspect the counts-only copy for identifying data. |
+| [Connection rule](docs/network-debugging.md) | Verify the active profile at confirmation, first matching local edit versus insertion, cancellation and rejection after a profile switch. Reconnect to check the winning rule. Switch between Connections, Rules and Logs and verify each page recovers only its own search and flags. |
+| Service diagnostics | With fixtures, check missing prerequisites, unavailable transport, incompatible and compatible versions. Require a manual check, no owner credentials and no start or installation. Windows supports diagnostics only. Record TUN and exclusive operation separately. |
 | Controller operation | Authentication, mode, selection, delay state, provider results, connections, traffic and logs. Change the live mode and group selection outside the app, then fail a disk commit and compare the restored values. Check the running instance after reload and verify shutdown releases the controller. |
 | Persistent change | Compare the live state and reopened state after success, rejected input and an injected write failure. Check that stale downloads, editors and confirmations cannot overwrite newer choices. Record any loss of service or failed recovery. |
 | System change | Capture the original settings in a disposable environment. Verify the requested effect independently, then inspect the result after disable, exit and recovery. Check that intervening changes made outside JetClash survive cleanup. |

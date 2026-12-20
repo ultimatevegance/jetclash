@@ -10,6 +10,30 @@ Use **Rules → Rule library** to add a maintained list to the active profile. J
 4. Start with **Before MATCH**. Check the proposed rule number and select **Review & apply**. Confirm the profile, policy, and position. Cancelling the preview leaves the current configuration unchanged.
 5. Use **Rule** mode and open a new connection. In **Connections**, inspect its matched rule, payload, and proxy chain. A prior rule can win; an existing connection may continue using its original route.
 
+## Compare connections before and after a change
+
+1. Start the core in **Rule** mode. In the original application, open a connection you want to check and keep it active.
+2. In **Rules → Rule library**, prepare a list as above. Select **Compare connections** before applying. The button appears when a valid proposal changes the enabled lists, their contents, policy, or priority. A newer download date alone makes no difference.
+3. Select a target to inspect **Previous list**, **Candidate list**, the matched rule, and the chain. Use **Back** to return to the results. If the connection is missing, open it again and select **Compare again** to replace the baseline. An empty baseline has no apply button.
+4. Select **Review & apply** and confirm the change. Keep the comparison open. In the original application, make a **new connection** to the same destination. Refreshing a page may reuse an old connection. Select **Check new connections** while the new one is active. Each check compares a fresh snapshot with the original baseline.
+
+For example, a target marked **Added** in a GitHub list update might still show **Same route** and **Matched other rules** after you reconnect. Check for an earlier rule that already handles that host. To make a local exception, see [Create or edit a rule from a connection](network-debugging.md#create-or-edit-a-rule-from-a-connection).
+
+### Read the results
+
+- **Membership** compares the previously enabled copy with the candidate offline. A disabled or absent list counts as previously inactive. **Added**, **Removed**, **Still listed**, and **Outside list** describe targets in the baseline. They do not predict which rule wins. A missing process name or destination IP gives **Unknown** for a list that needs it. An IP recorded later may have been unavailable when Mihomo chose the rule.
+- **Rule match** uses new connections. **Matched this list** means Mihomo reported `RuleSet` with the candidate's provider name. **Matched both** means some connections matched that list and others matched other rules.
+- **Route changed** and **Same route** compare the rule, payload, ordered chain, and reported proxy providers. Changing a group can change the route even if both chains end in `DIRECT`. **Mixed routes** means more than one route appeared on either side. Use **Previous route** and **Next route** to inspect them.
+- **Old only** means only existing connections were seen for that target. **No new connections** means no comparable connection was seen. **Unknown** flags incomplete or ambiguous evidence. See [how snapshots are compared](network-debugging.md#how-snapshots-are-compared) before drawing conclusions.
+
+### Cancel, undo, or share
+
+**Cancel** stops a read. Cancelling a repeat read keeps the last completed comparison. Cancelling an apply or undo confirmation leaves the configuration as it was. If a check fails, JetClash hides the results and copy action. Retry the check; undo can still be available.
+
+To reverse a change applied here, select **Undo this change** and confirm. This removes a newly added list or restores the previous copy, enabled state, policy, and order. Stay in **Rule** mode with the same running core, active profile, and routing settings. **Done** or leaving the comparison ends undo and keeps the saved change. A core restart or routing change can also end the comparison.
+
+**Copy counts only** copies totals for the whole comparison, even from a filtered view or target detail. It omits addresses, names, rule contents, chains, IDs, and timestamps. Screenshots can expose those details.
+
 ## Priority and matching
 
 Mihomo uses the **first matching rule**. By default JetClash inserts the list after the profile's specific rules and before its first `MATCH` or `FINAL`. Without a catch-all, it appends the list. **At the top** takes precedence over existing exceptions, including local network exceptions. Use the up and down controls to reorder lists at the same priority.

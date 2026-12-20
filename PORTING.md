@@ -6,6 +6,8 @@ JetClash is a Rust desktop application with a native GPUI interface and a stable
 
 **Other native runners:** Check the [CI run for the build](https://github.com/ultimatevegance/jetclash/actions/workflows/ci.yml). A passing native job covers compilation, the platform's Rust tests and local Mihomo integration. Manual packaging runs and tag builds also unpack and verify the application and run its installation check. Desktop behavior and system-wide integration need a separate session on each OS.
 
+These results apply to the recorded runs. A connection comparison or a passing fixture alone does not establish release readiness.
+
 ## Feature boundaries
 
 ### Core and profiles
@@ -18,7 +20,13 @@ On Windows, the desktop assigns the supervisor to a private kill-on-close job be
 
 Import local YAML, pasted text, supported node URI lists or a remote subscription. Supported examples include Shadowsocks, VMess, VLESS, Trojan, Hysteria 2 and TUIC. The import parser accepts `jetclash://`, `clash://install-config` and `clash-verge://` links with a valid subscription URL. OS registration and delivery require separate testing. Parsing a node does not establish that its server or transport works.
 
+In supported proxy lists, the YAML parser preserves numeric-looking REALITY `reality-opts.short-id` values as text, including leading zeros and hex strings such as `12e345`. Quote IDs when writing YAML. Parsing preserves the identifier; a live handshake requires separate verification.
+
 Profiles support preview, validation, activation, editing, duplication, ordering, deletion and manual or scheduled refresh. Downloads can use a direct route, the system proxy or Mihomo. An explicit one-time retry through Mihomo preserves the saved route. Worker tests cover delayed responses, concurrent edits, deletion, restore and route changes during refresh.
+
+DNS overrides belong to individual profiles. Saving an enabled override approves the current provider settings for `nameserver-policy`, `proxy-server-nameserver` and `proxy-server-nameserver-policy`. Replacing the source or changing those policies pauses the override. Reverting the change cannot restore approval. Review and save again with the override enabled.
+
+In Global mode, follow `GLOBAL` into nested groups and check the selected members against the live controller. In Rule mode, **Switch parent** optionally selects the child group in the first visible manual parent when choosing a node, provided no manual parent already selects that group.
 
 Enhancements apply the global merge and JavaScript first, then the profile merge and JavaScript. Merges replace arrays. Separate sequence edits modify rules, proxies and groups; dialer chains link hops. The transform protects runtime controls such as the controller secret, listener ports and TUN. Script tests cover memory limits, interruption and access to host facilities. Validate the resulting configuration with Mihomo before relying on it.
 
@@ -44,7 +52,11 @@ The catalog contains **22 sources** for domains, CIDRs and processes. JetClash s
 
 Validated snapshots stay with the profile across subscription refresh and offline backup. JetClash generates local file providers without rewriting the source YAML. The real-core fixture checks provider counts, rollback after a simulated write failure and removal. It uses synthetic entries and makes no claim about the current availability or contents of all 22 public sources.
 
+The [rule library comparison](docs/rule-library.md#compare-connections-before-and-after-a-change) reads active connections through the authenticated controller in Rule mode. It checks baseline targets against the old and proposed lists locally. After apply, reconnect and check new connections against the original snapshot. Record what Mihomo reports separately from list membership: an earlier rule can win. The comparison never replays traffic. Undo requires the open comparison and unchanged routing context.
+
 ### Connections and diagnostics
+
+[Create or edit a rule from a connection](docs/network-debugging.md#create-or-edit-a-rule-from-a-connection) uses the row for match values and the active profile for the edit. Review the profile even if the row predates a switch. The editor updates the first matching local condition or prepends a new rule. Connections, Rules and Logs retain separate queries and search options in memory across page changes.
 
 The connection table shows sampled active connections, including available process and endpoint information, matched rules, chains and byte counters. Individual connections or all connections can be closed. **Connection overview** freezes the full active snapshot when opened, independently of table filters. It groups by app, destination host, rule or chain. The copied report contains totals, fixed protocol and rule categories, and numbered group counts and bytes. Group names, addresses, rule payloads and chain labels stay out of the report. The on-screen details can still be sensitive.
 
@@ -72,7 +84,9 @@ The desktop code handles tray actions, global shortcuts, autostart, single-insta
 
 Proxy restoration logic tracks the settings JetClash changed. Test ownership, external changes and crash recovery on a disposable system before accepting takeover. A loopback PAC response alone cannot establish that the desktop uses it.
 
-The service adapter uses `clash_verge_service_ipc` v2.6.1. A successful protocol probe establishes reachability only. Exclusive start on macOS and Linux requires a compatible installed service, a trusted socket, the pinned packaged Mihomo v1.19.35 and fresh confirmation. **Starting can stop another active core, clear its system proxy and interrupt connections even if startup fails.** Ordinary core updates do not replace this privileged payload. TUN activation checks the controller's reported state; missing or conflicting status fails verification. Actual interface creation, routing, DNS behavior and cleanup require live tests.
+The controller bearer token authenticates API requests. Proxy listener access and service ownership are separate. The [service adapter](crates/service/README.md) uses `clash_verge_service_ipc` v2.6.1. Portable builds do not install privileged services. Manual diagnostics check the fixed engine installation first on Unix and send only a version query without owner credentials. A compatible reply leaves ownership, idle state and TUN unverified. Windows supports only this protocol check.
+
+Exclusive start on macOS and Linux requires a compatible installed service, a trusted socket, the pinned packaged Mihomo v1.19.35 and fresh confirmation. **Starting can stop another active core, clear its system proxy and interrupt connections even if startup fails.** Ordinary core updates do not replace this privileged payload. TUN activation checks the controller's reported state; missing or conflicting status fails verification. Actual interface creation, routing, DNS behavior and cleanup require live tests.
 
 ## Reproduce offline
 
@@ -107,9 +121,12 @@ Use a graphical session, Python 3 and the same local engine assets. The driver e
 ```sh
 cargo build --locked --offline --features ui-driver
 python3 scripts/verify-ui.py --lang en
+python3 scripts/verify-rule-impact.py --lang en
 ```
 
-This starts the native debug application with a temporary `JETCLASH_HOME`, local subscription and echo servers, and simulated update checks. A disposable socket reserves a random loopback port for the first launch to test conflict handling. The driver reopens the app to check saved preferences. Screenshots remain in `target/ui/en/` after temporary state is removed. Add `--narrow` or `--themes` for extra coverage. `--extended` exercises the offline rule preview, profile selection, quick switching, dashboard cards, settings dialogs and connection overview. The captured surface excludes the desktop compositor and native titlebar controls.
+`verify-rule-impact.py` uses a disposable core and synthetic lists to compare real loopback connections before and after apply. It checks that unauthenticated controller reads fail. This check covers neither proxy listener access nor privileged service authorization.
+
+`verify-ui.py` starts the native debug application with a temporary `JETCLASH_HOME`, local subscription and echo servers, and simulated update checks. A disposable socket reserves a random loopback port for the first launch to test conflict handling. The driver reopens the app to check saved preferences. Screenshots remain in `target/ui/en/` after temporary state is removed. Add `--narrow` or `--themes` for extra coverage. `--extended` exercises the offline rule preview, profile selection, quick switching, dashboard cards, settings dialogs and connection overview. The captured surface excludes the desktop compositor and native titlebar controls.
 
 On macOS, `python3 scripts/verify-lite.py --seconds 15` compares the same debug process with 20,000 synthetic domain rules before, during and after an in-process simulation of hidden lightweight mode. It checks that the first and last rules and the active group return. CPU and RSS measurements exclude Mihomo and depend on the allocator and other system activity.
 
