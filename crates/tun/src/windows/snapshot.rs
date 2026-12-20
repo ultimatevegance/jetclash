@@ -51,7 +51,7 @@ pub(super) fn wintun_identity(
     Ok(())
 }
 
-fn bytes(id: GUID) -> [u8; 16] {
+pub(super) fn bytes(id: GUID) -> [u8; 16] {
     let mut out = [0; 16];
     out[..4].copy_from_slice(&id.data1.to_le_bytes());
     out[4..6].copy_from_slice(&id.data2.to_le_bytes());

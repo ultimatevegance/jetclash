@@ -169,6 +169,8 @@ pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()
         adapter::exchange(true)?;
         let old = session.access();
         blocked(root, true)?;
+        #[cfg(windows)]
+        let previous = crate::windows::network::observe(&Policy::check(doc)?)?;
         let started = Instant::now();
         interrupt(old.pid())?;
         let until = Instant::now() + Duration::from_secs(18);
@@ -212,7 +214,7 @@ pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()
             let observed = {
                 use crate::windows::network;
                 let policy = Policy::check(doc)?;
-                let first = network::removal_report(&policy)?;
+                let first = network::removal_report(&policy, &previous)?;
                 // Characterize delayed OS release after a failed receipt.
                 // Keep the original failure regardless of subsequent results.
                 let end = Instant::now() + Duration::from_secs(12);
@@ -221,7 +223,7 @@ pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()
                 {
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                let last = network::removal_report(&policy)?;
+                let last = network::removal_report(&policy, &previous)?;
                 format!(", {first}; after {:?}: {last}", started.elapsed())
             };
             #[cfg(not(windows))]

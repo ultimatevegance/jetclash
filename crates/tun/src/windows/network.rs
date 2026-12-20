@@ -172,10 +172,72 @@ pub fn inspect(
     Ok(id)
 }
 
+#[cfg(test)]
+pub(crate) struct Observation {
+    id: Interface,
+    properties: Vec<Option<Vec<u8>>>,
+}
+
+#[cfg(test)]
+fn properties(wanted: [u8; 16]) -> Vec<Option<Vec<u8>>> {
+    use windows_sys::Win32::Devices::{
+        DeviceAndDriverInstallation::{
+            CM_Get_DevNode_PropertyW, CM_LOCATE_DEVNODE_PHANTOM, CM_Locate_DevNodeW, CR_SUCCESS,
+        },
+        Properties::*,
+    };
+    let instance = super::wide(format!(
+        r"SWD\Wintun\{}",
+        uuid::Uuid::from_bytes_le(wanted).braced()
+    ));
+    let mut dev = 0;
+    // SAFETY: read only this fixture's specific device, including if unplugged.
+    if unsafe { CM_Locate_DevNodeW(&mut dev, instance.as_ptr(), CM_LOCATE_DEVNODE_PHANTOM) }
+        != CR_SUCCESS
+    {
+        return vec![];
+    }
+    [
+        pnp::NAME,
+        DEVPKEY_Device_Service,
+        DEVPKEY_Device_HardwareIds,
+        DEVPKEY_Device_FirstInstallDate,
+        DEVPKEY_Device_InstallDate,
+        DEVPKEY_Device_LastArrivalDate,
+        DEVPKEY_Device_LastRemovalDate,
+        DEVPKEY_Device_IsPresent,
+        DEVPKEY_Device_Driver,
+    ]
+    .iter()
+    .map(|key| {
+        let mut out = vec![0u8; 1024];
+        let mut len = out.len() as u32;
+        let mut kind = 0;
+        // SAFETY: bounded local buffer. No property value is logged.
+        let result =
+            unsafe { CM_Get_DevNode_PropertyW(dev, key, &mut kind, out.as_mut_ptr(), &mut len, 0) };
+        (result == CR_SUCCESS && (1..=1024).contains(&len)).then(|| {
+            out.truncate(len as usize);
+            out.extend(kind.to_le_bytes());
+            out
+        })
+    })
+    .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn observe(policy: &Policy) -> Result<Observation> {
+    let name = &policy.adapter.device;
+    Ok(Observation {
+        id: interface(name, true)?.ok_or_else(|| anyhow::anyhow!(INVALID))?,
+        properties: properties(guid(name)?),
+    })
+}
+
 // Test diagnostics must not log names, addresses, interface IDs or system
 // tables. Evaluate each absence check separately even if the first fails.
 #[cfg(test)]
-pub(crate) fn removal_report(policy: &Policy) -> Result<String> {
+pub(crate) fn removal_report(policy: &Policy, previous: &Observation) -> Result<String> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_Get_DevNode_Status, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
     };
@@ -207,6 +269,30 @@ pub(crate) fn removal_report(policy: &Policy) -> Result<String> {
     };
     let raw = table(MibIfTableRaw).unwrap_or(false);
     let normal = table(MibIfTableNormal).unwrap_or(false);
+    let residue = rows!(GetIfTable2Ex,MibIfTableRaw,rows:MIB_IF_ROW2,{
+        rows.iter().find(|row| snapshot::bytes(row.InterfaceGuid) == wanted).map(|row| {
+            let alias = row.Alias.iter().copied().take_while(|v| *v != 0).eq(name.encode_utf16());
+            // SAFETY: Value is the 64-bit representation of a LUID.
+            let luid = unsafe { row.InterfaceLuid.Value } == previous.id.luid;
+            let index = row.InterfaceIndex == previous.id.index;
+            format!("{alias}/{luid}/{index}/{}/{}/{}", row.OperStatus, row.MediaConnectState, row.Type)
+        }).unwrap_or_default()
+    });
+    let props: String = previous
+        .properties
+        .iter()
+        .zip(properties(wanted))
+        .map(|(a, b)| match (a, b) {
+            (Some(old), Some(new)) if *old == new => '=',
+            (Some(_), Some(_)) => '!',
+            (None, Some(_)) => '+',
+            (Some(_), None) => '-',
+            (None, None) => '?',
+        })
+        .collect();
+    let ip_rows = rows!(GetIpInterfaceTable,AF_UNSPEC,rows:MIB_IPINTERFACE_ROW,
+        // SAFETY: the live SDK row contains the complete LUID.
+        rows.iter().filter(|row| unsafe { row.InterfaceLuid.Value } == previous.id.luid).count());
     let addresses = rows!(GetUnicastIpAddressTable,AF_UNSPEC,rows:MIB_UNICASTIPADDRESS_ROW,
         snapshot::addresses(rows,None,policy.ipv6))
     .is_ok();
@@ -215,7 +301,7 @@ pub(crate) fn removal_report(policy: &Policy) -> Result<String> {
     .is_ok();
     let dns = snapshot::dns_on(&adapters()?, policy, None, best_route).is_ok();
     Ok(format!(
-        "cfgmgr={node}/{status}/{problem}, inventory={}, clear: pnp={pnp} raw={raw} normal={normal} addresses={addresses} routes={routes} dns={dns}",
+        "cfgmgr={node}/{status}/{problem}, inventory={}, clear: pnp={pnp} raw={raw} normal={normal} addresses={addresses} routes={routes} dns={dns} row={residue} properties={props} ip={ip_rows}",
         inventory.is_ok()
     ))
 }
