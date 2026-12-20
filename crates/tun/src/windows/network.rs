@@ -172,6 +172,54 @@ pub fn inspect(
     Ok(id)
 }
 
+// Test diagnostics must not log names, addresses, interface IDs or system
+// tables. Evaluate each absence check separately even if the first fails.
+#[cfg(test)]
+pub(crate) fn removal_report(policy: &Policy) -> Result<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_Status, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
+    };
+    let name = &policy.adapter.device;
+    let wanted = guid(name)?;
+    let instance = super::wide(format!(
+        r"SWD\Wintun\{}",
+        uuid::Uuid::from_bytes_le(wanted).braced()
+    ));
+    let mut dev = 0;
+    let (mut status, mut problem) = (0, 0);
+    // SAFETY: read only the test session's exact instance and its status.
+    let node = unsafe {
+        let result = CM_Locate_DevNodeW(&mut dev, instance.as_ptr(), CM_LOCATE_DEVNODE_NORMAL);
+        if result == CR_SUCCESS {
+            CM_Get_DevNode_Status(&mut status, &mut problem, dev, 0)
+        } else {
+            result
+        }
+    };
+    let inventory = pnp::devices();
+    let pnp = inventory
+        .as_ref()
+        .is_ok_and(|list| snapshot::wintun_identity(list, name, wanted, false).is_ok());
+    let table = |level| -> Result<bool> {
+        rows!(GetIfTable2Ex,level,rows:MIB_IF_ROW2,
+            snapshot::interface(rows,name,wanted,false))
+        .map(|id| id.is_none())
+    };
+    let raw = table(MibIfTableRaw).unwrap_or(false);
+    let normal = table(MibIfTableNormal).unwrap_or(false);
+    let addresses = rows!(GetUnicastIpAddressTable,AF_UNSPEC,rows:MIB_UNICASTIPADDRESS_ROW,
+        snapshot::addresses(rows,None,policy.ipv6))
+    .is_ok();
+    let routes = rows!(GetIpForwardTable2,AF_UNSPEC,rows:MIB_IPFORWARD_ROW2,
+        snapshot::routes(rows,None,&BTreeSet::new()))
+    .is_ok();
+    let dns = snapshot::dns_on(&adapters()?, policy, None, best_route).is_ok();
+    Ok(format!(
+        "cfgmgr={node}/{status}/{problem}, inventory={}, clear: pnp={pnp} raw={raw} normal={normal} addresses={addresses} routes={routes} dns={dns}",
+        inventory.is_ok()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
