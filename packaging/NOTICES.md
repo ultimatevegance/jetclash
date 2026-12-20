@@ -24,8 +24,8 @@ respective licenses and copyright notices.
 
 * [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/tree/v1.19.35),
   MetaCubeX and contributors, GNU GPL version 3 (`engines/MIHOMO-LICENSE`).
-  The macOS package preserves the upstream signature if valid and no
-  Developer ID is specified. Otherwise the packaged copy is re-signed.
+  The macOS package re-signs the verified upstream executable with Hardened
+  Runtime and records the upstream and packaged SHA-256 digests.
 * The maintainer of `github.com/rasky/go-lzo` clarified its license as
   [GPL-2.0-or-later](https://github.com/rasky/go-lzo/blob/ad21c35a111113348567708a4db74f998be1a4c3/README.md).
   This [documentation change](https://github.com/rasky/go-lzo/compare/96a758eda86e...ad21c35a111113348567708a4db74f998be1a4c3)

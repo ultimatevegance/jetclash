@@ -33,7 +33,7 @@ def options(description, mac_only=False, *, release=False):
     if release:
         parser.add_argument("--developer-id", help="require this full Developer ID Application identity")
         parser.add_argument("--release", action="store_true",
-                            help="require stapled macOS notarization and offline TUN trust checks")
+                            help="check the macOS TUN trust policy; --developer-id also requires notarization")
     args = parser.parse_args()
     cpu, _, suffix = ENGINE["native_target"]().partition("-")
     system = PKG["SYSTEMS"].get(suffix)
@@ -46,8 +46,8 @@ def options(description, mac_only=False, *, release=False):
         if args.developer_id is not None and (
                 system != "macos" or not PKG["DEVELOPER"].fullmatch(args.developer_id)):
             parser.error("expected full macOS Developer ID Application identity")
-        if args.release and not args.developer_id:
-            parser.error("--release requires --developer-id")
+        if args.release and system != "macos":
+            parser.error("--release is a macOS trust check")
         return *result, args.developer_id, args.release
     return result
 
@@ -114,7 +114,7 @@ def check_resources(resources):
 # Reuse the runtime's exact SecStaticCode flags, requirement and entitlement
 # checks. The build host may have a different CPU from the inspected bundle.
 TRUST_CHECK = r"""
-#import "wire.h"
+#import "local.h"
 static BOOL inspect(NSString *path, NSString *team, NSString *identifier, BOOL nested) {
     SecStaticCodeRef code = NULL;
     NSURL *url = [NSURL fileURLWithPath:path];
@@ -130,6 +130,11 @@ int main(int argc, const char **argv) {
         if (argc != 3) return 1;
         NSString *app = @(argv[1]), *team = @(argv[2]);
         NSString *helper = [app stringByAppendingPathComponent:@"Contents/MacOS/jetclash-service"];
+        if ([team isEqual:@"-"]) {
+            uint8_t a[20], b[20];
+            return !(localCode(app, NO, 0, 0, a) && localCode(helper, YES, 0, 0, b)
+                     && memcmp(a, b, sizeof(a)));
+        }
         NSString *path = [app stringByAppendingPathComponent:@"Contents/Library/LaunchDaemons/" JC_PLIST];
         NSDictionary *job = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:path] error:NULL];
         return !(correctJob(job, team) && inspect(app, team, @JC_APP, YES)
@@ -139,20 +144,24 @@ int main(int argc, const char **argv) {
 """
 
 
-def check_notarization(app, identity):
-    match = PKG["DEVELOPER"].fullmatch(identity or "")
-    require(match, "Release verification requires a Developer ID Application identity")
-    ticket = app / "Contents/CodeResources"
-    require(ticket.is_file() and not ticket.is_symlink() and ticket.stat().st_size,
-            "Missing stapled notarization ticket")
-    subprocess.run(["/usr/bin/xcrun", "stapler", "validate", app], check=True)
+def check_trust(app, team):
     with tempfile.TemporaryDirectory() as tmp:
         verifier = Path(tmp) / "verify-trust"
         subprocess.run(["/usr/bin/clang", "-x", "objective-c", "-fobjc-arc", "-fblocks",
                         "-mmacosx-version-min=13.0", "-I", ROOT / "crates/tun/native/macos",
                         "-framework", "Foundation", "-framework", "Security",
                         "-o", verifier, "-"], input=TRUST_CHECK, text=True, cwd=tmp, check=True)
-        subprocess.run([verifier, app.absolute(), match[1]], cwd=tmp, check=True)
+        subprocess.run([verifier, app.resolve(strict=True), team], cwd=tmp, check=True)
+
+
+def check_notarization(app, identity):
+    match = PKG["DEVELOPER"].fullmatch(identity or "")
+    require(match, "Notarization requires a Developer ID Application identity")
+    ticket = app / "Contents/CodeResources"
+    require(ticket.is_file() and not ticket.is_symlink() and ticket.stat().st_size,
+            "Missing stapled notarization ticket")
+    subprocess.run(["/usr/bin/xcrun", "stapler", "validate", app], check=True)
+    check_trust(app, match[1])
     return ticket
 
 
@@ -183,8 +192,14 @@ def check_macos(app, arch, upstream, identity=None, release=False):
     pin = f"jetclash-mihomo:{upstream}:{PKG['digest'](core)}"
     for consumer in (executable, daemon):
         require(PKG["contains_pin"](consumer, pin), f"{consumer.name}: bundled Mihomo pin mismatch")
-    expected = {plist, icon, executable, core, daemon, launch, contents / "_CodeSignature/CodeResources"}
-    if release or (contents / "CodeResources").exists():
+    expected = {plist, icon, executable, core, daemon, contents / "_CodeSignature/CodeResources"}
+    if signer:
+        expected.add(launch)
+    if release and identity is None:
+        require(not signer and not (contents / "CodeResources").exists(),
+                "Expected a local build without a Developer ID or notarization ticket")
+        check_trust(app, "-")
+    elif release or (contents / "CodeResources").exists():
         expected.add(check_notarization(app, signer))
     return expected
 
@@ -215,8 +230,9 @@ def check_machine(path, system, arch):
 def verify(dist, system, arch, target, identity=None, release=False, *, archive=None):
     stem = f"JetClash-{system}-{arch}"
     mac = system == "macos"
-    require(not release or (mac and PKG["DEVELOPER"].fullmatch(identity or "")),
-            "Release verification requires macOS and an explicit Developer ID Application identity")
+    require(not release or mac, "Release verification requires macOS")
+    require(identity is None or (mac and PKG["DEVELOPER"].fullmatch(identity)),
+            "Expected a full macOS Developer ID Application identity")
     app = dist / ("JetClash.app" if mac else stem)
     files = check_zip(app, archive if archive is not None else dist / (stem + ".zip"))
     resources = app / "Contents/Resources" if mac else app

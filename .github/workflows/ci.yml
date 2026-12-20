@@ -37,6 +37,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       publisher: ${{ steps.publisher.outputs.sha256 }}
+      macos: ${{ steps.policy.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -46,7 +47,8 @@ jobs:
           python-version: '3.12'
       - id: publisher
         run: echo "sha256=$(sha256sum scripts/release-assets.py | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - if: github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble'
+      - id: policy
+        if: github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble'
         run: python scripts/release-assets.py check
       - run: python scripts/check-locales.py
       - run: python scripts/check-site.py
@@ -71,8 +73,8 @@ jobs:
     timeout-minutes: 120
     env:
       NATIVE_TARGET: ${{ matrix.target }}
-      # Tag builds for macOS are signed from a fresh checkout in a separate job.
-      PACKAGE: ${{ (github.ref_type == 'tag' && !endsWith(matrix.target, '-apple-darwin')) || inputs.scope == 'package' || inputs.scope == 'assemble' }}
+      # Only an explicitly selected Developer ID release uses the separate signing job.
+      PACKAGE: ${{ (github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble') && (!endsWith(matrix.target, '-apple-darwin') || needs.checks.outputs.macos == 'local') }}
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -152,8 +154,11 @@ jobs:
         run: cargo clean --locked --profile dev
       - if: env.PACKAGE == 'true'
         run: python scripts/package-jetclash.py
-      - if: env.PACKAGE == 'true'
+      - if: env.PACKAGE == 'true' && runner.os != 'macOS'
         run: python scripts/verify-package.py
+      - name: Check local macOS package pins and offline TUN trust policy
+        if: env.PACKAGE == 'true' && runner.os == 'macOS'
+        run: python scripts/verify-package.py --release
       - if: env.PACKAGE == 'true'
         run: python scripts/smoke-package.py
       - if: env.PACKAGE == 'true' && runner.os == 'macOS'
@@ -179,8 +184,10 @@ jobs:
           retention-days: 7
 
   macos-signing:
-    needs: native
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
+    needs: [checks, native]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      github.repository == 'ultimatevegance/jetclash' && needs.checks.outputs.macos == 'developer-id'
     environment: macos-signing
     strategy:
       fail-fast: false
@@ -244,11 +251,13 @@ jobs:
           retention-days: 7
 
   assemble:
-    needs: [native, macos-signing]
+    needs: [checks, native, macos-signing]
     if: >-
-      !cancelled() && needs.native.result == 'success' &&
-      ((github.ref_type == 'tag' && needs.macos-signing.result == 'success') ||
-       (inputs.scope == 'assemble' && github.ref_type == 'branch' && needs.macos-signing.result == 'skipped'))
+      !cancelled() && needs.checks.result == 'success' && needs.native.result == 'success' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.scope == 'assemble')) &&
+      ((needs.checks.outputs.macos == 'local' && needs.macos-signing.result == 'skipped') ||
+       (needs.checks.outputs.macos == 'developer-id' && needs.macos-signing.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -278,7 +287,10 @@ jobs:
 
   publish:
     needs: [checks, assemble]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.assemble.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      github.repository == 'ultimatevegance/jetclash'
     environment: release-approval
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -297,6 +309,7 @@ jobs:
         env:
           EXPECTED: ${{ needs.checks.outputs.publisher }}
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
           test ! -L scripts/release-assets.py
           echo "$EXPECTED  scripts/release-assets.py" | sha256sum --check --strict

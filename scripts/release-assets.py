@@ -16,6 +16,9 @@ REPO = "ultimatevegance/jetclash"
 # workflow's tag filter after verifying the TUN lifecycle on the release builds.
 RELEASE_REF = None
 WITHDRAWN = frozenset({"v0.0.1"})
+# A distribution change is a reviewed source change. Never select the
+# authorization model based on whether a certificate happens to be available.
+MACOS_DISTRIBUTION = "local"
 GROUPS = {
     "aarch64-apple-darwin": {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip"},
     "x86_64-apple-darwin": {"JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip"},
@@ -52,6 +55,15 @@ def release_push():
             and os.environ.get("GITHUB_EVENT_NAME") == "push"
             and re.fullmatch("[0-9a-f]{40}", os.environ.get("GITHUB_SHA", "")),
             "Signing and publication require an approved JetClash tag push")
+
+
+def macos_distribution(ref):
+    if not ref.startswith("refs/tags/"):
+        require(ref.startswith("refs/heads/"), "Expected a branch or approved tag")
+        return "local"
+    release_push()
+    require(MACOS_DISTRIBUTION in ("local", "developer-id"), "Unknown macOS distribution")
+    return MACOS_DISTRIBUTION
 
 
 def digest(path):
@@ -189,11 +201,13 @@ def main():
     task = parser.parse_args().task
     if task == "check":
         ref = os.environ["GITHUB_REF"]
-        if ref.startswith("refs/tags/"):
-            release_push()
+        distribution = macos_distribution(ref)
         tag = version_tag(Path("Cargo.toml").read_text("utf-8"), ref)
         notes = Path("docs/releases") / f"{tag}.md"
         require(not notes.is_symlink() and notes.read_text("utf-8").strip(), "Missing release notes")
+        if "GITHUB_OUTPUT" in os.environ:
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                print("macos=" + distribution, file=out)
     elif task == "stage":
         stage(Path("dist"), Path("staged"), os.environ["NATIVE_TARGET"])
     elif task == "assemble":

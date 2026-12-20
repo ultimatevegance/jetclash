@@ -53,11 +53,10 @@ class VerificationTests(unittest.TestCase):
         upstream = V["ENGINE"]["MIHOMO_SHA"][self.args[-1]][1]
         self.exe.write_text(f"jetclash-mihomo:{upstream}:{PKG['digest'](self.core)}")
         self.daemon = self.core.with_name("jetclash-service")
-        self.daemon.write_bytes(b"daemon:" + self.exe.read_bytes())
+        self.daemon.write_bytes(b"daemon:" + self.exe.read_bytes() + PKG["launch_plist"]())
+        with self.exe.open("ab") as out:
+            out.write(f"jetclash-service:{PKG['digest'](self.daemon)}".encode())
         self.launch = self.contents / "Library/LaunchDaemons" / PKG["TUN_PLIST"]
-        self.launch.parent.mkdir(parents=True)
-        self.launch.write_bytes(PKG["launch_plist"]())
-        self.launch.chmod(0o644)
         for binary in (self.core, self.exe, self.daemon):
             binary.chmod(0o755)
         PKG["notices"](self.resources)
@@ -103,7 +102,11 @@ class VerificationTests(unittest.TestCase):
             kwargs["stdout"].write(f"JetClash verified Mihomo {V['ENGINE']['STABLE']}\n".encode())
         elif cmd[1] == "--display":
             identifier = PKG["TUN_ID"] if cmd[-1].name == self.daemon.name else PKG["APP_ID"]
-            return subprocess.CompletedProcess(cmd, 0, stderr=f"Identifier={identifier}\nSignature=adhoc")
+            if cmd[-1].name == "mihomo":
+                identifier += ".mihomo"
+            return subprocess.CompletedProcess(cmd, 0, stderr=(
+                f"Identifier={identifier}\nSignature=adhoc\nTeamIdentifier=not set\n"
+                "CodeDirectory v=20500 flags=0x10002(adhoc,runtime)"))
         elif cmd[0].endswith("iconutil"):
             cmd[-1].mkdir()
             for size in (16, 32, 128, 256, 512):
@@ -325,13 +328,21 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing embedded"):
             self.verify()
         self.daemon.write_bytes(b"daemon")
+        with self.assertRaisesRegex(ValueError, "local TUN launch plist"):
+            self.verify()
+        self.daemon.write_bytes(b"daemon" + PKG["launch_plist"]())
+        with self.assertRaisesRegex(ValueError, "service pin mismatch"):
+            self.verify()
+        with self.exe.open("ab") as out:
+            out.write(f"jetclash-service:{PKG['digest'](self.daemon)}".encode())
         with self.assertRaisesRegex(ValueError, "jetclash-service: bundled Mihomo pin mismatch"):
             self.verify()
+        self.launch.parent.mkdir(parents=True)
         self.launch.write_bytes(b"other")
         with self.assertRaisesRegex(ValueError, "launch plist"):
             self.verify()
 
-    def test_adhoc_cannot_pass_release_check_or_swap_identifiers(self):
+    def test_adhoc_cannot_impersonate_a_developer_id_or_swap_identifiers(self):
         with self.assertRaisesRegex(ValueError, "Developer ID"):
             PKG["check_signatures"](self.app, "Developer ID Application: Example (TEST123456)")
         def swapped(cmd, **kwargs):
@@ -343,7 +354,46 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identifier"):
             self.verify()
 
-    def test_release_rejects_adhoc_even_with_fake_ticket(self):
+    def test_local_release_requires_the_runtime_policy_and_no_ticket(self):
+        def local(cmd, **kwargs):
+            if Path(cmd[0]).name == "verify-trust":
+                self.assertEqual(cmd[1:], [self.app.resolve(), "-"])
+                self.calls.append(cmd)
+                if failure:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+            if cmd[0] == "/usr/bin/clang":
+                self.assertIn("localCode(app, NO, 0, 0, a)", kwargs["input"])
+                self.assertIn("localCode(helper, YES, 0, 0, b)", kwargs["input"])
+            return self.tool(cmd, **kwargs)
+        self.run.side_effect = local
+        PKG["archive"](self.app, self.zip)
+        failure = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            V["verify"](*self.args, release=True)
+        failure = False
+        V["verify"](*self.args, release=True)
+        self.assertEqual(Path(self.calls[-1][0]).name, "verify-trust")
+        self.assertFalse(any("stapler" in cmd for cmd in self.calls))
+
+    def test_local_release_rejects_unsigned_runtime_exceptions_and_team_id(self):
+        for image in (self.app, self.daemon, self.core):
+            for issue in ("runtime", "team", "entitlement"):
+                def changed(cmd, **kwargs):
+                    result = self.tool(cmd, **kwargs)
+                    if cmd[1] == "--display" and cmd[-1] == image:
+                        if issue == "runtime":
+                            result.stderr = result.stderr.replace(",runtime", "")
+                        if issue == "team":
+                            result.stderr = result.stderr.replace("not set", "TEAM123456")
+                        if issue == "entitlement" and "--entitlements" in cmd:
+                            result.stdout = plistlib.dumps({"com.apple.security.get-task-allow": True})
+                    return result
+                self.run.side_effect = changed
+                with self.subTest(image=image, issue=issue), self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_release_rejects_adhoc_with_fake_ticket(self):
         (self.contents / "CodeResources").write_bytes(b"ticket")
         PKG["archive"](self.app, self.zip)
         for identity in (None, "Developer ID Application: Example (TEST123456)"):
@@ -353,6 +403,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_release_requires_staple_and_runtime_policy(self):
         identity = "Developer ID Application: Example (TEST123456)"
+        self.launch.parent.mkdir(parents=True)
         self.launch.write_bytes(PKG["launch_plist"](identity))
         ticket = self.contents / "CodeResources"
         def signed(cmd, **kwargs):
@@ -362,7 +413,7 @@ class VerificationTests(unittest.TestCase):
                     f"Identifier={identifier}\nAuthority={identity}\nTeamIdentifier=TEST123456\n"
                     "CodeDirectory v=20500 flags=0x10000(runtime)\nTimestamp=Dec 1, 2026"))
             if Path(cmd[0]).name == "verify-trust":
-                self.assertEqual(cmd[1:], [self.app.absolute(), "TEST123456"])
+                self.assertEqual(cmd[1:], [self.app.resolve(), "TEST123456"])
                 self.calls.append(cmd)
                 if failure == "policy":
                     raise subprocess.CalledProcessError(1, cmd)

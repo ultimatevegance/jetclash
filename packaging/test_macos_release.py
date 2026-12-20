@@ -68,12 +68,18 @@ class SigningTests(unittest.TestCase):
             (ref, {"NOTARY_KEY_BASE64": base64.b64encode(b"other").decode()}),
         ]:
             with patch.dict(os.environ, values | changed), \
-                    patch.dict(R["release_push"].__globals__, RELEASE_REF=configured):
+                    patch.dict(R["release_push"].__globals__, RELEASE_REF=configured,
+                               MACOS_DISTRIBUTION="developer-id"):
                 with self.assertRaises(ValueError):
                     M["ci_credentials"]()
                 for key in ["NOTARY_KEY_ID", "NOTARY_ISSUER_ID", "NOTARY_KEY_BASE64"]:
                     self.assertNotIn(key, os.environ)
-        with patch.dict(os.environ, values), patch.dict(R["release_push"].__globals__, RELEASE_REF=ref):
+        with patch.dict(os.environ, values), patch.dict(R["release_push"].__globals__,
+                                                       RELEASE_REF=ref, MACOS_DISTRIBUTION="local"):
+            with self.assertRaisesRegex(ValueError, "signing is disabled"):
+                M["ci_credentials"]()
+        with patch.dict(os.environ, values), patch.dict(R["release_push"].__globals__,
+                                                       RELEASE_REF=ref, MACOS_DISTRIBUTION="developer-id"):
             self.assertEqual(M["ci_credentials"](), (KEY, "ABCDE00123", SUBMISSION))
         self.run.assert_not_called()
         self.listing.assert_not_called()

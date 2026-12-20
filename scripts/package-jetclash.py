@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "app.justus.JetClash"
 TUN_ID = APP_ID + ".tun"
 TUN_PLIST = TUN_ID + ".plist"
+LOCAL_ID = TUN_ID + ".local"
+LOCAL_PLIST = LOCAL_ID + ".plist"
+LOCAL_MODE = "JETCLASH_MACOS_TUN"
 DEVELOPER = re.compile(r"Developer ID Application: [^\r\n]+ \(([A-Z0-9]{10})\)")
 DATA = ("Country.mmdb", "geoip.dat", "geosite.dat")
 ENGINE_LICENSES = ("MIHOMO-LICENSE", "META-RULES-DAT-LICENSE")
@@ -91,7 +94,7 @@ def check_shaders(binary, outputs):
     print(f"Verified {2 * len(SHADERS)} embedded GPUI shaders (vs_4_1, ps_4_1)")
 
 
-def build(debug, system, pin=None, *, service=False, service_pin=None):
+def build(debug, system, pin=None, *, service=False, service_pin=None, local=False):
     cmd = ["cargo", "build", "--locked"]
     if not debug:
         cmd.append("--release")
@@ -105,6 +108,11 @@ def build(debug, system, pin=None, *, service=False, service_pin=None):
     env = os.environ.copy()
     env.pop(CORE_PIN, None)
     env.pop(SERVICE_PIN, None)
+    env.pop(LOCAL_MODE, None)
+    if local:
+        if system != "macos" or not pin or (not service and not service_pin):
+            raise ValueError("Missing local macOS package pins")
+        env[LOCAL_MODE] = "local"
     if system == "windows":
         # Packaging is native: only use the local Windows SDK compiler.
         env.pop("GPUI_SHADERS_DIR", None)
@@ -220,7 +228,7 @@ def contains_pin(path, pin):
 
 
 def launch_plist(identity=None):
-    source = ROOT / "crates/tun/native/macos" / TUN_PLIST
+    source = ROOT / "crates/tun/native/macos" / (TUN_PLIST if identity else LOCAL_PLIST)
     if source.is_symlink() or not source.is_file():
         raise ValueError("Invalid TUN launch plist source")
     expected = {
@@ -228,6 +236,10 @@ def launch_plist(identity=None):
         "BundleProgram": f"Contents/MacOS/{SERVICE}",
         "MachServices": {TUN_ID: True, TUN_ID + ".maintenance": True},
         "SpawnConstraint": {"signing-identifier": TUN_ID, "team-identifier": "$(DEVELOPMENT_TEAM)"},
+    } if identity else {
+        "Label": LOCAL_ID,
+        "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LOCAL_ID}/{SERVICE}"],
+        "MachServices": {LOCAL_ID: True},
     }
     class UniqueKeys(dict):
         def __setitem__(self, key, value):
@@ -237,21 +249,34 @@ def launch_plist(identity=None):
 
     data = source.read_bytes()
     if (plistlib.dumps(plistlib.loads(data, dict_type=UniqueKeys)) != plistlib.dumps(expected)
-            or data.count(b"$(DEVELOPMENT_TEAM)") != 1):
+            or data.count(b"$(DEVELOPMENT_TEAM)") != int(bool(identity))):
         raise ValueError("Unexpected TUN launch plist")
-    match = DEVELOPER.fullmatch(identity) if identity else None
-    if identity and not match:
+    if not identity:
+        return data
+    match = DEVELOPER.fullmatch(identity)
+    if not match:
         raise ValueError("Expected a full Developer ID Application identity")
-    # An ad-hoc build has no team and must never match a valid Team ID.
-    return data.replace(b"$(DEVELOPMENT_TEAM)", match[1].encode() if match else b"ADHOC")
+    return data.replace(b"$(DEVELOPMENT_TEAM)", match[1].encode())
 
 
 def embed_launch_plist(contents, identity):
+    if not identity:
+        # The local job is compiled into the two binaries, never registered
+        # from an app-writable BundleProgram or a placeholder Team ID.
+        launch_plist()
+        return
     plist = contents / "Library/LaunchDaemons" / TUN_PLIST
     plist.parent.mkdir(parents=True)
     plist.write_bytes(launch_plist(identity))
     plist.chmod(0o644)
     subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
+
+
+def check_entitlements(path):
+    entitlements = subprocess.run(["/usr/bin/codesign", "--display", "--entitlements", "-", path],
+                                  check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    if entitlements and plistlib.loads(entitlements):
+        raise ValueError(f"Unexpected signing entitlements: {path}")
 
 
 def signature(path, identifier, identity=None, *, allow_adhoc=False, disk_image=False):
@@ -260,14 +285,18 @@ def signature(path, identifier, identity=None, *, allow_adhoc=False, disk_image=
     lines = result.stderr.splitlines()
     if identifier and f"Identifier={identifier}" not in lines:
         raise ValueError(f"Wrong signing identifier: {path}")
+    runtime = any(re.search(r"\bflags=0x[0-9a-f]+\([^)]*\bruntime\b", s)
+                  for s in lines if s.startswith("CodeDirectory "))
     if allow_adhoc and not identity and "Signature=adhoc" in lines:
+        if not runtime or "TeamIdentifier=not set" not in lines or disk_image:
+            raise ValueError(f"Expected hardened local signature: {path}")
+        check_entitlements(path)
         return None
     authority = next((s[10:] for s in lines if s.startswith("Authority=")), "")
     match = DEVELOPER.fullmatch(authority)
     if (not match or (identity and authority != identity)
             or f"TeamIdentifier={match[1]}" not in lines
-            or (not disk_image and not any(re.search(r"\bflags=0x[0-9a-f]+\([^)]*\bruntime\b", s)
-                                           for s in lines if s.startswith("CodeDirectory ")))
+            or (not disk_image and not runtime)
             or not any(s.startswith("Timestamp=") and re.search(r"[0-9]", s[10:])
                        for s in lines)):
         kind = "timestamped" if disk_image else "timestamped, hardened"
@@ -283,11 +312,7 @@ def signature(path, identifier, identity=None, *, allow_adhoc=False, disk_image=
     if disk_image:
         # A UDIF image has a signature but no executable runtime or entitlements.
         return authority
-    entitlements = subprocess.run(["/usr/bin/codesign", "--display", "--entitlements", "-", path],
-                                  check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
-    if entitlements and plistlib.loads(entitlements):
-        # None of the three release executables requests any exception.
-        raise ValueError(f"Unexpected signing entitlements: {path}")
+    check_entitlements(path)
     return authority
 
 
@@ -303,9 +328,18 @@ def check_signatures(app, identity=None):
         raise ValueError("Mismatched TUN signature")
     if signer:
         signature(core, None, signer)
-    launch = app / "Contents/Library/LaunchDaemons" / TUN_PLIST
-    if launch.read_bytes() != launch_plist(signer):
-        raise ValueError("TUN launch plist mismatch")
+        launch = app / "Contents/Library/LaunchDaemons" / TUN_PLIST
+        if launch.read_bytes() != launch_plist(signer):
+            raise ValueError("TUN launch plist mismatch")
+    else:
+        if signature(core, APP_ID + ".mihomo", allow_adhoc=True) is not None:
+            raise ValueError("Mismatched local core signature")
+        if (app / "Contents/Library/LaunchDaemons").exists():
+            raise ValueError("Unexpected embedded TUN launch plist")
+        if not contains_pin(daemon, launch_plist().decode("ascii")):
+            raise ValueError("Missing local TUN launch plist")
+        if not contains_pin(macos / "jetclash", f"jetclash-service:{digest(daemon)}"):
+            raise ValueError("Local macOS service pin mismatch")
     return signer
 
 
@@ -313,27 +347,24 @@ def sign(app, core, identity, debug, upstream, *, keychain=None):
     signer = ["/usr/bin/codesign", "--force", "--sign", identity or "-"]
     if keychain is not None:
         signer += ["--keychain", keychain]
-    signer += ["--options", "runtime", "--timestamp"] if identity else ["--timestamp=none"]
+    signer += ["--options", "runtime", "--timestamp" if identity else "--timestamp=none"]
     verify = ["/usr/bin/codesign", "--verify", "--strict"]
     if digest(core) != upstream:
         raise ValueError("Mihomo changed after upstream verification")
-    preserve = not identity and subprocess.run([*verify, core], check=False).returncode == 0
-    if not preserve:
-        subprocess.run([*signer, core], check=True)
+    subprocess.run([*signer, "--identifier", APP_ID + ".mihomo", core], check=True)
     subprocess.run([*verify, core], check=True)
     signed = digest(core)
-    if preserve and signed != upstream:
-        raise ValueError("Signature verification unexpectedly changed Mihomo")
     # Re-signing changes the executable bytes. Build *both* consumers only
     # after that operation, with the same upstream-to-packaged binding.
     pin = f"jetclash-mihomo:{upstream}:{signed}"
     daemon = core.with_name(SERVICE)
-    copy(build(debug, "macos", pin, service=True), daemon, True)
+    copy(build(debug, "macos", pin, service=True, local=not identity), daemon, True)
     subprocess.run([*signer, "--identifier", TUN_ID, daemon], check=True)
     subprocess.run([*verify, daemon], check=True)
     sealed_daemon = digest(daemon)
     executable = core.with_name("jetclash")
-    copy(build(debug, "macos", pin), executable, True)
+    service_pin = f"jetclash-service:{sealed_daemon}" if not identity else None
+    copy(build(debug, "macos", pin, service_pin=service_pin, local=not identity), executable, True)
     # Do not use --deep when signing: the desktop checks the exact core bytes.
     subprocess.run([*signer, app], check=True)
     check_signatures(app, identity)

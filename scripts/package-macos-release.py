@@ -45,6 +45,8 @@ def ci_credentials():
     key_id = os.environ.pop("NOTARY_KEY_ID", "")
     issuer = os.environ.pop("NOTARY_ISSUER_ID", "")
     RELEASE["release_push"]()
+    require(RELEASE["macos_distribution"](os.environ["GITHUB_REF"]) == "developer-id",
+            "Developer ID signing is disabled for this release")
     RELEASE["version_tag"]((ROOT / "Cargo.toml").read_text("utf-8"), os.environ["GITHUB_REF"])
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("RUNNER_OS") == "macOS", "Expected an isolated hosted macOS runner")

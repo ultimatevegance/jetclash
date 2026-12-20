@@ -252,6 +252,27 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             R["version_tag"](CARGO.replace(TAG[1:], TAG[1:] + "+dev"), "refs/heads/main")
 
+    def test_macos_distribution_is_fixed_by_the_approved_source(self):
+        ref = "refs/tags/" + TAG
+        select = R["macos_distribution"]
+        self.assertEqual(select(ref), "local")
+        with patch.dict(os.environ, DEVELOPER_ID="present", MACOS_DISTRIBUTION="developer-id"):
+            self.assertEqual(select(ref), "local")
+        with patch.dict(select.__globals__, MACOS_DISTRIBUTION="developer-id"):
+            self.assertEqual(select(ref), "developer-id")
+            self.assertEqual(select("refs/heads/main"), "local")
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+                with self.assertRaisesRegex(ValueError, "tag push"):
+                    select(ref)
+        with patch.dict(select.__globals__, MACOS_DISTRIBUTION="auto"):
+            with self.assertRaisesRegex(ValueError, "distribution"):
+                select(ref)
+        with patch.dict(select.__globals__, RELEASE_REF=None):
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                select(ref)
+        with self.assertRaisesRegex(ValueError, "branch"):
+            select("refs/pull/10/merge")
+
     def test_other_tag_cannot_publish_even_with_matching_manifest(self):
         self.assemble()
         os.environ["GITHUB_REF"] = "refs/tags/v0.0.2"

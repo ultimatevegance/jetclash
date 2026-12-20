@@ -54,6 +54,8 @@ class PackageTests(unittest.TestCase):
         self.signers = {}
         self.launch = self.root / "crates/tun/native/macos" / pkg["TUN_PLIST"]
         pkg["copy"](SCRIPT.parents[1] / "crates/tun/native/macos" / self.launch.name, self.launch)
+        self.local = self.launch.with_name(pkg["LOCAL_PLIST"])
+        pkg["copy"](SCRIPT.parents[1] / "crates/tun/native/macos" / self.local.name, self.local)
         self.binary = self.root / "target/release/jetclash"
         self.expected = {"mihomo", "Country.mmdb", "geosite.dat", "geoip.dat",
                          "MIHOMO-LICENSE", "META-RULES-DAT-LICENSE"}
@@ -75,6 +77,9 @@ class PackageTests(unittest.TestCase):
             env = kwargs["env"]
             pin = env.get(pkg["CORE_PIN"], "") + env.get(pkg["SERVICE_PIN"], "")
             binary.write_bytes(b"fixture:" + name.encode() + pin.encode())
+            if env.get(pkg["LOCAL_MODE"]) == "local":
+                with binary.open("ab") as f:
+                    f.write(self.local.read_bytes())
             event = {"reason": "compiler-artifact", "executable": str(binary), "features": []}
             events = [event]
             if binary.name == "jetclash.exe":
@@ -101,7 +106,10 @@ class PackageTests(unittest.TestCase):
         if "--display" in cmd:
             identity = self.signers[cmd[-1]]
             identifier = pkg["TUN_ID"] if cmd[-1].name == "jetclash-service" else pkg["APP_ID"]
-            details = "Signature=adhoc" if identity == "-" else (
+            if cmd[-1].name == "mihomo":
+                identifier += ".mihomo"
+            details = ("Signature=adhoc\nTeamIdentifier=not set\n"
+                       "CodeDirectory v=20500 flags=0x10002(adhoc,runtime)") if identity == "-" else (
                 f"Authority={identity}\nTeamIdentifier=TEST123456\n"
                 "CodeDirectory v=20500 flags=0x10000(runtime)\nTimestamp=Dec 1, 2026")
             return subprocess.CompletedProcess(cmd, 0, stderr=f"Identifier={identifier}\n{details}")
@@ -139,18 +147,22 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((self.root / "engines/mihomo").read_text(), "dummy engines/mihomo")
         core = contents / "MacOS/mihomo"
         self.assertEqual(list(app.rglob("mihomo")), [core])
-        self.assertEqual(core.read_text(), "dummy engines/mihomo")
+        self.assertEqual(core.read_text(), "signed")
         commands = [call.args[0] for call in self.run.call_args_list]
         self.assertIn("--verify", commands[0])
         self.assertEqual(commands[0][-1], engines)
         signing = [cmd for cmd in commands if "--sign" in cmd]
-        self.assertEqual([cmd[-1] for cmd in signing], [core.with_name("jetclash-service"), app])
-        self.assertIn(pkg["TUN_ID"], signing[0])
-        self.assertEqual((contents / "Library/LaunchDaemons" / self.launch.name).read_bytes(),
-                         self.launch.read_bytes().replace(b"$(DEVELOPMENT_TEAM)", b"ADHOC"))
+        service = core.with_name("jetclash-service")
+        self.assertEqual([cmd[-1] for cmd in signing], [core, service, app])
+        self.assertIn(pkg["TUN_ID"], signing[1])
+        self.assertFalse((contents / "Library/LaunchDaemons").exists())
+        self.assertIn(self.local.read_bytes(), service.read_bytes())
+        self.assertIn(f"jetclash-service:{pkg['digest'](service)}".encode(),
+                      (contents / "MacOS/jetclash").read_bytes())
         self.assertIn(["/usr/bin/codesign", "--verify", "--strict", core], commands)
         for cmd in signing:
             self.assertIn("--timestamp=none", cmd)
+            self.assertIn("runtime", cmd)
             self.assertEqual(cmd[cmd.index("--sign") + 1], "-")
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], "app.justus.JetClash")
@@ -181,9 +193,14 @@ class PackageTests(unittest.TestCase):
     def test_explicit_identity_signs_inside_out(self):
         identity = IDENTITY
         keychain = self.root / "temporary.keychain-db"
-        with patch.dict(os.environ, {pkg["CORE_PIN"]: "untrusted"}):
+        with patch.dict(os.environ, {pkg["CORE_PIN"]: "untrusted", pkg["LOCAL_MODE"]: "local",
+                                     pkg["SERVICE_PIN"]: "untrusted"}):
             app = pkg["stage"](self.work, False, "aarch64-apple-darwin", "macos", "arm64",
                                identity, keychain=keychain)
+        for call in self.run.call_args_list:
+            if call.args[0][0] == "cargo":
+                self.assertNotIn(pkg["LOCAL_MODE"], call.kwargs["env"])
+                self.assertNotIn(pkg["SERVICE_PIN"], call.kwargs["env"])
         core = app / "Contents/MacOS/mihomo"
         commands = [call.args[0] for call in self.run.call_args_list]
         signing = [cmd for cmd in commands if "--sign" in cmd]
@@ -213,16 +230,14 @@ class PackageTests(unittest.TestCase):
         for binary in (core.with_name("jetclash"), daemon):
             self.assertIn(f"jetclash-mihomo:{original}:{signed}".encode(), binary.read_bytes())
 
-    def test_adhoc_fallback_pins_new_bytes(self):
-        def tool(cmd, **kwargs):
-            if kwargs.get("check") is False:
-                return subprocess.CompletedProcess(cmd, 1)
-            return self.tool(cmd, **kwargs)
-
-        self.run.side_effect = tool
+    def test_adhoc_reseals_core_and_rejects_service_changes(self):
         app = self.mac()
         self.assertIn(hashlib.sha256(b"signed").hexdigest().encode(),
                       (app / "Contents/MacOS/jetclash").read_bytes())
+        with (app / "Contents/MacOS/jetclash-service").open("ab") as f:
+            f.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "service pin"):
+            pkg["check_signatures"](app)
 
     def test_stale_desktop_binary_is_rejected(self):
         def tool(cmd, **kwargs):
@@ -295,6 +310,15 @@ class PackageTests(unittest.TestCase):
                            ("BundleProgram", "../bad")):
             self.launch.write_bytes(plistlib.dumps({**data, key: value}))
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "launch plist"):
+                pkg["launch_plist"](IDENTITY)
+
+    def test_local_job_is_demand_started_from_the_protected_copy_only(self):
+        data = plistlib.loads(self.local.read_bytes())
+        for key, value in (("RunAtLoad", True), ("KeepAlive", True), ("Program", "/bin/sh"),
+                           ("ProgramArguments", ["/Applications/JetClash.app/Contents/MacOS/jetclash-service"]),
+                           ("MachServices", {pkg["TUN_ID"]: True}), ("Label", pkg["TUN_ID"])):
+            self.local.write_bytes(plistlib.dumps({**data, key: value}))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "launch plist"):
                 pkg["launch_plist"]()
 
     def test_wrong_team_in_sealed_plist_and_runtime_exception(self):
@@ -324,7 +348,10 @@ class PackageTests(unittest.TestCase):
         self.assertIn("--locked", cmd)
         self.assertEqual(helper.kwargs["env"]["MACOSX_DEPLOYMENT_TARGET"], "13.0")
         self.assertEqual(helper.kwargs["env"][pkg["CORE_PIN"]], desktop.kwargs["env"][pkg["CORE_PIN"]])
-        self.assertNotIn(pkg["SERVICE_PIN"], desktop.kwargs["env"])
+        for call in (helper, desktop):
+            self.assertEqual(call.kwargs["env"][pkg["LOCAL_MODE"]], "local")
+        self.assertNotIn(pkg["SERVICE_PIN"], helper.kwargs["env"])
+        self.assertRegex(desktop.kwargs["env"][pkg["SERVICE_PIN"]], r"^jetclash-service:[0-9a-f]{64}$")
 
     def test_failed_publication_restores_prior_outputs(self):
         dist = self.root / "dist"
