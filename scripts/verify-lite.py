@@ -34,6 +34,9 @@ def fixture(port):
     yaml = ("proxies: []\nproxy-groups:\n  - name: LiteLab\n    type: select\n"
             "    proxies: [REJECT, DIRECT]\nrules:\n")
     yaml += "".join(f"  - DOMAIN,{domain(i)},REJECT\n" for i in range(RULES))
+    # Overview only offers groups reachable from the active rules. Keep the
+    # selector local to loopback and the indexed domain rows unchanged.
+    yaml += "  - IP-CIDR,127.0.0.1/32,LiteLab,no-resolve\n"
     yaml += "  - MATCH,REJECT\n"
     return dict(format=1, active=PROFILE,
                 profiles=[dict(id=PROFILE, name="LiteLab", updated=1, source=None, yaml=yaml)],
