@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     Foundation::{GENERIC_ALL, WAIT_OBJECT_0},
     Security::*,
     System::{StationsAndDesktops::*, SystemServices::SE_GROUP_INTEGRITY, Threading::*},
-    UI::WindowsAndMessaging::CWF_CREATE_ONLY,
+    UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WSF_VISIBLE},
 };
 
 fn succeeded(result: i32) -> io::Result<()> {
@@ -127,11 +127,11 @@ fn restricted(acl: &identity::Local) -> Result<OwnedHandle> {
     }
 }
 
-// USER32 initializes even in a console-only test. The hosted runner's own
-// window station can require the administrator SID we just disabled. Make a
-// private noninteractive pair in this session; never modify WinSta0's ACL.
+// Console tests get an isolated noninteractive station. GPUI needs the
+// console's existing visible station but gets a separate non-input desktop.
+// Never change WinSta0's ACL or switch the session's input desktop.
 pub(super) struct Station {
-    handle: HWINSTA,
+    owned_station: Option<HWINSTA>,
     desktop: HDESK,
     name: Vec<u16>,
     acl: identity::Local,
@@ -144,17 +144,23 @@ impl Drop for Station {
             if !self.desktop.is_null() {
                 CloseDesktop(self.desktop);
             }
-            CloseWindowStation(self.handle);
+            if let Some(handle) = self.owned_station {
+                CloseWindowStation(handle);
+            }
         }
     }
 }
 
 impl Station {
+    fn acl(owner: &str) -> Result<identity::Local> {
+        identity::Local::descriptor(&format!(
+            "O:{owner}D:P(A;;GA;;;SY)(A;;GA;;;{owner})S:(ML;;NW;;;ME)"
+        ))
+    }
+
     pub(super) fn create(owner: &str) -> Result<Self> {
         let name = format!("JetClash-{}", uuid::Uuid::new_v4().simple());
-        let acl = identity::Local::descriptor(&format!(
-            "O:{owner}D:P(A;;GA;;;SY)(A;;GA;;;{owner})S:(ML;;NW;;;ME)"
-        ))?;
+        let acl = Self::acl(owner)?;
         let desktop = wide("Default");
         // SAFETY: this test is run alone. Associate only this test process
         // for the duration of CreateDesktopW, restoring its borrowed station
@@ -172,7 +178,7 @@ impl Station {
                 return Err(io::Error::last_os_error()).context("Create private window station");
             }
             let mut station = Self {
-                handle,
+                owned_station: Some(handle),
                 desktop: null_mut(),
                 name: wide(format!(r"{name}\Default")),
                 acl,
@@ -195,20 +201,69 @@ impl Station {
         }
     }
 
-    pub(super) fn on_desktop(&mut self, test: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+    fn check_background(&self) -> Result<()> {
+        let mut input = 1i32;
+        // SAFETY: UOI_IO writes a BOOL. Only query our own desktop handle.
+        unsafe {
+            succeeded(GetUserObjectInformationW(
+                self.desktop,
+                UOI_IO,
+                (&raw mut input).cast(),
+                size_of_val(&input) as u32,
+                null_mut(),
+            ))?;
+        }
+        ensure!(input == 0, "Test desktop must not receive input");
+        Ok(())
+    }
+
+    pub(super) fn graphical(owner: &str, test: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("window"));
-        // SAFETY: the coordinator runs just one test on this thread. Both
-        // borrowed USER handles remain open; the console is never switched.
+        let name = format!("JetClash-{}", uuid::Uuid::new_v4().simple());
+        let acl = Self::acl(owner)?;
+        let mut flags = USEROBJECTFLAGS::default();
+        // SAFETY: use the same station visibility check as GPUI. The only
+        // station with WSF_VISIBLE is WinSta0. Both original handles are
+        // borrowed. Only the coordinator thread joins our new desktop.
         unsafe {
             let station = GetProcessWindowStation();
-            let desktop = GetThreadDesktop(GetCurrentThreadId());
-            ensure!(!station.is_null() && !desktop.is_null());
-            succeeded(SetProcessWindowStation(self.handle))?;
-            let result = succeeded(SetThreadDesktop(self.desktop))
-                .context("Enter private test desktop")
-                .and_then(|()| test(self));
-            succeeded(SetProcessWindowStation(station)).context("Restore process station")?;
-            succeeded(SetThreadDesktop(desktop)).context("Restore test thread desktop")?;
+            let original = GetThreadDesktop(GetCurrentThreadId());
+            ensure!(!station.is_null() && !original.is_null());
+            succeeded(GetUserObjectInformationW(
+                station,
+                UOI_FLAGS,
+                (&raw mut flags).cast(),
+                size_of_val(&flags) as u32,
+                null_mut(),
+            ))?;
+            ensure!(
+                flags.dwFlags & WSF_VISIBLE as u32 != 0,
+                "No graphical station"
+            );
+            let desktop = CreateDesktopW(
+                wide(&name).as_ptr(),
+                null(),
+                null(),
+                0,
+                GENERIC_ALL,
+                &acl.attributes(),
+            );
+            if desktop.is_null() {
+                return Err(io::Error::last_os_error()).context("Create graphical test desktop");
+            }
+            let mut private = Self {
+                owned_station: None,
+                desktop,
+                name: wide(format!(r"WinSta0\{name}")),
+                acl,
+            };
+            let result = (|| {
+                private.check_background()?;
+                succeeded(SetThreadDesktop(desktop)).context("Enter private test desktop")?;
+                test(&mut private)?;
+                private.check_background()
+            })();
+            succeeded(SetThreadDesktop(original)).context("Restore test thread desktop")?;
             result
         }
     }
@@ -240,6 +295,9 @@ pub(super) fn packaged(
 
 pub(super) fn window(home: &Path, station: &mut Station) -> Result<(OwnedHandle, u32)> {
     ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("window"));
+    if station.owned_station.is_none() {
+        station.check_background()?;
+    }
     launch(None, "", station, Some(home))
 }
 

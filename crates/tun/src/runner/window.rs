@@ -110,6 +110,46 @@ fn isolated(home: &Path, state: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub(crate) fn reject_headless<W: Window>(
+    home: &Path,
+    launch: impl FnOnce() -> Result<W>,
+) -> Result<()> {
+    // The noninteractive station used by the service tests makes GPUI
+    // reject the window. Require the actual release app to unwind startup.
+    ensure!(home.is_absolute() && home.read_dir()?.next().is_none());
+    let proxy = TcpListener::bind((HOST, 0))?;
+    let pair = fixture::port_pair()?;
+    let control = TcpListener::bind((HOST, 0))?;
+    let mixed = pair.0.local_addr()?.port();
+    let controller = control.local_addr()?.port();
+    let state = seed(
+        Uuid::new_v4(),
+        mixed,
+        controller,
+        proxy.local_addr()?.port(),
+        false,
+    )?;
+    let saved = b"[ 954, 666 ]\n";
+    File::create_new(home.join("window.json"))?.write_all(saved)?;
+    File::create_new(home.join("state.json"))?.write_all(&state)?;
+    drop((pair, control));
+    expect_exit(launch()?, 25).context("Noninteractive GPUI launch")?;
+    isolated(home, &state)?;
+    ensure!(fs::read(home.join("window.json"))? == saved);
+    ensure!(!home.join(".launch").try_exists()?);
+    ensure!(!home.join("runtime/config.yaml").try_exists()?);
+    File::options()
+        .read(true)
+        .write(true)
+        .open(home.join("app.lock"))?
+        .try_lock()?;
+    ensure!(!listening(mixed)? && !listening(controller)?);
+    drop(UdpSocket::bind((HOST, mixed))?);
+    println!("PASS: headless launch rejected, window size preserved and startup cleaned up");
+    Ok(())
+}
+
 pub(crate) fn run<W: Window>(home: &Path, mut launch: impl FnMut() -> Result<W>) -> Result<()> {
     ensure!(home.is_absolute() && home.read_dir()?.next().is_none());
     let proxy = TcpListener::bind((HOST, 0))?;
@@ -133,7 +173,7 @@ pub(crate) fn run<W: Window>(home: &Path, mut launch: impl FnMut() -> Result<W>)
     for crash in [true, false] {
         // AppKit may refuse another process's hide request. Exercise the
         // actual tray and silent startup, then cold-start normally after loss.
-        // On a noninteractive Windows station there is no Explorer tray.
+        // On the private Windows desktop there is no Explorer tray.
         let silent = crash && cfg!(target_os = "macos");
         let state = seed(
             profile,

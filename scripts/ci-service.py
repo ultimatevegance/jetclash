@@ -180,6 +180,8 @@ def check_result(result, generation=None):
             "relaunch replaced the stale launch record and restored loopback traffic",
             "normal quit saved window size and removed the launch record and runtime file",
         ]
+        if sys.platform == "win32":
+            expected.insert(0, "headless launch rejected, window size preserved and startup cleaned up")
         if (generation is not None or [s for s in reports if s.startswith("PASS: ")]
                 != ["PASS: " + s for s in expected]):
             raise ValueError("Incomplete packaged window results")

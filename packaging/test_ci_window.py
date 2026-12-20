@@ -18,6 +18,7 @@ G = S["windows_window"].__globals__
 WINDOWS = "windows::scm::runner::window::packaged_window"
 LOCAL = "runner::window::macos::packaged_window"
 TARGET = "x86_64-pc-windows-msvc"
+HEADLESS = "headless launch rejected, window size preserved and startup cleaned up"
 REPORTS = [
     "hidden packaged desktop routed loopback traffic",
     "second launch showed the primary native window and kept the ordinary proxy",
@@ -36,6 +37,7 @@ def result(reports):
 
 @patch.dict(os.environ, {"JETCLASH_TEST_SCOPE": "window"}, clear=True)
 class WindowTests(unittest.TestCase):
+    @patch("sys.platform", "darwin")
     def test_all_reports_required_exactly_once_in_order(self):
         S["check_result"](result(REPORTS))
         for i in range(len(REPORTS)):
@@ -55,6 +57,16 @@ class WindowTests(unittest.TestCase):
             S["client"](None, False, None)
         self.assertEqual(S["package_env"]("window"), {})
 
+    def test_only_windows_must_also_reject_a_noninteractive_station(self):
+        with patch("sys.platform", "win32"):
+            S["check_result"](result([HEADLESS, *REPORTS]))
+            for reports in (REPORTS, REPORTS + [HEADLESS], [HEADLESS, HEADLESS, *REPORTS],
+                            [HEADLESS, *REPORTS[:-1]]):
+                with self.assertRaisesRegex(ValueError, "window results"):
+                    S["check_result"](result(reports))
+        with patch("sys.platform", "darwin"), self.assertRaisesRegex(ValueError, "window results"):
+            S["check_result"](result([HEADLESS, *REPORTS]))
+
     def test_local_and_hosted_tests_cannot_be_interchanged(self):
         with patch("subprocess.run", return_value=result(REPORTS)) as run, \
                 patch.dict(G, baseline=lambda mac: {"mac": mac}), contextlib.redirect_stdout(io.StringIO()):
@@ -66,7 +78,9 @@ class WindowTests(unittest.TestCase):
                                                ("runner::package::installed_package", mac, None, cwd)]:
                     with self.assertRaises(ValueError):
                         S["exercise"]("coordinator", other, {}, flag, gen, cwd=path)
-                S["exercise"](*args, None, cwd=cwd)
+                run.return_value = result(REPORTS if mac else [HEADLESS, *REPORTS])
+                with patch("sys.platform", "darwin" if mac else "win32"):
+                    S["exercise"](*args, None, cwd=cwd)
                 self.assertEqual(run.call_args.args[0][1:4], ["--ignored", "--exact", name])
                 self.assertEqual(run.call_args.kwargs["cwd"], cwd)
             self.assertEqual(run.call_count, 2)

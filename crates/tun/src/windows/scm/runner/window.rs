@@ -142,22 +142,32 @@ fn packaged_window() -> Result<()> {
     installed::verify_desktop(&install.root.join("jetclash.exe"))?;
     package::absent(&install)?;
     let scratch = tempfile::tempdir()?;
-    let home = scratch.path().join("data");
     let acl = identity::Local::descriptor(&format!(
         "O:{0}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{0})S:(ML;OICI;NW;;;ME)",
         install.owner
     ))?;
-    // SAFETY: exclusive creation beneath the coordinator's new directory.
-    ensure!(unsafe { CreateDirectoryW(wide(&home).as_ptr(), &acl.attributes()) } != 0);
-    let mut station = standard::Station::create(&install.owner)?;
-    station.on_desktop(|station| {
-        window::run(&home, || {
-            let (process, pid) = standard::window(&home, station)?;
-            let child = Child { process, pid };
-            let desktop = Desktop::open(pid)?;
-            ensure!(desktop.session == session && desktop.owner == install.owner);
-            Ok(child)
-        })
+    let home = |name: &str| -> Result<_> {
+        let path = scratch.path().join(name);
+        // SAFETY: exclusive creation beneath the coordinator's new directory.
+        ensure!(unsafe { CreateDirectoryW(wide(&path).as_ptr(), &acl.attributes()) } != 0);
+        Ok(path)
+    };
+    let launch = |path: &Path, station: &mut standard::Station| -> Result<Child> {
+        let (process, pid) = standard::window(path, station)?;
+        let mut child = Child { process, pid };
+        let desktop = Desktop::open(pid)
+            .with_context(|| format!("Desktop identity, exit={:?}", child.exited().ok()))?;
+        ensure!(desktop.session == session && desktop.owner == install.owner);
+        Ok(child)
+    };
+    {
+        let negative = home("headless")?;
+        let mut station = standard::Station::create(&install.owner)?;
+        window::reject_headless(&negative, || launch(&negative, &mut station))?;
+    }
+    let data = home("data")?;
+    standard::Station::graphical(&install.owner, |station| {
+        window::run(&data, || launch(&data, station))
     })?;
     package::absent(&install)?;
     scratch.close()?;

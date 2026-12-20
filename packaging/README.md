@@ -209,18 +209,23 @@ reopens the same profile and quits normally. It verifies the saved window
 size, single-instance lock, launch record, archive and network baseline.
 
 The manual `window` job runs the Windows version on a fresh Server 2025
-VM. It uses a medium-integrity process and a private desktop without
-Explorer. It identifies the window by process, title and client size,
-hides it and requests a normal close through Win32. Both tests use the
+VM. First it checks failed startup and cleanup on a noninteractive window
+station. GPUI needs a visible station to create a window, so the second
+test uses a private desktop on the console's existing `WinSta0`. It checks
+that this desktop does not receive input, leaves station permissions alone
+and never switches the input desktop. Both launches run at medium integrity.
+The test identifies the window by process, title and client size, hides it
+and requests a normal close through Win32. Both platforms use the
 packaged GPUI executable with ordinary Mihomo. They leave TUN off and
 do not verify visual appearance, real administrator dialogs or a physical
 network connection.
 
-If GPUI rejects the first window, JetClash requests a normal shutdown and
+If GPUI rejects the first window, JetClash runs its shutdown hooks and
 preserves the previous window size. An exit status of `20` indicates a
 window creation failure. Where GPUI identifies the failing stage, `21`
-indicates display selection, `22` the DirectX renderer, `23` DirectComposition
-and `24` Direct Manipulation. The application reports a fixed category
+indicates display selection, `22` the DirectX renderer, `23` DirectComposition,
+`24` Direct Manipulation, `25` a headless session and `26` drag-and-drop
+initialization. The application reports a fixed category
 without exposing the underlying platform error or user data.
 
 ### Check TUN service status without opening the window

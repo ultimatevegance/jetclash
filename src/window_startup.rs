@@ -1,6 +1,6 @@
 //! A rejected window task has no close event. Quit through GPUI so the
 //! single-instance server and Worker still get their normal shutdown hooks.
-use gpui::{App, Task};
+use gpui::{App, AsyncApp, Task};
 use std::{cell::Cell, io::Write, process::ExitCode, rc::Rc};
 
 #[derive(Clone, Default)]
@@ -15,6 +15,8 @@ enum Failure {
     DirectX = 22,
     DirectComposition = 23,
     DirectManipulation = 24,
+    Headless = 25,
+    DragDrop = 26,
 }
 
 impl Failure {
@@ -30,31 +32,50 @@ impl Failure {
                     return Self::DirectComposition;
                 }
                 "initializing Direct Manipulation" => return Self::DirectManipulation,
+                "cannot open windows while headless" => return Self::Headless,
+                "Windows drag-and-drop helper is unavailable"
+                | "unable to register drag-drop event" => {
+                    return Self::DragDrop;
+                }
                 _ => {}
             }
         }
         failure
+    }
+
+    fn quit(self, cx: &mut AsyncApp) {
+        let _ = writeln!(std::io::stderr().lock(), "JetClash window: {self:?}");
+        #[cfg(target_os = "macos")]
+        {
+            // AppKit's terminate: exits with zero without returning to main.
+            // Run GPUI's quit observers first, including the Worker and bridge,
+            // then report the failed launch to our caller.
+            cx.update(App::shutdown);
+            std::process::exit(self as i32);
+        }
+        #[cfg(not(target_os = "macos"))]
+        cx.update(|cx| cx.quit());
     }
 }
 
 impl Startup {
     pub(crate) fn watch<T: 'static>(self, opening: Task<anyhow::Result<T>>, cx: &mut App) {
         cx.spawn(async move |cx| {
-            self.complete(opening.await, || cx.update(|cx| cx.quit()));
+            self.complete(opening.await, |failure| failure.quit(cx));
         })
         .detach();
     }
 
-    fn complete<T>(&self, result: anyhow::Result<T>, quit: impl FnOnce()) {
+    fn complete<T>(&self, result: anyhow::Result<T>, quit: impl FnOnce(Failure)) {
         if let Err(error) = result {
-            self.0.set(Some(Failure::classify(&error)));
-            quit();
+            let failure = Failure::classify(&error);
+            self.0.set(Some(failure));
+            quit(failure);
         }
     }
 
     pub(crate) fn exit_code(&self) -> ExitCode {
         if let Some(failure) = self.0.get() {
-            let _ = writeln!(std::io::stderr().lock(), "JetClash window: {failure:?}");
             (failure as u8).into()
         } else {
             ExitCode::SUCCESS
@@ -70,11 +91,13 @@ mod tests {
     fn only_a_failed_window_requests_shutdown_and_sets_the_exit_status_first() {
         let status = Startup::default();
         let startup = status.clone();
-        startup.complete(Ok(()), || panic!("unexpected shutdown"));
+        startup.complete(Ok(()), |_| panic!("unexpected shutdown"));
         assert_eq!(status.exit_code(), ExitCode::SUCCESS);
         let mut quit = false;
-        startup.complete::<()>(Err(anyhow::anyhow!("unknown")), || {
+        startup.complete::<()>(Err(anyhow::anyhow!("unknown")), |failure| {
+            assert_eq!(failure, Failure::Window);
             assert_eq!(status.0.get(), Some(Failure::Window));
+            assert_eq!(status.exit_code(), ExitCode::from(20));
             quit = true;
         });
         assert!(quit);
@@ -85,6 +108,12 @@ mod tests {
         for (context, expected) in [
             ("failed to find any monitor", Failure::Display),
             ("Creating DirectX renderer", Failure::DirectX),
+            ("cannot open windows while headless", Failure::Headless),
+            ("unable to register drag-drop event", Failure::DragDrop),
+            (
+                "Windows drag-and-drop helper is unavailable",
+                Failure::DragDrop,
+            ),
             (
                 "initializing Direct Manipulation",
                 Failure::DirectManipulation,
