@@ -42,12 +42,12 @@ fn lease_client() -> Result<()> {
                 .is_some_and(|n| n.starts_with(PREFIX))
             && fs::read_dir(&root)?.next().is_none()
     );
-    let adapter = adapter::CASES[1].settings()?;
-    exercise_at(&root, adapter, false, |session, doc| {
+    let case = adapter::interruption(false)?;
+    exercise_at(&root, case.settings()?, false, |session, doc| {
         if armed {
             session.commit()?;
             check(session, doc, true)?;
-            adapter::exchange(false)?;
+            case.verify_traffic()?;
         }
         let port = doc["mixed-port"].as_u64().context("Missing mixed port")?;
         let tmp = root.join("ready.tmp");
@@ -203,13 +203,11 @@ pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()
     let root = desktop.path();
     // Strict dual-stack forces Windows to account for its dynamic WFP
     // session even after the process owning the filters has been lost.
-    let adapter = adapter::CASES[3].settings()?;
-    ensure!(adapter.strict_route && !adapter.registers_dns());
-    exercise_at(root, adapter, true, |session, doc| {
+    let case = adapter::interruption(true)?;
+    exercise_at(root, case.settings()?, true, |session, doc| {
         session.commit().context("Commit before interruption")?;
         check(session, doc, true)?;
-        adapter::exchange(false)?;
-        adapter::exchange(true)?;
+        case.verify_traffic()?;
         let old = session.access();
         blocked(root, true)?;
         #[cfg(windows)]

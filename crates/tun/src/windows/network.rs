@@ -243,6 +243,7 @@ pub fn inspect(
 }
 
 #[cfg(test)]
+#[derive(Eq, PartialEq)]
 pub(crate) struct Observation {
     id: Interface,
     properties: Vec<Option<Vec<u8>>>,

@@ -111,6 +111,19 @@ pub(crate) fn selected() -> Option<(&'static str, &'static [Case])> {
 }
 
 impl Case {
+    pub(super) fn verify_traffic(self) -> Result<()> {
+        ensure!(selected().is_some_and(|(_, cases)| cases.contains(&self)));
+        if self.dns != "disabled" {
+            system_resolver(self.ipv6).context("System DNS adoption")?;
+        } else if self.auto {
+            exchange(false).context("TUN IPv4")?;
+            if self.ipv6 {
+                exchange(true).context("TUN IPv6")?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn settings(self) -> Result<Adapter> {
         let mut cuts = Vec::new();
         if self.auto {
@@ -137,13 +150,10 @@ impl Case {
         exercise(self.settings()?, self.ipv6, |session, doc| {
             session.commit().context("Native activation")?;
             check(session, doc, true)?;
-            if self.dns != "disabled" {
-                system_resolver(self.ipv6).context("System DNS adoption")?;
-            } else if self.auto {
-                exchange(false).context("TUN IPv4")?;
-                if self.ipv6 {
-                    exchange(true).context("TUN IPv6")?;
-                }
+            self.verify_traffic()?;
+            if self.strict {
+                reconfigure(session, doc).context("Active rule reload")?;
+                self.verify_traffic().context("Traffic after reload")?;
             }
             // Exercise a full lease renewal after activation.
             std::thread::sleep(Duration::from_millis(1300));
@@ -153,11 +163,84 @@ impl Case {
     }
 }
 
-pub(crate) fn enabled() -> bool {
-    matches!(selected(), Some(("adapter", _)))
+// Exercise real controller writes under an active lease. The only test
+// group selects REJECT, including during a rule change and its rollback.
+fn reconfigure(session: &Session, doc: &Value) -> Result<()> {
+    let policy = Policy::check(doc)?;
+    ensure!(policy.ipv6 && policy.adapter.strict_route);
+    #[cfg(windows)]
+    let identity = || crate::windows::network::observe(&policy);
+    #[cfg(target_os = "macos")]
+    let identity = || -> Result<u32> {
+        let name = std::ffi::CString::new(policy.adapter.device.as_str())?;
+        // SAFETY: read-only lookup of this test's terminated utun name.
+        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+        ensure!(index != 0);
+        Ok(index)
+    };
+    let original = identity()?;
+    let access = session.access();
+    let read = |path: &str| -> Result<Value> {
+        let mut answer = access.request("GET", path, None, WAIT)?;
+        ensure!(answer.status() == 200);
+        Ok(serde_json::from_slice(&answer.body_mut().read_to_vec()?)?)
+    };
+    let verify = |changed: bool, level: &str| -> Result<()> {
+        let current = read("/configs")?;
+        ensure!(policy.matches(&current, true) && current["log-level"] == level);
+        let rules = read("/rules")?;
+        let rules = rules["rules"].as_array().context("Missing active rules")?;
+        ensure!(rules.len() == 1 + usize::from(changed));
+        if changed {
+            ensure!(rules[0]["payload"] == "changed.jetclash.test" && rules[0]["proxy"] == "Local");
+        }
+        ensure!(rules.last().is_some_and(|rule| rule["proxy"] == "REJECT"));
+        ensure!(
+            session.healthy() && identity()? == original,
+            "Adapter was replaced"
+        );
+        Ok(())
+    };
+    verify(false, "silent").context("Initial policy")?;
+    let response = access.request(
+        "PATCH",
+        "/configs",
+        Some(json!({"log-level":"error"})),
+        WAIT,
+    )?;
+    ensure!(response.status() == 204);
+    verify(false, "error").context("Patched policy")?;
+    let mut changed = doc.clone();
+    changed["rules"] = json!(["DOMAIN,changed.jetclash.test,Local", "MATCH,REJECT"]);
+    access.reload(changed.clone())?;
+    verify(true, "silent").context("Replacement policy")?;
+    // One refusal at the service boundary, one at the Mihomo parser.
+    let mut other = changed.clone();
+    other["tun"]["mtu"] = 1360.into();
+    ensure!(Policy::check(&other)? != policy && access.reload(other).is_err());
+    verify(true, "silent").context("Network change refused")?;
+    changed["rules"] = json!(["INVALID-RULE,REJECT", "MATCH,REJECT"]);
+    ensure!(Policy::check(&changed)? == policy && access.reload(changed).is_err());
+    verify(true, "silent").context("Malformed rule refused")?;
+    access.reload(doc.clone())?;
+    verify(false, "silent").context("Restored policy")
 }
 
-pub(super) fn exchange(ipv6: bool) -> Result<()> {
+pub(crate) fn enabled() -> bool {
+    selected().is_some()
+}
+
+pub(super) fn interruption(dual: bool) -> Result<Case> {
+    let (scope, cases) = selected().context("Missing VM network opt-in")?;
+    let case = *cases
+        .iter()
+        .find(|case| case.auto && case.ipv6 == dual && case.strict == dual)
+        .context("Missing interruption case")?;
+    ensure!(case.settings()?.registers_dns() == (scope == "resolver"));
+    Ok(case)
+}
+
+fn exchange(ipv6: bool) -> Result<()> {
     probe(ipv6, "ci", false).map(|_| ())
 }
 

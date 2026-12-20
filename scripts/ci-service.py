@@ -118,16 +118,14 @@ def check_result(result, generation=None):
         for report in required[generation]:
             if reports.count("PASS: " + report) != 1:
                 raise ValueError("Incomplete service results: " + report)
-    if scope == "adapter":
-        for report in ("isolated adapter matrix",
-                       "desktop termination and explicit recovery, armed=false",
-                       "desktop termination and explicit recovery, armed=true",
-                       "Core termination and verified cleanup",
-                       "Service termination and verified cleanup"):
+    if scope in ("adapter", "resolver"):
+        for report in (f"isolated {scope} matrix",
+                        "desktop termination and explicit recovery, armed=false",
+                        "desktop termination and explicit recovery, armed=true",
+                        "Core termination and verified cleanup",
+                        "Service termination and verified cleanup"):
             if result.stdout.splitlines().count("PASS: " + report) != 1:
-                raise ValueError("Incomplete adapter results: " + report)
-    if scope == "resolver" and result.stdout.splitlines().count("PASS: isolated resolver matrix") != 1:
-        raise ValueError("Incomplete resolver results")
+                raise ValueError(f"Incomplete {scope} results: " + report)
 
 
 def baseline(mac):
