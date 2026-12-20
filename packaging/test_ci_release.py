@@ -159,7 +159,7 @@ class ReleaseTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
                                      GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
                                      GITHUB_REF="refs/tags/" + TAG))
-        self.enterContext(patch.dict(R["publish"].__globals__, api=self.api,
+        self.enterContext(patch.dict(R["publish"].__globals__, api=self.api, RELEASE_REF="refs/tags/" + TAG,
                                      text_at=self.text_at))
 
     def text_at(self, path, sha):
@@ -208,6 +208,14 @@ class ReleaseTests(unittest.TestCase):
         self.assemble()
         os.environ["GITHUB_REF"] = "refs/tags/v0.0.2"
         with patch.dict(R["publish"].__globals__, text_at=lambda *_: '[package]\nversion="0.0.2"'):
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_withdrawn_release_cannot_be_republished(self):
+        self.assemble()
+        os.environ["GITHUB_REF"] = "refs/tags/v0.0.1"
+        with patch.dict(R["publish"].__globals__, RELEASE_REF=R["RELEASE_REF"]):
             with self.assertRaisesRegex(ValueError, "tag push"):
                 R["publish"](self.folder)
         self.assertFalse(self.calls)

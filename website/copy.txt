@@ -9,7 +9,7 @@ Downloads|Intel Macs and the Windows and Linux builds require an x86-64-v2 CPU.|
 Requires the Visual C++ v14 runtime (x64)|Requires glibc 2.38 or later
 How do I get started?|Import a trusted profile or subscription, start the core if needed, then select a proxy. Copy the address at the bottom of Overview into your app’s HTTP or SOCKS5 proxy settings, or enable the system proxy for supported apps. On Linux, system proxy integration requires GNOME, a D-Bus session, dconf and system Python with GIO.
 Are subscriptions included?|JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.
-How does the system proxy differ from TUN?|Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires system privileges on all platforms. JetClash bundles no validated service. On macOS, TUN needs a compatible, trusted service installed separately. We recommend local mode with TUN off. On Windows, JetClash supports service diagnostics only.
+How does the system proxy differ from TUN?|Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires administrator approval. If you have an earlier build, keep TUN off and use the local proxy.
 What can I set per profile?|Keep proxy selections and DNS overrides separate for each profile. In Overview, follow the selected group to its nested choices.
 What does this site store?|Your language and appearance choices stay in this browser. This site uses no tracking or analytics.
 
@@ -24,7 +24,7 @@ zh-CN 简体中文
 需要 Visual C++ v14 运行库（x64）|需要 glibc 2.38 或更高版本
 如何开始使用？|导入可信的配置文件或订阅。如果内核尚未运行，先启动内核，再选择节点。复制“概览”底部的地址，在应用中设置 HTTP 或 SOCKS5 代理。如果应用遵循系统代理设置，也可以开启系统代理。Linux 上的系统代理功能需要 GNOME、D-Bus 会话总线、dconf 和支持 GIO 的系统 Python。
 包含订阅吗？|JetClash 管理你自己的配置，不提供订阅或代理节点。
-系统代理和 TUN 有什么区别？|系统代理只影响遵循该设置的应用。TUN 通过虚拟网卡路由流量，各平台均需要系统权限。JetClash 未附带经过验证的服务。在 macOS 上使用 TUN 需另行安装兼容的可信服务，建议使用本地模式并关闭 TUN。在 Windows 上，JetClash 仅支持服务诊断。
+系统代理和 TUN 有什么区别？|系统代理只影响遵循该设置的应用。TUN 通过虚拟网卡路由流量，需要管理员授权。如果你已下载旧版，请保持 TUN 关闭，使用本地代理。
 每份配置可以单独设置什么？|每份配置都能单独保存节点选择和 DNS 覆写设置。在“概览”中，沿着选中的策略组逐层查看子组的选择。
 网站会保存哪些信息？|语言和外观偏好仅保存在当前浏览器中。本站不跟踪访问行为，也不使用统计分析工具。
 
@@ -39,7 +39,7 @@ zh-TW 繁體中文
 需要 Visual C++ v14 執行階段（x64）|需要 glibc 2.38 或更新版本
 如何開始使用？|匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。複製「概覽」底部的位址，在應用程式中設定 HTTP 或 SOCKS5 代理。若應用程式支援，也可以開啟系統代理。Linux 的系統代理功能需要 GNOME、D-Bus 工作階段匯流排、dconf 和支援 GIO 的系統 Python。
 包含訂閱嗎？|JetClash 管理你自己的設定檔，不提供訂閱或代理節點。
-系統代理與 TUN 有何不同？|系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面傳送流量，在所有平台上都需要系統權限。JetClash 未隨附通過驗證的服務。在 macOS 上使用 TUN 需另行安裝相容且可信任的服務，建議使用本機模式並關閉 TUN。在 Windows 上，JetClash 僅支援服務診斷。
+系統代理與 TUN 有何不同？|系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面傳送流量，需要管理員授權。若你已下載舊版，請保持 TUN 關閉並使用本機代理。
 每個設定檔可以分別設定哪些項目？|每個設定檔都能分別儲存節點選擇和 DNS 覆寫設定。在「概覽」中，從選取的群組逐層查看子群組的選擇。
 網站會儲存哪些資訊？|語言與外觀偏好只儲存在目前的瀏覽器中。本站不追蹤瀏覽行為，也不使用流量分析工具。
 
@@ -54,7 +54,7 @@ macOS 版をダウンロード|すべてのダウンロード
 Visual C++ v14 ランタイム（x64）が必要です|glibc 2.38 以降が必要です
 最初に何をすればいいですか？|信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。「概要」下部のアドレスをアプリの HTTP または SOCKS5 プロキシに設定します。対応アプリではシステムプロキシも使えます。Linux でのシステムプロキシ連携には GNOME、D-Bus セッション、dconf、GIO が使えるシステム Python が必要です。
 サブスクリプションは付属しますか？|JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。
-システムプロキシと TUN の違いは？|システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送し、どの OS でもシステム権限が必要です。JetClash に検証済みのサービスは付属しません。macOS で TUN を使うには、互換性のある信頼できるサービスを別途インストールする必要があります。TUN をオフにしてローカルモードでの利用をおすすめします。Windows ではサービスの診断のみ可能です。
+システムプロキシと TUN の違いは？|システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送するため、管理者の承認が必要です。旧バージョンでは TUN をオフにしたままローカルプロキシをご利用ください。
 プロファイルごとに何を設定できますか？|プロキシの選択と DNS の上書き設定をプロファイルごとに保存できます。「概要」では、選択中のグループから下位グループをたどり、各階層の選択内容を確認できます。
 このサイトは何を保存しますか？|言語と外観の設定をこのブラウザにのみ保存します。追跡やアクセス解析は行いません。
 
@@ -69,7 +69,7 @@ macOS용 다운로드|전체 다운로드
 Visual C++ v14 런타임(x64) 필요|glibc 2.38 이상 필요
 어떻게 시작하나요?|신뢰할 수 있는 프로필이나 구독을 가져오고 필요하면 코어를 시작한 다음 프록시를 선택하세요. 개요 하단 주소를 앱의 HTTP 또는 SOCKS5 프록시 설정에 복사하거나 지원되는 앱에서 시스템 프록시를 켜세요. Linux에서 시스템 프록시를 사용하려면 GNOME, D-Bus 세션, dconf 및 GIO를 지원하는 시스템 Python이 필요합니다.
 구독이 포함되나요?|JetClash는 사용자의 설정을 관리합니다. 구독이나 프록시 서버는 제공하지 않습니다.
-시스템 프록시와 TUN은 어떻게 다른가요?|시스템 프록시는 해당 설정을 따르는 앱에만 적용됩니다. TUN은 가상 네트워크 인터페이스로 트래픽을 보내며 모든 플랫폼에서 시스템 권한이 필요합니다. JetClash에는 검증된 서비스가 포함되어 있지 않습니다. macOS에서 TUN을 쓰려면 호환되는 신뢰할 수 있는 서비스를 별도로 설치해야 합니다. TUN을 끄고 로컬 모드를 사용하는 것이 좋습니다. Windows에서는 서비스 진단만 지원합니다.
+시스템 프록시와 TUN은 어떻게 다른가요?|시스템 프록시는 해당 설정을 따르는 앱에만 적용됩니다. TUN은 가상 네트워크 인터페이스로 트래픽을 보내며 관리자 승인이 필요합니다. 이전 버전에서는 TUN을 끈 상태로 로컬 프록시를 사용하세요.
 프로필별로 무엇을 설정할 수 있나요?|프록시 선택과 DNS 재정의 설정을 프로필마다 따로 저장할 수 있습니다. 개요에서 선택한 그룹을 따라가며 각 하위 그룹에서 선택한 항목을 확인하세요.
 이 사이트는 무엇을 저장하나요?|언어와 화면 모드 설정은 이 브라우저에만 저장됩니다. 추적이나 방문 분석 도구를 사용하지 않습니다.
 
@@ -84,7 +84,7 @@ Downloads|Die Versionen für Intel-Macs, Windows und Linux erfordern eine CPU mi
 Erfordert die Visual C++ v14-Laufzeit (x64)|Erfordert glibc 2.38 oder neuer
 Wie fange ich an?|Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle einen Proxy. Kopiere die Adresse unten in der Übersicht in die HTTP- oder SOCKS5-Proxy-Einstellungen deiner App. Unterstützt sie den Systemproxy, kannst du auch diesen aktivieren. Unter Linux erfordert das GNOME, eine D-Bus-Sitzung, dconf und das System-Python mit GIO.
 Ist ein Abo enthalten?|JetClash verwaltet deine eigenen Profile. Abos und Proxyserver musst du selbst mitbringen.
-Was unterscheidet den Systemproxy von TUN?|Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt auf allen Plattformen Systemrechte. JetClash enthält keinen geprüften Dienst. Unter macOS musst du für TUN einen kompatiblen, vertrauenswürdigen Dienst separat installieren. Wir empfehlen dort den lokalen Modus mit deaktiviertem TUN. Unter Windows unterstützt JetClash nur die Diagnose des Dienstes.
+Was unterscheidet den Systemproxy von TUN?|Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt eine Administratorfreigabe. Lass TUN in früheren Versionen ausgeschaltet und verwende den lokalen Proxy.
 Was kann ich pro Profil einstellen?|Speichere deine Proxy-Auswahl und DNS-Überschreibungen für jedes Profil getrennt. In der Übersicht kannst du von der ausgewählten Gruppe aus die Auswahl in jeder Untergruppe nachverfolgen.
 Was speichert diese Website?|Deine Sprach- und Anzeigeeinstellungen bleiben in diesem Browser. Diese Website verwendet weder Tracking noch Nutzungsanalysen.
 
@@ -99,7 +99,7 @@ Descargas|Las versiones para Mac con Intel, Windows y Linux requieren un procesa
 Requiere el entorno de ejecución de Visual C++ v14 (x64)|Requiere glibc 2.38 o posterior
 ¿Cómo empiezo?|Importa un perfil o una suscripción de confianza, inicia el núcleo si es necesario y elige un proxy. Copia la dirección que aparece al pie de Resumen en los ajustes del proxy HTTP o SOCKS5 de tu aplicación, o activa el proxy del sistema si la aplicación lo admite. En Linux, esta integración requiere GNOME, una sesión de D-Bus, dconf y el Python del sistema con GIO.
 ¿Incluye suscripciones?|JetClash gestiona tus propios perfiles. No ofrece suscripciones ni servidores proxy.
-¿Qué diferencia hay entre el proxy del sistema y TUN?|Solo las aplicaciones que respetan la configuración del sistema usan ese proxy. TUN dirige el tráfico por una interfaz de red virtual y requiere privilegios del sistema en todas las plataformas. JetClash no incluye ningún servicio validado. En macOS, TUN requiere instalar por separado un servicio compatible y de confianza. Recomendamos usar el modo local con TUN desactivado en macOS. En Windows, JetClash solo permite diagnosticar el servicio.
+¿Qué diferencia hay entre el proxy del sistema y TUN?|Solo las aplicaciones que respetan la configuración del sistema usan ese proxy. TUN dirige el tráfico por una interfaz de red virtual y requiere autorización del administrador. Si tienes una versión anterior, deja TUN desactivado y usa el proxy local.
 ¿Qué puedo configurar en cada perfil?|Guarda por separado los proxies elegidos y los ajustes de DNS que sustituyen a los predeterminados en cada perfil. En Resumen, sigue el grupo seleccionado para ver las opciones elegidas en cada subgrupo.
 ¿Qué guarda este sitio?|Tus preferencias de idioma y apariencia se guardan solo en este navegador. El sitio no utiliza herramientas de seguimiento ni de análisis.
 
@@ -114,7 +114,7 @@ ru Русский
 Нужна среда выполнения Visual C++ v14 (x64)|Нужна glibc 2.38 или новее
 С чего начать?|Импортируйте профиль или подписку из надёжного источника, при необходимости запустите ядро и выберите прокси. Скопируйте адрес внизу раздела «Обзор» в настройки HTTP- или SOCKS5-прокси приложения. Если приложение поддерживает системный прокси, можно включить его. В Linux для этого нужны GNOME, сеанс D-Bus, dconf и системный Python с GIO.
 Подписки входят в комплект?|JetClash управляет вашими профилями и не предоставляет подписки или прокси-серверы.
-Чем системный прокси отличается от TUN?|Системный прокси используют лишь приложения, учитывающие настройки системы. TUN направляет трафик через виртуальный сетевой интерфейс и требует системных прав на всех платформах. В комплект JetClash не входит проверенная служба. В macOS для TUN нужно отдельно установить совместимую доверенную службу. В этой системе рекомендуем локальный режим с отключённым TUN. В Windows доступна только диагностика службы.
+Чем системный прокси отличается от TUN?|Системный прокси используют лишь приложения, учитывающие настройки системы. TUN направляет трафик через виртуальный сетевой интерфейс и требует разрешения администратора. В предыдущих версиях оставьте TUN выключенным и используйте локальный прокси.
 Что можно настроить для каждого профиля?|Для каждого профиля можно отдельно выбрать прокси и переопределить настройки DNS. В разделе «Обзор» пройдите от выбранной группы к вложенным, чтобы увидеть выбор на каждом уровне.
 Что сохраняет этот сайт?|Язык и оформление сохраняются только в этом браузере. Сайт не использует средства отслеживания и аналитики.
 
@@ -129,7 +129,7 @@ Unduhan|Versi untuk Mac Intel, Windows, dan Linux memerlukan prosesor yang mendu
 Memerlukan runtime Visual C++ v14 (x64)|Memerlukan glibc 2.38 atau yang lebih baru
 Bagaimana cara memulai?|Impor profil atau langganan tepercaya, jalankan inti jika perlu, lalu pilih proksi. Salin alamat di bagian bawah Ringkasan ke setelan proksi HTTP atau SOCKS5 aplikasi Anda, atau aktifkan proksi sistem jika didukung aplikasi. Di Linux, integrasi proksi sistem memerlukan GNOME, sesi D-Bus, dconf dan Python sistem dengan GIO.
 Apakah sudah termasuk langganan?|JetClash mengelola profil milik Anda. JetClash tidak menyediakan langganan atau server proksi.
-Apa perbedaan proksi sistem dan TUN?|Proksi sistem hanya berlaku untuk aplikasi yang mengikuti pengaturannya. TUN mengarahkan lalu lintas melalui antarmuka jaringan virtual dan memerlukan hak akses sistem di semua platform. JetClash tidak menyertakan layanan yang sudah divalidasi. Di macOS, TUN memerlukan layanan tepercaya yang kompatibel dan dipasang terpisah. Kami menyarankan mode lokal dengan TUN nonaktif di macOS. Di Windows, JetClash hanya mendukung diagnostik layanan.
+Apa perbedaan proksi sistem dan TUN?|Proksi sistem hanya berlaku untuk aplikasi yang mengikuti pengaturannya. TUN mengarahkan lalu lintas melalui antarmuka jaringan virtual dan memerlukan persetujuan administrator. Jika Anda menggunakan versi lama, biarkan TUN nonaktif dan gunakan proksi lokal.
 Apa yang bisa saya atur untuk tiap profil?|Simpan pilihan proksi dan pengaturan pengganti DNS secara terpisah untuk tiap profil. Di Ringkasan, telusuri grup yang dipilih untuk melihat pilihan di setiap subgrup.
 Apa yang disimpan situs ini?|Pilihan bahasa dan tampilan hanya disimpan di peramban ini. Situs ini tidak menggunakan pelacakan atau analitik.
 
@@ -144,7 +144,7 @@ Kural listesi güncellendiğinde ne değişir?|GitHub’daki bir kural listesini
 Visual C++ v14 (x64) çalışma zamanı gerekir|glibc 2.38 veya üzeri gerekir
 Nasıl başlarım?|Güvenilir bir profil veya abonelik içe aktarın, gerekirse çekirdeği başlatın ve bir proxy seçin. Genel bakış’ın altındaki adresi uygulamanızın HTTP veya SOCKS5 proxy ayarlarına kopyalayın ya da uygulama destekliyorsa sistem proxy’sini açın. Linux’ta sistem proxy’si için GNOME, D-Bus oturumu, dconf ve GIO destekli sistem Python’u gerekir.
 Abonelik dahil mi?|JetClash kendi profillerinizi yönetir. Abonelik veya proxy sunucusu sağlamaz.
-Sistem proxy’si ile TUN arasındaki fark nedir?|Sistem proxy’sini yalnızca sistem ayarlarına uyan uygulamalar kullanır. TUN, trafiği sanal bir ağ arayüzünden geçirir ve tüm platformlarda sistem yetkileri gerektirir. JetClash doğrulanmış bir servis içermez. macOS’te TUN için uyumlu ve güvenilir bir servisi ayrıca kurmanız gerekir. Bu sistemde TUN’u kapatıp yerel modu kullanmanızı öneririz. Windows’ta JetClash yalnızca servis tanılamasını destekler.
+Sistem proxy’si ile TUN arasındaki fark nedir?|Sistem proxy’sini yalnızca sistem ayarlarına uyan uygulamalar kullanır. TUN, trafiği sanal bir ağ arayüzünden geçirir ve yönetici onayı gerektirir. Önceki bir sürümü kullanıyorsanız TUN’u kapalı tutun ve yerel proxy’yi kullanın.
 Her profil için neleri ayarlayabilirim?|Her profil için proxy seçimlerinizi ayrı kaydedebilir ve varsayılan DNS ayarlarını değiştirebilirsiniz. Genel bakış’ta seçili gruptan başlayarak alt gruplardaki seçimleri takip edin.
 Bu site ne saklar?|Dil ve görünüm tercihleriniz yalnızca bu tarayıcıda saklanır. Site izleme veya analiz araçları kullanmaz.
 
@@ -159,7 +159,7 @@ ar العربية
 يتطلب بيئة تشغيل Visual C++ v14 (x64)|يتطلب glibc 2.38 أو أحدث
 كيف أبدأ؟|استورد ملف إعداد أو اشتراكًا موثوقًا، وشغّل النواة عند الحاجة، ثم اختر وكيلًا. انسخ العنوان أسفل «نظرة عامة» إلى إعدادات وكيل HTTP أو SOCKS5 في تطبيقك، أو فعّل وكيل النظام إذا كان التطبيق يدعمه. يتطلب تكامل وكيل النظام على Linux بيئة GNOME وجلسة D-Bus وdconf ونسخة Python الخاصة بالنظام مع دعم GIO.
 هل يتضمن التطبيق اشتراكات؟|يدير JetClash ملفات الإعداد الخاصة بك ولا يوفّر اشتراكات أو خوادم وكيلة.
-ما الفرق بين وكيل النظام وTUN؟|يقتصر تأثير وكيل النظام على التطبيقات التي تتبع إعداداته. يوجّه TUN البيانات عبر واجهة شبكة افتراضية ويتطلب صلاحيات النظام على جميع المنصات. لا يتضمن JetClash خدمة جرى التحقق منها. يتطلب استخدام TUN في macOS تثبيت خدمة موثوقة ومتوافقة بشكل منفصل. نوصي في macOS باستخدام الوضع المحلي مع إيقاف TUN. في Windows يقتصر دعم JetClash للخدمة على التشخيص.
+ما الفرق بين وكيل النظام وTUN؟|يقتصر تأثير وكيل النظام على التطبيقات التي تتبع إعداداته. يوجّه TUN البيانات عبر واجهة شبكة افتراضية ويتطلب موافقة المسؤول. إذا كان لديك إصدار سابق، فاترك TUN معطّلًا واستخدم الوكيل المحلي.
 ما الذي يمكنني ضبطه لكل ملف إعداد؟|احفظ اختيارات الوكلاء وإعدادات DNS البديلة لكل ملف على حدة. في «نظرة عامة»، تتبّع المجموعة المحددة لمعرفة الخيارات المحددة في كل مجموعة فرعية.
 ماذا يخزّن هذا الموقع؟|يُحفظ اختيارك للغة والمظهر في هذا المتصفح فقط. لا يستخدم الموقع أدوات تتبّع أو تحليلات.
 
@@ -174,7 +174,7 @@ fa فارسی
 به محیط اجرای Visual C++ v14 (x64) نیاز دارد|به glibc 2.38 یا جدیدتر نیاز دارد
 چطور شروع کنم؟|یک پروفایل یا اشتراک معتبر وارد کنید، در صورت نیاز هسته را اجرا کنید و یک پروکسی انتخاب کنید. نشانی پایین «نمای کلی» را در تنظیمات پروکسی HTTP یا SOCKS5 برنامه کپی کنید یا اگر برنامه پشتیبانی می‌کند، پروکسی سیستم را روشن کنید. در Linux برای تنظیم پروکسی سیستم به GNOME، نشست D-Bus، ‏dconf و پایتون سیستم با پشتیبانی از GIO نیاز دارید.
 آیا اشتراک هم ارائه می‌شود؟|JetClash پروفایل‌های خودتان را مدیریت می‌کند و اشتراک یا سرور پراکسی ارائه نمی‌دهد.
-تفاوت پراکسی سیستم با TUN چیست؟|پراکسی سیستم فقط روی برنامه‌هایی اثر می‌گذارد که از تنظیمات آن پیروی می‌کنند. TUN ترافیک را از یک رابط شبکهٔ مجازی عبور می‌دهد و در همهٔ سیستم‌عامل‌ها به مجوزهای سیستمی نیاز دارد. همراه JetClash سرویس تأییدشده‌ای ارائه نمی‌شود. برای استفاده از TUN در macOS باید سرویس سازگار و قابل اعتمادی را جداگانه نصب کنید. در macOS توصیه می‌کنیم TUN را خاموش و از حالت محلی استفاده کنید. در Windows فقط عیب‌یابی سرویس امکان‌پذیر است.
+تفاوت پراکسی سیستم با TUN چیست؟|پراکسی سیستم فقط روی برنامه‌هایی اثر می‌گذارد که از تنظیمات آن پیروی می‌کنند. TUN ترافیک را از یک رابط شبکهٔ مجازی عبور می‌دهد و به تأیید مدیر سیستم نیاز دارد. اگر نسخهٔ قبلی را دارید، TUN را خاموش نگه دارید و از پراکسی محلی استفاده کنید.
 برای هر پروفایل چه تنظیماتی در دسترس است؟|پراکسی‌های انتخابی و تنظیمات جایگزین DNS را برای هر پروفایل جداگانه ذخیره کنید. در «نمای کلی»، از گروه انتخاب‌شده شروع کنید و انتخاب‌های هر زیرگروه را دنبال کنید.
 این سایت چه چیزی ذخیره می‌کند؟|تنظیمات زبان و ظاهر فقط در همین مرورگر ذخیره می‌شوند. این سایت ابزار ردیابی یا تحلیل بازدید ندارد.
 
@@ -189,6 +189,6 @@ macOS өчен йөкләү|Барлык йөкләүләр
 Visual C++ v14 (x64) башкару мохите кирәк|glibc 2.38 яки яңарак версия кирәк
 Ничек башларга?|Ышанычлы профиль яки язылу өстәгез, кирәк булса, төшне эшләтеп җибәрегез, аннары прокси сайлагыз. «Күзәтү» битенең астындагы адресны кушымтадагы HTTP яки SOCKS5 прокси көйләүләренә күчерегез яки, кушымта хупласа, система проксиен кабызыгыз. Linux системасында моның өчен GNOME, D-Bus сеансы, dconf һәм GIO белән эшли торган система Python’ы кирәк.
 Язылу да биреләме?|JetClash үз профильләрегез белән идарә итә. Ул язылулар яки прокси-серверлар бирми.
-Система проксие TUN режимыннан ничек аерыла?|Система проксиен аның көйләүләрен исәпкә алган кушымталар гына куллана. TUN трафикны виртуаль челтәр интерфейсы аша юнәлтә һәм барлык платформаларда да система хокукларын таләп итә. JetClash белән бергә тикшерелгән хезмәт бирелми. macOS системасында TUN өчен ярашлы һәм ышанычлы хезмәтне аерым урнаштырырга кирәк. Бу системада TUN режимын сүндереп, җирле режимны кулланырга киңәш итәбез. Windows системасында хезмәткә диагностика гына ясап була.
+Система проксие TUN режимыннан ничек аерыла?|Система проксиен аның көйләүләрен исәпкә алган кушымталар гына куллана. TUN трафикны виртуаль челтәр интерфейсы аша юнәлтә һәм администратор рөхсәтен таләп итә. Элекке версиядә TUN режимын сүндерелгән килеш калдырыгыз һәм җирле проксины кулланыгыз.
 Һәр профиль өчен нәрсә көйләп була?|Һәр профиль өчен сайланган проксиларны һәм стандарт DNS көйләүләрен алыштыра торган көйләүләрне аерым саклагыз. «Күзәтү» бүлегендә сайланган төркемнән башлап, һәр эчке төркемдә нәрсә сайланганын карагыз.
 Бу сайт нәрсә саклый?|Тел һәм күренеш көйләүләре шушы браузерда гына саклана. Сайт күзәтү һәм аналитика коралларын кулланмый.

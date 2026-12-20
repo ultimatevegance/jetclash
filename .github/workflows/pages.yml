@@ -33,7 +33,7 @@ jobs:
           test -z "$(find site -type l -print -quit)"
           test -f site/index.html
           test -s site/index.html
-      - name: Require a published release for the site's downloads
+      - name: Validate the preview or match every download to a published release
         id: downloads
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ultimatevegance/jetclash'
         env:
@@ -46,10 +46,19 @@ jobs:
           available = {asset['browser_download_url'] for release in releases
                        if not release['draft'] and not release['prerelease']
                        for asset in release['assets'] if asset['state'] == 'uploaded' and asset['size'] > 0}
-          links = set(re.findall(r'https://github.com/ultimatevegance/jetclash/releases/download/[^"<> ]+',
-                                 pathlib.Path('site/en/index.html').read_text()))
-          if not links:
-              raise SystemExit('No release download links in the site')
+          pages = [p.read_text() for p in pathlib.Path('site').rglob('*.html')]
+          if len(pages) != 14:
+              raise SystemExit('Expected root page and 13 language pages')
+          preview = all('data-publication="preview"' in page for page in pages)
+          downloads = [set(re.findall(r'https://github.com/ultimatevegance/jetclash/releases/download/[^"<> ]+', page))
+                       for page in pages]
+          links = downloads[0]
+          if preview:
+              if any('/releases/' in page or 'v0.0.1' in page for page in pages):
+                  raise SystemExit('A development preview must not advertise a release')
+          elif (not all('data-publication="release"' in page for page in pages)
+                or not links or any(found != links for found in downloads)):
+              raise SystemExit('Inconsistent release pages or missing downloads')
           if missing := links - available:
               print(f'Keeping current Pages deployment until {len(missing)} downloads are published.')
               if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':

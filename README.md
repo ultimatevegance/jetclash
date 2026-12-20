@@ -1,37 +1,16 @@
 # <img src="docs/jetclash.png" width="40" alt=""> JetClash
 
-English · [简体中文](README.zh-CN.md) · [Website](https://ultimatevegance.github.io/jetclash/) · [Release notes](docs/releases/v0.0.1.md)
+English · [简体中文](README.zh-CN.md) · [Website](https://ultimatevegance.github.io/jetclash/)
 
 JetClash is a standalone desktop proxy client built with Rust and GPUI. Manage Mihomo profiles and switch proxies. Before updating a rule set, see which active destinations enter or leave the list. Afterward, check which rule and proxy chain new connections use.
 
 ![JetClash Overview on macOS in dark mode, with live download and upload charts, proxy controls and the active profile](docs/overview-en.png)
 
-## Download and install
+## Release status
 
-Choose one package from [JetClash v0.0.1](https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1). Each includes stable [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35). All x86_64 packages require a CPU that supports **x86-64-v2**.
+**Downloads are paused.** We withdrew the previous build because TUN setup was incomplete. Before publishing another build, we will verify service installation, administrator approval, TUN routing and DNS, and network recovery after stopping or losing the core.
 
-| Platform | Release assets |
-| --- | --- |
-| macOS · Apple Silicon | `JetClash-macos-arm64.dmg` or `JetClash-macos-arm64.zip` |
-| macOS · Intel | `JetClash-macos-x86_64.dmg` or `JetClash-macos-x86_64.zip` |
-| Windows · x86_64 | `JetClash-windows-x86_64.zip` |
-| Linux · x86_64 | `JetClash-linux-x86_64.zip` |
-
-**Verify before opening.** Download `SHA256SUMS.txt` from the same release. Run the command for your platform in the download directory, substituting the exact filename. Stop if the SHA-256 digest differs from the matching entry.
-
-```sh
-# macOS
-shasum -a 256 JetClash-macos-arm64.dmg
-# Windows PowerShell
-Get-FileHash .\JetClash-windows-x86_64.zip -Algorithm SHA256
-# Linux
-sha256sum JetClash-linux-x86_64.zip
-```
-
-- **macOS:** Open the DMG or extract the ZIP, then drag `JetClash.app` to Applications. Both native builds are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks the app, leave security protections in place.
-- **Windows:** JetClash requires the Microsoft Visual C++ v14 Redistributable (x64). If it’s missing or outdated, [install the latest x64 version from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Extract the entire ZIP and run `jetclash.exe` inside the extracted folder.
-- **Linux:** The ZIP requires glibc 2.38 or later (check with `getconf GNU_LIBC_VERSION`). On Ubuntu, the XCB and XKB runtime packages include `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. Extract the entire ZIP with executable permissions intact and run `./jetclash` inside the extracted folder.
-  - System proxy integration requires GNOME or GNOME Classic, the desktop D-Bus session, writable dconf proxy settings and `/usr/bin/python3` with PyGObject and GIO. On other desktops, use the local address below.
+Developers can [build from source](#build-from-source) with stable [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35). Keep TUN off in development builds.
 
 ## First connection
 
@@ -86,7 +65,7 @@ Preparation downloads pinned files. Packaging writes to `dist/`. On macOS, run `
 
 ## License and data
 
-JetClash is licensed under [GPL-3.0-only](LICENSE). The release includes `JetClash-engine-sources.tar.gz` for Mihomo. See [third-party notices](packaging/NOTICES.md) for source and redistribution terms.
+JetClash is licensed under [GPL-3.0-only](LICENSE). See [third-party notices](packaging/NOTICES.md) for Mihomo sources and redistribution terms.
 
 - **GeoIP:** [IP Geolocation by DB-IP](https://db-ip.com), Country Lite ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). [v2fly/geoip 202612050636](https://github.com/v2fly/geoip/releases/tag/202612050636) added PRIVATE and TEST ranges. JetClash converts `geoip.dat` to `Country.mmdb`. Both distributed files are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 - **GeoSite:** Unmodified `geosite.dat` from [MetaCubeX/meta-rules-dat, 2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8). The generator uses GPLv3; individual data sources may carry additional terms.

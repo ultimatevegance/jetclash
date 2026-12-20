@@ -1,37 +1,16 @@
 # <img src="docs/jetclash.png" width="40" alt=""> JetClash
 
-[English](README.md) · 简体中文 · [官网](https://ultimatevegance.github.io/jetclash/) · [发布说明（英文）](docs/releases/v0.0.1.md)
+[English](README.md) · 简体中文 · [官网](https://ultimatevegance.github.io/jetclash/)
 
 JetClash 是用 Rust 和 GPUI 开发的独立桌面代理客户端。你可以管理 Mihomo 配置、切换代理节点。更新规则集前，先看当前连接的哪些目标会被加入或移出名单；更新后，再用新连接核对命中的规则和经过的代理链。
 
 ![JetClash 的 macOS 深色概览窗口，展示实时下载与上传曲线、代理控制和当前订阅](docs/overview-zh.png)
 
-## 下载与安装
+## 发布状态
 
-从 [JetClash v0.0.1 发布页](https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1) 选择一个适合本机的安装包。各平台均内置稳定版 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35)。所有 x86_64 版本均要求处理器支持 **x86-64-v2**。
+**已暂停下载。** 由于 TUN 启用流程尚不完整，上一版已撤下。重新发布前，我们会验证服务安装、管理员授权、TUN 路由和 DNS，以及关闭或内核异常退出后的网络恢复。
 
-| 平台 | 发布文件 |
-| --- | --- |
-| macOS · Apple Silicon | `JetClash-macos-arm64.dmg` 或 `JetClash-macos-arm64.zip` |
-| macOS · Intel | `JetClash-macos-x86_64.dmg` 或 `JetClash-macos-x86_64.zip` |
-| Windows · x86_64 | `JetClash-windows-x86_64.zip` |
-| Linux · x86_64 | `JetClash-linux-x86_64.zip` |
-
-**打开前请先校验。** 从同一发布页下载 `SHA256SUMS.txt`。在下载目录中运行对应平台的命令，将示例文件名替换为实际文件名。将输出的 SHA-256 值与清单中同名文件的记录比对，若不一致，请停止安装。
-
-```sh
-# macOS
-shasum -a 256 JetClash-macos-arm64.dmg
-# Windows PowerShell
-Get-FileHash .\JetClash-windows-x86_64.zip -Algorithm SHA256
-# Linux
-sha256sum JetClash-linux-x86_64.zip
-```
-
-- **macOS：** 打开 DMG 或解压 ZIP，将 `JetClash.app` 拖入“应用程序”。两个架构均为原生构建，采用临时签名（ad-hoc），未经 Apple 公证。若 Gatekeeper 阻止打开，请保留系统安全保护，不要绕过检查。
-- **Windows：** JetClash 需要 Microsoft Visual C++ v14 可再发行程序包（x64）。若未安装或版本过旧，请[从微软官网下载并安装最新的 x64 版本](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。完整解压 ZIP，在解压后的文件夹中运行 `jetclash.exe`。
-- **Linux：** ZIP 版需要 glibc 2.38 或更高版本（可运行 `getconf GNU_LIBC_VERSION` 查看版本）。在 Ubuntu 上，所需的 XCB 和 XKB 运行库包括 `libxcb1`、`libxkbcommon0` 和 `libxkbcommon-x11-0`。完整解压 ZIP 并保留可执行权限，在解压后的目录中运行 `./jetclash`。
-  - 系统代理功能需要 GNOME 或 GNOME Classic 桌面、D-Bus 会话总线、可写的 dconf 代理设置，以及支持 PyGObject 和 GIO 的 `/usr/bin/python3`。其他桌面请按下方步骤手动设置本地代理。
+开发者可以使用稳定版 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) [从源码构建](#从源码构建)。请在开发版中保持 TUN 关闭。
 
 ## 首次连接
 
@@ -86,7 +65,7 @@ python3 scripts/verify-package.py
 
 ## 许可与数据来源
 
-JetClash 采用 [GPL-3.0-only](LICENSE) 许可。发布页提供 Mihomo 源码包 `JetClash-engine-sources.tar.gz`。源码获取方式和再分发条款见[第三方声明](packaging/NOTICES.md)。
+JetClash 采用 [GPL-3.0-only](LICENSE) 许可。Mihomo 源码获取方式和再分发条款见[第三方声明](packaging/NOTICES.md)。
 
 - **GeoIP：** [IP Geolocation by DB-IP](https://db-ip.com)，Country Lite（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。[v2fly/geoip 202612050636](https://github.com/v2fly/geoip/releases/tag/202612050636) 添加了 PRIVATE 和 TEST 地址段。JetClash 将 `geoip.dat` 转换为 `Country.mmdb`。随包分发的两个文件均采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 许可。
 - **GeoSite：** `geosite.dat` 原样取自 [MetaCubeX/meta-rules-dat，2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8)。生成器采用 GPLv3 许可，各数据源可能另有条款。

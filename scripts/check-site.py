@@ -17,7 +17,8 @@ SITE = build["SITE"]
 BASE = build["BASE"]
 LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
 SHOTS = "home profiles proxies connections impact".split()
-DOWNLOAD = "https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/"
+VERSION = build["VERSION"]
+DOWNLOAD = f'{build["REPO"]}/releases/download/{VERSION}/' if VERSION else None
 FILES = {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip",
          "JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip",
          "JetClash-windows-x86_64.zip", "JetClash-linux-x86_64.zip", "SHA256SUMS.txt"}
@@ -38,11 +39,12 @@ class Page(HTMLParser):
         ids = [a["id"] for _, a in self.tags if "id" in a]
         assert len(ids) == len(set(ids))
         assert self.tags[0][1]["lang"] == lang
+        assert self.tags[0][1]["data-publication"] == ("release" if VERSION else "preview")
         assert self.tags[0][1]["dir"] == ("rtl" if lang in ("ar", "fa") else "ltr")
         assert [a["data-shot"] for _, a in self.tags if "data-shot" in a] == SHOTS
         assert "rule-changes" in ids and sum(tag == "details" for tag, _ in self.tags) == 5
         assert [a["href"] for tag, a in self.tags if tag == "a" and "rule-library" in a["href"]] == [
-            build["REPO"] + "/blob/v0.0.1/docs/rule-library.md"]
+            build["REPO"] + f"/blob/{VERSION or 'main'}/docs/rule-library.md"]
         assert [a["href"] for t, a in self.tags if a.get("rel") == "canonical"] == [BASE + lang + "/"]
         assert {a["hreflang"]: a["href"] for t, a in self.tags if "hreflang" in a} == {
             "x-default": BASE, **{code: BASE + code + "/" for code in LANGS}}
@@ -63,14 +65,15 @@ class Page(HTMLParser):
                         assert url.startswith(BASE)
                     else:
                         assert tag == "a" and url.startswith(build["REPO"])
-                        if url.startswith(DOWNLOAD):
+                        if "/releases/download/" in url:
+                            assert DOWNLOAD and url.startswith(DOWNLOAD), url
                             downloads.add(url[len(DOWNLOAD):])
                 else:
                     file = (self.path.parent / url).resolve()
                     if file.is_dir():
                         file = file / "index.html"
                     assert SITE in file.parents and file.is_file(), file
-        assert downloads == FILES, downloads
+        assert downloads == (FILES if VERSION else set()), downloads
 
 
 def static():
@@ -79,7 +82,10 @@ def static():
     banners = set()
     for readme, lang in (("README.md", "en"), ("README.zh-CN.md", "zh")):
         banner = f"docs/overview-{lang}.png"
-        assert f"]({banner})" in (SITE.parent / readme).read_text(encoding="utf8")
+        markdown = (SITE.parent / readme).read_text(encoding="utf8")
+        assert f"]({banner})" in markdown
+        if not VERSION:
+            assert build["REPO"] + "/releases/" not in markdown
         path = SITE.parent / banner
         assert path.is_file() and not path.is_symlink()
         data = path.read_bytes()
@@ -93,8 +99,12 @@ def static():
     for path, html in pages.items():
         assert path.read_text(encoding="utf8") == html, f"Run scripts/build-site.py: {path}"
         Page(path).check(path.parent.name if path.parent != SITE else "en")
-        for text in ("v0.0.1", "Mihomo v1.19.35", "x86-64-v2", "Visual C++ v14", "x64",
-                     "glibc 2.38", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO"):
+        if not VERSION:
+            for obsolete in ("/releases/", "v0.0.1", "JetClash-macos-", "SHA256SUMS.txt"):
+                assert obsolete not in html, path
+            assert f'class="primary" href="{build["REPO"]}"' in html
+        required = (VERSION, "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38") if VERSION else ()
+        for text in (*required, "Mihomo v1.19.35", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO"):
             assert text in html
     shots = set()
     for view in SHOTS:
@@ -112,7 +122,7 @@ def static():
     assert len({path.read_bytes() for path in shots}) == len(shots)
     for file in SITE.rglob("*"):
         assert not file.is_symlink() and (file.is_dir() or file.stat().st_size), file
-    print("Static pages, release links and screenshot inventory OK")
+    print("Static pages, publication state and screenshot inventory OK")
 
 
 class Quiet(SimpleHTTPRequestHandler):

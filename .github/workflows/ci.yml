@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v0.0.1']
+    # No tag builds until a new release passes the TUN lifecycle checks.
   # Exercise every packaging step, including checksums, without publishing.
   workflow_dispatch:
 
@@ -192,7 +192,7 @@ jobs:
 
   publish:
     needs: [checks, assemble]
-    if: github.event_name == 'push' && github.ref == 'refs/tags/v0.0.1' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

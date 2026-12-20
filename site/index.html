@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" dir="ltr" data-root="./">
+<html lang="en" dir="ltr" data-root="./" data-publication="preview">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -33,7 +33,7 @@
 <body id="top">
 <header>
   <a class="brand" href="#top"><img src="./assets/jetclash.png" width="36" height="36" alt="">JetClash</a>
-  <nav><a href="#download">Download</a><a href="#help">Help</a><a href="https://github.com/ultimatevegance/jetclash">GitHub ↗</a></nav>
+  <nav><a href="#download">Release status</a><a href="#help">Help</a><a href="https://github.com/ultimatevegance/jetclash">GitHub ↗</a></nav>
   <div class="tools">
     <label class="language">
       <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
@@ -53,15 +53,15 @@
 <main>
   <noscript><nav class="fallback" aria-label="Language"><a lang="en" dir="auto" href="./en/">English</a> <a lang="zh-CN" dir="auto" href="./zh-CN/">简体中文</a> <a lang="zh-TW" dir="auto" href="./zh-TW/">繁體中文</a> <a lang="ja" dir="auto" href="./ja/">日本語</a> <a lang="ko" dir="auto" href="./ko/">한국어</a> <a lang="de" dir="auto" href="./de/">Deutsch</a> <a lang="es" dir="auto" href="./es/">Español</a> <a lang="ru" dir="auto" href="./ru/">Русский</a> <a lang="id" dir="auto" href="./id/">Bahasa Indonesia</a> <a lang="tr" dir="auto" href="./tr/">Türkçe</a> <a lang="ar" dir="auto" href="./ar/">العربية</a> <a lang="fa" dir="auto" href="./fa/">فارسی</a> <a lang="tt" dir="auto" href="./tt/">Татарча</a></nav></noscript>
   <div class="hero">
-    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
+    <a class="release" href="#download">In development <span aria-hidden="true">↓</span></a>
     <h1>Your traffic, your routes.</h1>
     <p>A native desktop proxy client. Switch proxies, compare rule lists and check which route new connections take.</p>
     <div class="actions">
-      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
-        <span>Download for macOS<small dir="ltr">Apple Silicon · DMG</small></span>
+      <a class="primary" href="https://github.com/ultimatevegance/jetclash">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+        View source
       </a>
-      <a class="more" href="#download">All downloads ↓</a>
+      <a class="more" href="#rule-changes">Rule changes ↓</a>
     </div>
   </div>
   <div class="preview">
@@ -88,7 +88,7 @@
   <section id="rule-changes">
     <div>
       <h2>What changes when a rule list updates?</h2>
-      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">Rule library guide ↗</a>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/main/docs/rule-library.md">Rule library guide ↗</a>
     </div>
     <div>
       <ol>
@@ -102,26 +102,20 @@
     </div>
   </section>
   <section id="download">
-    <div><h2>Downloads</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
-    <div>
-      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>macOS <span>Intel</span></strong><a aria-label="macOS Intel DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-x86_64.dmg">DMG</a><a aria-label="macOS Intel ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">Requires the Visual C++ v14 runtime (x64)</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-windows-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">Requires glibc 2.38 or later</small></strong><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-linux-x86_64.zip">ZIP</a></div>
-      <p>Intel Macs and the Windows and Linux builds require an x86-64-v2 CPU.</p><p>The macOS app is ad-hoc signed and has not been notarized by Apple.</p>
-    </div>
+    <h2>Release status</h2>
+    <div><p>Downloads are paused while we finish and test TUN service installation, administrator approval and network recovery.</p></div>
   </section>
   <section id="help">
     <h2>Help</h2>
     <div>
       <details open><summary>How do I get started?</summary><p>Import a trusted profile or subscription, start the core if needed, then select a proxy. Copy the address at the bottom of Overview into your app’s HTTP or SOCKS5 proxy settings, or enable the system proxy for supported apps. On Linux, system proxy integration requires GNOME, a D-Bus session, dconf and system Python with GIO.</p></details>
       <details><summary>Are subscriptions included?</summary><p>JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.</p></details>
-      <details><summary>How does the system proxy differ from TUN?</summary><p>Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires system privileges on all platforms. JetClash bundles no validated service. On macOS, TUN needs a compatible, trusted service installed separately. We recommend local mode with TUN off. On Windows, JetClash supports service diagnostics only.</p></details>
+      <details><summary>How does the system proxy differ from TUN?</summary><p>Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires administrator approval. If you have an earlier build, keep TUN off and use the local proxy.</p></details>
       <details><summary>What can I set per profile?</summary><p>Keep proxy selections and DNS overrides separate for each profile. In Overview, follow the selected group to its nested choices.</p></details>
       <details><summary>What does this site store?</summary><p>Your language and appearance choices stay in this browser. This site uses no tracking or analytics.</p></details>
     </div>
   </section>
 </main>
-<footer><a href="#top" dir="ltr">JetClash v0.0.1 ↑</a><a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a></footer>
+<footer><a href="#top" dir="ltr">JetClash ↑</a><a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a></footer>
 </body>
 </html>

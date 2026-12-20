@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-TW" dir="ltr" data-root="../">
+<html lang="zh-TW" dir="ltr" data-root="../" data-publication="preview">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -33,7 +33,7 @@
 <body id="top">
 <header>
   <a class="brand" href="#top"><img src="../assets/jetclash.png" width="36" height="36" alt="">JetClash</a>
-  <nav><a href="#download">下載</a><a href="#help">說明</a><a href="https://github.com/ultimatevegance/jetclash">GitHub ↗</a></nav>
+  <nav><a href="#download">發布狀態</a><a href="#help">說明</a><a href="https://github.com/ultimatevegance/jetclash">GitHub ↗</a></nav>
   <div class="tools">
     <label class="language">
       <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
@@ -53,15 +53,15 @@
 <main>
   <noscript><nav class="fallback" aria-label="語言"><a lang="en" dir="auto" href="../en/">English</a> <a lang="zh-CN" dir="auto" href="../zh-CN/">简体中文</a> <a lang="zh-TW" dir="auto" href="../zh-TW/">繁體中文</a> <a lang="ja" dir="auto" href="../ja/">日本語</a> <a lang="ko" dir="auto" href="../ko/">한국어</a> <a lang="de" dir="auto" href="../de/">Deutsch</a> <a lang="es" dir="auto" href="../es/">Español</a> <a lang="ru" dir="auto" href="../ru/">Русский</a> <a lang="id" dir="auto" href="../id/">Bahasa Indonesia</a> <a lang="tr" dir="auto" href="../tr/">Türkçe</a> <a lang="ar" dir="auto" href="../ar/">العربية</a> <a lang="fa" dir="auto" href="../fa/">فارسی</a> <a lang="tt" dir="auto" href="../tt/">Татарча</a></nav></noscript>
   <div class="hero">
-    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v0.0.1" dir="ltr">JetClash v0.0.1 <span>→</span></a>
+    <a class="release" href="#download">開發中 <span aria-hidden="true">↓</span></a>
     <h1>流量走哪條路，由你決定</h1>
     <p>原生桌面代理用戶端。切換節點、比對規則清單，查看新連線走哪條路。</p>
     <div class="actions">
-      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
-        <span>下載 macOS 版<small dir="ltr">Apple Silicon · DMG</small></span>
+      <a class="primary" href="https://github.com/ultimatevegance/jetclash">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+        查看原始碼
       </a>
-      <a class="more" href="#download">所有下載項目 ↓</a>
+      <a class="more" href="#rule-changes">規則比對 ↓</a>
     </div>
   </div>
   <div class="preview">
@@ -88,7 +88,7 @@
   <section id="rule-changes">
     <div>
       <h2>更新規則清單會有哪些變化？</h2>
-      <a href="https://github.com/ultimatevegance/jetclash/blob/v0.0.1/docs/rule-library.md">規則庫指南 ↗</a>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/main/docs/rule-library.md">規則庫指南 ↗</a>
     </div>
     <div>
       <ol>
@@ -102,26 +102,20 @@
     </div>
   </section>
   <section id="download">
-    <div><h2>下載用戶端</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
-    <div>
-      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-arm64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>macOS <span>Intel</span></strong><a aria-label="macOS Intel DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-x86_64.dmg">DMG</a><a aria-label="macOS Intel ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-macos-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">需要 Visual C++ v14 執行階段（x64）</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-windows-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">需要 glibc 2.38 或更新版本</small></strong><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v0.0.1/JetClash-linux-x86_64.zip">ZIP</a></div>
-      <p>Intel Mac、Windows 和 Linux 版本需要支援 x86-64-v2 的處理器。</p><p>macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。</p>
-    </div>
+    <h2>發布狀態</h2>
+    <div><p>已暫停下載。我們正在完善並驗證 TUN 服務的安裝、管理員授權及網路復原流程。</p></div>
   </section>
   <section id="help">
     <h2>說明</h2>
     <div>
       <details open><summary>如何開始使用？</summary><p>匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。複製「概覽」底部的位址，在應用程式中設定 HTTP 或 SOCKS5 代理。若應用程式支援，也可以開啟系統代理。Linux 的系統代理功能需要 GNOME、D-Bus 工作階段匯流排、dconf 和支援 GIO 的系統 Python。</p></details>
       <details><summary>包含訂閱嗎？</summary><p>JetClash 管理你自己的設定檔，不提供訂閱或代理節點。</p></details>
-      <details><summary>系統代理與 TUN 有何不同？</summary><p>系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面傳送流量，在所有平台上都需要系統權限。JetClash 未隨附通過驗證的服務。在 macOS 上使用 TUN 需另行安裝相容且可信任的服務，建議使用本機模式並關閉 TUN。在 Windows 上，JetClash 僅支援服務診斷。</p></details>
+      <details><summary>系統代理與 TUN 有何不同？</summary><p>系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面傳送流量，需要管理員授權。若你已下載舊版，請保持 TUN 關閉並使用本機代理。</p></details>
       <details><summary>每個設定檔可以分別設定哪些項目？</summary><p>每個設定檔都能分別儲存節點選擇和 DNS 覆寫設定。在「概覽」中，從選取的群組逐層查看子群組的選擇。</p></details>
       <details><summary>網站會儲存哪些資訊？</summary><p>語言與外觀偏好只儲存在目前的瀏覽器中。本站不追蹤瀏覽行為，也不使用流量分析工具。</p></details>
     </div>
   </section>
 </main>
-<footer><a href="#top" dir="ltr">JetClash v0.0.1 ↑</a><a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a></footer>
+<footer><a href="#top" dir="ltr">JetClash ↑</a><a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a></footer>
 </body>
 </html>

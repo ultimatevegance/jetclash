@@ -190,13 +190,18 @@ Cargo and signing. They exercise the bundle layout, metadata, signature
 preservation, verified staging, profile selection and deterministic ZIPs
 without touching Keychain.
 
-## First release (maintainers)
+## Release hold (maintainers)
 
-1. Verify that `Cargo.toml` specifies `0.0.1` and review
-   [the release notes](../docs/releases/v0.0.1.md) on `main`. Manually run
+The previous release was withdrawn. Do not recreate that tag or redistribute
+its artifacts. Before approving a new release, verify helper installation,
+administrator approval and denial, TUN routing and DNS, shutdown and crash
+recovery, repair and removal in isolated test environments on the target OSes.
+
+1. Review the new version and release notes on `main`. Manually run
    **Native CI and release** on that commit to test packaging and checksum
    generation. A manual run does not publish.
-2. Push `v0.0.1` pointing to the tested commit in `ultimatevegance/jetclash`.
+2. After approval, pin the new version in the workflow's tag filter and
+   publisher `RELEASE_REF`, rerun the checks, then tag the tested commit.
    Only that tag push triggers publication. Keep `scripts/release-assets.py`
    identical on `main` and the tag. Leave release creation to the workflow:
    an existing release or draft for this tag stops publication.
@@ -208,6 +213,5 @@ without touching Keychain.
    draft in GitHub Releases, keeping the tested tag, then rerun the failed
    publication job. Never delete or overwrite a public release as a retry.
 4. Confirm that the public release has six application downloads,
-   `JetClash-engine-sources.tar.gz` and `SHA256SUMS.txt`. Then manually run
-   **GitHub Pages** on `main` for the first deployment and check the site's
-   download links.
+   `JetClash-engine-sources.tar.gz` and `SHA256SUMS.txt`. Only then enable
+   downloads in the site generator, regenerate all pages and verify the links.
