@@ -254,7 +254,7 @@ def embed_launch_plist(contents, identity):
     subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
 
 
-def signature(path, identifier, identity=None, *, allow_adhoc=False):
+def signature(path, identifier, identity=None, *, allow_adhoc=False, disk_image=False):
     result = subprocess.run(["/usr/bin/codesign", "--display", "--verbose=4", path],
                             check=True, stderr=subprocess.PIPE, text=True)
     lines = result.stderr.splitlines()
@@ -266,11 +266,12 @@ def signature(path, identifier, identity=None, *, allow_adhoc=False):
     match = DEVELOPER.fullmatch(authority)
     if (not match or (identity and authority != identity)
             or f"TeamIdentifier={match[1]}" not in lines
-            or not any(re.search(r"\bflags=0x[0-9a-f]+\([^)]*\bruntime\b", s)
-                       for s in lines if s.startswith("CodeDirectory "))
+            or (not disk_image and not any(re.search(r"\bflags=0x[0-9a-f]+\([^)]*\bruntime\b", s)
+                                           for s in lines if s.startswith("CodeDirectory ")))
             or not any(s.startswith("Timestamp=") and re.search(r"[0-9]", s[10:])
                        for s in lines)):
-        raise ValueError(f"Expected timestamped, hardened Developer ID signature: {path}")
+        kind = "timestamped" if disk_image else "timestamped, hardened"
+        raise ValueError(f"Expected {kind} Developer ID signature: {path}")
     # Display strings alone cannot establish Apple trust or certificate type.
     requirement = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
                    'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
@@ -279,6 +280,9 @@ def signature(path, identifier, identity=None, *, allow_adhoc=False):
         requirement += f' and identifier "{identifier}"'
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, path],
                    check=True)
+    if disk_image:
+        # A UDIF image has a signature but no executable runtime or entitlements.
+        return authority
     entitlements = subprocess.run(["/usr/bin/codesign", "--display", "--entitlements", "-", path],
                                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
     if entitlements and plistlib.loads(entitlements):
@@ -305,8 +309,10 @@ def check_signatures(app, identity=None):
     return signer
 
 
-def sign(app, core, identity, debug, upstream):
+def sign(app, core, identity, debug, upstream, *, keychain=None):
     signer = ["/usr/bin/codesign", "--force", "--sign", identity or "-"]
+    if keychain is not None:
+        signer += ["--keychain", keychain]
     signer += ["--options", "runtime", "--timestamp"] if identity else ["--timestamp=none"]
     verify = ["/usr/bin/codesign", "--verify", "--strict"]
     if digest(core) != upstream:
@@ -348,7 +354,7 @@ def notices(resources):
         copy(ROOT / source, resources / destination)
 
 
-def stage(work, debug, target, system, arch, identity):
+def stage(work, debug, target, system, arch, identity, *, keychain=None):
     mac = system == "macos"
     app = work / ("JetClash.app" if mac else f"JetClash-{system}-{arch}")
     resources = app / "Contents/Resources" if mac else app
@@ -373,7 +379,7 @@ def stage(work, debug, target, system, arch, identity):
         plist.write_bytes(plistlib.dumps(info_plist(version)))
         subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
         embed_launch_plist(app / "Contents", identity)
-        sign(app, core, identity, debug, upstream)
+        sign(app, core, identity, debug, upstream, keychain=keychain)
     else:
         service_pin = None
         if system == "windows":
@@ -408,13 +414,13 @@ def archive(app, output):
             raise ValueError(f"ZIP validation failed: {bad}")
 
 
-def publish(dist, app, zipped):
+def publish(dist, app, zipped, *additional):
     # The staging tree is on the destination filesystem. Restore earlier
-    # outputs if either rename fails, e.g. an open Windows executable.
+    # outputs if any rename fails, e.g. an open Windows executable.
     backups = []
     installed = []
     try:
-        for item in (app, zipped):
+        for item in (app, zipped, *additional):
             dest = dist / item.name
             if dest.is_symlink():
                 raise ValueError(f"Refusing to replace symlink: {dest}")

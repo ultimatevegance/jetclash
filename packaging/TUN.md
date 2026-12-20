@@ -30,30 +30,22 @@ python3 scripts/verify-package.py --developer-id "$DEVELOPER_ID"
 
 先核对并签名 Mihomo，将签名前后的两个 SHA-256 同时编入 `jetclash-service` 和桌面程序，签名 `jetclash-service`，最后签应用。禁止递归重签。签名预检核对团队、时间戳、Hardened Runtime、权限、启动清单和两个程序的核心绑定。此时还没有完成公证验收。
 
-由发布维护者另行完成 Apple 公证，将票据附加到 `JetClash.app`。**附加后重新生成同架构 ZIP**，保留 `Contents/CodeResources` 票据、签名和文件模式。以下示例只重建 ZIP，在受控构建目录运行，`ARCH` 取 `arm64` 或 `x86_64`：
+在 macOS 14+ 隔离签名机上，使用已配置的 `notarytool` 钥匙串配置运行以下命令。它会重新构建，向 Apple 提交签名后的 ZIP 和 DMG。普通构建和 `--verify-only` 不提交公证请求。不要把证书、密钥、口令或包含凭据的配置放进源码目录。
 
 ```sh
-python3 - "$ARCH" <<'PY'
-import runpy, sys, tempfile
-from pathlib import Path
-arch = sys.argv[1]
-if arch not in ("arm64", "x86_64"):
-    raise SystemExit("invalid architecture")
-dist = Path("dist")
-with tempfile.TemporaryDirectory(dir=dist) as tmp:
-    archive = Path(tmp) / f"JetClash-macos-{arch}.zip"
-    runpy.run_path("scripts/package-jetclash.py")["archive"](dist / "JetClash.app", archive)
-    archive.replace(dist / archive.name)
-PY
+python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" \
+  --keychain-profile "$NOTARY_PROFILE"
 ```
 
-正式包验收指令：
+收到 Apple 的 `Accepted` 回执后，脚本为 `JetClash.app` 附票，重新生成 ZIP，核对票据、应用和解压副本。随后将该应用放入 DMG，签名镜像、独立提交公证、附票，并通过 `spctl` 检查。只读挂载最终镜像，将其中的应用与 ZIP 比对，复制到临时目录后再次验证和冒烟测试。全部通过才替换 `dist/` 下的应用、ZIP 和 DMG。超时后先在签名环境检查提交状态，不能仅凭上传成功分发。
+
+在同架构验收机上复核三份最终产物及其摘要：
 
 ```sh
-python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch "$ARCH"
+python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --verify-only
 ```
 
-验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。若另行分发 DMG，仍需单独核验最终镜像的签名、公证及其所含应用。
+若只需静态检查应用和 ZIP，使用 `python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch "$ARCH"`，`ARCH` 取 `arm64` 或 `x86_64`。验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。静态检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。
 
 实机验收须另在可还原的测试系统进行：将最终副本放入 `/Applications`，测试首次明确授权、拒绝和撤销、系统设置审批、升级后的双方重新验证、异常退出及网络恢复。静态检查不验证运行中对端的身份、用户会话或系统授权状态。
 

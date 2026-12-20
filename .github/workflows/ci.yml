@@ -71,7 +71,8 @@ jobs:
     timeout-minutes: 120
     env:
       NATIVE_TARGET: ${{ matrix.target }}
-      PACKAGE: ${{ github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble' }}
+      # Tag builds for macOS are signed from a fresh checkout in a separate job.
+      PACKAGE: ${{ (github.ref_type == 'tag' && !endsWith(matrix.target, '-apple-darwin')) || inputs.scope == 'package' || inputs.scope == 'assemble' }}
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -153,11 +154,6 @@ jobs:
         run: python scripts/package-jetclash.py
       - if: env.PACKAGE == 'true'
         run: python scripts/verify-package.py
-      - name: Require a notarized TUN service for macOS release artifacts
-        if: github.ref_type == 'tag' && runner.os == 'macOS'
-        env:
-          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
-        run: python scripts/verify-package.py --release --developer-id "$DEVELOPER_ID"
       - if: env.PACKAGE == 'true'
         run: python scripts/smoke-package.py
       - if: env.PACKAGE == 'true' && runner.os == 'macOS'
@@ -174,7 +170,72 @@ jobs:
       - if: env.PACKAGE == 'true'
         run: python scripts/release-assets.py stage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: github.ref_type == 'tag' || inputs.scope == 'assemble'
+        if: env.PACKAGE == 'true' && (github.ref_type == 'tag' || inputs.scope == 'assemble')
+        with:
+          name: native-${{ matrix.target }}
+          path: staged/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-signing:
+    needs: native
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
+    environment: macos-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      # No caches or native build artifacts are restored on signing runners.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Require the tested tag to match the reviewed main commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Check the approved tag, native tools and engine before accessing credentials
+        run: |
+          python -I scripts/release-assets.py check
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          python -I scripts/ci-native.py setup
+          cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
+          python -I scripts/prepare-engines.py
+          python -I scripts/prepare-engines.py --verify
+          xcrun --find notarytool
+          xcrun --find stapler
+      - name: Import the release certificate into the runner's temporary keychain
+        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          p12-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      - name: Sign, notarize, staple and test the two final distributions
+        env:
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          CARGO_NET_OFFLINE: 'true'
+        run: python -I scripts/package-macos-release.py --ci --developer-id "$DEVELOPER_ID"
+      - name: Recheck the final app, ZIP and DMG without the notarization credentials
+        env:
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+        run: python -I scripts/package-macos-release.py --verify-only --developer-id "$DEVELOPER_ID"
+      - run: python -I scripts/release-assets.py stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-${{ matrix.target }}
           path: staged/
@@ -183,8 +244,11 @@ jobs:
           retention-days: 7
 
   assemble:
-    needs: native
-    if: github.ref_type == 'tag' || inputs.scope == 'assemble'
+    needs: [native, macos-signing]
+    if: >-
+      !cancelled() && needs.native.result == 'success' &&
+      ((github.ref_type == 'tag' && needs.macos-signing.result == 'success') ||
+       (inputs.scope == 'assemble' && github.ref_type == 'branch' && needs.macos-signing.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -215,6 +279,7 @@ jobs:
   publish:
     needs: [checks, assemble]
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'ultimatevegance/jetclash'
+    environment: release-approval
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

@@ -172,6 +172,31 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(self.smoke_home.exists())
         self.assertEqual(self.output.read_bytes(), b"old")
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX symlinks and modes")
+    def test_verify_only_checks_the_sealed_image_and_refuses_late_changes(self):
+        self.output.write_bytes(b"old")
+        PKG["archive"](self.app, self.zip)
+
+        def seal(image):
+            self.assertEqual(self.calls[-1][1], "create")
+            self.assertEqual(image.read_bytes(), b"dmg")
+            image.write_bytes(b"sealed")
+
+        def tool(cmd, **kwargs):
+            if cmd[1] in ("verify", "attach"):
+                self.assertEqual(cmd[-1].read_bytes(), b"sealed")
+            if cmd[1] == "attach":
+                self.image = cmd[-1]
+            if cmd[1] == "detach":
+                self.image.write_bytes(b"changed")
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = tool
+        with self.assertRaisesRegex(ValueError, "Disk image changed"):
+            DMG["build"](*self.args, seal=seal)
+        self.assertEqual(self.output.read_bytes(), b"old")
+        self.assertFalse(self.image.exists())
+
     @unittest.skipIf(os.name == "nt", "requires POSIX modes")
     def test_zip_rechecks_installed_signature_before_launch(self):
         def fail(cmd, **kwargs):

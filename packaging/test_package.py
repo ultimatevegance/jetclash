@@ -180,8 +180,10 @@ class PackageTests(unittest.TestCase):
 
     def test_explicit_identity_signs_inside_out(self):
         identity = IDENTITY
+        keychain = self.root / "temporary.keychain-db"
         with patch.dict(os.environ, {pkg["CORE_PIN"]: "untrusted"}):
-            app = self.mac(identity)
+            app = pkg["stage"](self.work, False, "aarch64-apple-darwin", "macos", "arm64",
+                               identity, keychain=keychain)
         core = app / "Contents/MacOS/mihomo"
         commands = [call.args[0] for call in self.run.call_args_list]
         signing = [cmd for cmd in commands if "--sign" in cmd]
@@ -191,6 +193,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual([cmd[-1] for cmd in signing], [core, daemon, app])
         for cmd in signing:
             self.assertIn(identity, cmd)
+            self.assertEqual(cmd[cmd.index("--keychain") + 1], keychain)
             self.assertIn("runtime", cmd)
             self.assertIn("--timestamp", cmd)
             self.assertNotIn("--deep", cmd)

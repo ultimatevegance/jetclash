@@ -196,6 +196,47 @@ eject the image. macOS may block downloaded ad-hoc builds.
 Run the offline verification and image fixture tests with
 `python3 packaging/test_verify_package.py`.
 
+## Signed macOS distribution
+
+Use a trusted checkout on a dedicated macOS 14+ signing machine for each
+architecture. Prepare and verify the pinned engine, install Xcode, and provide
+one matching Developer ID Application identity and an existing `notarytool`
+Keychain profile. The first command below submits the signed app archive and
+disk image to Apple. The second rechecks the final files without submitting
+anything. Both run the isolated installation check on extracted copies.
+
+```sh
+python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" \
+  --keychain-profile "$NOTARY_PROFILE"
+python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --verify-only
+```
+
+The release builder requires an accepted submission, staples the **app**,
+rebuilds the ZIP and checks distribution policy with `syspolicy_check`. It
+signs the DMG, submits it separately, staples the image and verifies its
+primary signature with `spctl` before mounting it read-only. It checks the
+mounted app against the final ZIP. The three outputs replace the previous
+ones together after verification. Review the printed submission IDs on the
+signing machine if Apple rejects a submission or processing times out.
+
+For a future approved tag, configure two protected GitHub environments with
+required reviewers and deployment rules limited to that exact tag:
+
+- `macos-signing`: set the full `DEVELOPER_ID` variable and environment
+  secrets `MACOS_CERTIFICATE_BASE64` (password-protected PKCS#12),
+  `MACOS_CERTIFICATE_PASSWORD`, `NOTARY_KEY_BASE64` (Base64 of the App Store
+  Connect team `.p8` file), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Use
+  single-line Base64. Keep all key material out of source control, workflow
+  inputs and logs. The signing jobs run after native checks on clean hosted
+  machines, require the tag commit to match `main`, use a temporary signing
+  Keychain and create the notary key file only for each submission.
+- `release-approval`: review the exact assembled artifacts, checksums and
+  [system acceptance records](TUN.md) before allowing the publishing job.
+  It needs no certificate or notary credentials.
+
+Configure these protections before enabling a tag. Manual CI, including
+`assemble`, builds development packages and never uses signing credentials.
+
 ## Tests
 
 ```sh

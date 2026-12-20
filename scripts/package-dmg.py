@@ -19,26 +19,16 @@ def hdiutil(*args):
     subprocess.run(["/usr/bin/hdiutil", *args], check=True)
 
 
-def build(dist, system, arch, target):
-    if target != VERIFY["ENGINE"]["native_target"]():
+def verify_image(image, app, archive, system, arch, target):
+    if target != VERIFY["ENGINE"]["native_target"]() or system != "macos":
         raise ValueError("DMG installation checks require the native architecture")
-    app = VERIFY["verify"](dist, system, arch, target)
-    output = dist / f"JetClash-macos-{arch}.dmg"
-    if output.is_symlink():
-        raise ValueError(f"Refusing to replace symlink: {output}")
-    archive = output.with_suffix(".zip")
-    with (tempfile.TemporaryDirectory(prefix=".dmg-", dir=dist) as tmp,
-          tempfile.TemporaryDirectory(prefix="jetclash-dmg-") as installation):
+    if image.is_symlink() or not image.is_file() or not image.stat().st_size:
+        raise ValueError("Missing or linked disk image")
+    digest = VERIFY["PKG"]["digest"](image)
+    hdiutil("verify", "-quiet", image)
+    with tempfile.TemporaryDirectory(prefix="jetclash-dmg-") as installation:
         installed = Path(installation).absolute()
-        work = Path(tmp)
-        source = work / "source"
-        image = work / output.name
-        mount = work / "mounted"
-        shutil.copytree(app, source / app.name, symlinks=True, copy_function=shutil.copy)
-        (source / "Applications").symlink_to("/Applications")
-        hdiutil("create", "-quiet", "-volname", "JetClash", "-fs", "HFS+", "-format", "UDZO",
-                "-nospotlight", "-srcfolder", source, image)
-        hdiutil("verify", "-quiet", image)
+        mount = installed / "mounted"
         hdiutil("attach", "-quiet", "-readonly", "-nobrowse", "-noautoopen",
                 "-mountpoint", mount, image)
         try:
@@ -49,8 +39,33 @@ def build(dist, system, arch, target):
         finally:
             hdiutil("detach", "-quiet", mount)
         SMOKE["check_copy"](installed, system, arch, target, archive)
+    if VERIFY["PKG"]["digest"](image) != digest:
+        raise ValueError("Disk image changed during verification")
+
+
+def build(dist, system, arch, target, *, seal=None):
+    if target != VERIFY["ENGINE"]["native_target"]():
+        raise ValueError("DMG installation checks require the native architecture")
+    app = VERIFY["verify"](dist, system, arch, target)
+    output = dist / f"JetClash-macos-{arch}.dmg"
+    if output.is_symlink():
+        raise ValueError(f"Refusing to replace symlink: {output}")
+    archive = output.with_suffix(".zip")
+    with tempfile.TemporaryDirectory(prefix=".dmg-", dir=dist) as tmp:
+        work = Path(tmp)
+        source = work / "source"
+        image = work / output.name
+        shutil.copytree(app, source / app.name, symlinks=True, copy_function=shutil.copy)
+        (source / "Applications").symlink_to("/Applications")
+        hdiutil("create", "-quiet", "-volname", "JetClash", "-fs", "HFS+", "-format", "UDZO",
+                "-nospotlight", "-srcfolder", source, image)
+        if seal is not None:
+            # Sign, notarize and staple before the final mount and smoke test.
+            seal(image)
+        verify_image(image, app, archive, system, arch, target)
         image.replace(output)
     print(output)
+    return output
 
 
 if __name__ == "__main__":

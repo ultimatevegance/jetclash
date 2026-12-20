@@ -42,6 +42,18 @@ def version_tag(manifest, ref):
     return tag
 
 
+def release_push():
+    """The signing and publishing jobs share a single, normally closed gate."""
+    ref = os.environ.get("GITHUB_REF", "")
+    require(RELEASE_REF is not None and ref == RELEASE_REF
+            and re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", ref)
+            and ref.removeprefix("refs/tags/") not in WITHDRAWN
+            and os.environ.get("GITHUB_REPOSITORY") == REPO
+            and os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and re.fullmatch("[0-9a-f]{40}", os.environ.get("GITHUB_SHA", "")),
+            "Signing and publication require an approved JetClash tag push")
+
+
 def digest(path):
     require(not path.is_symlink() and path.is_file() and path.stat().st_size,
             "Expected a non-empty regular asset")
@@ -150,12 +162,8 @@ def check_draft(draft, tag, expected):
 
 
 def publish(folder):
+    release_push()
     ref, sha = os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"]
-    require(RELEASE_REF is not None and ref.startswith("refs/tags/")
-            and ref.removeprefix("refs/tags/") not in WITHDRAWN
-            and os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_EVENT_NAME"] == "push"
-            and ref == RELEASE_REF and re.fullmatch("[0-9a-f]{40}", sha),
-            "Publication requires a JetClash tag push")
     require(verify(folder, ASSETS) == os.environ["MANIFEST_SHA256"], "Manifest changed in transit")
     require(text_at("scripts/release-assets.py", sha).encode("utf-8") == Path(__file__).read_bytes(),
             "Publisher differs from tested tag")
@@ -180,7 +188,10 @@ def main():
     parser.add_argument("task", choices=["check", "stage", "assemble", "publish"])
     task = parser.parse_args().task
     if task == "check":
-        tag = version_tag(Path("Cargo.toml").read_text("utf-8"), os.environ["GITHUB_REF"])
+        ref = os.environ["GITHUB_REF"]
+        if ref.startswith("refs/tags/"):
+            release_push()
+        tag = version_tag(Path("Cargo.toml").read_text("utf-8"), ref)
         notes = Path("docs/releases") / f"{tag}.md"
         require(not notes.is_symlink() and notes.read_text("utf-8").strip(), "Missing release notes")
     elif task == "stage":
