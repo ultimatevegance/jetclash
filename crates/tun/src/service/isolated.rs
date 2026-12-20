@@ -288,6 +288,86 @@ fn sample(stack: &str, ipv6: bool) -> Result<()> {
 }
 
 #[test]
+#[ignore = "sandboxed core; ephemeral inline credentials, no network egress or TUN"]
+fn inline_outbound_formats_and_same_name_replacements() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use rcgen::PublicKeyData;
+    use std::collections::BTreeSet;
+
+    // Use an ephemeral SEC1 EC key for MASQUE. Keep both keys in memory
+    // only, with no keychain, user config, diagnostic output or files.
+    let key = Command::new("/usr/bin/openssl")
+        .env_clear()
+        .env("OPENSSL_CONF", "/dev/null")
+        .args([
+            "ecparam",
+            "-name",
+            "prime256v1",
+            "-genkey",
+            "-noout",
+            "-outform",
+            "DER",
+        ])
+        .output()?;
+    ensure!(key.status.success());
+    let private = zeroize::Zeroizing::new(key.stdout);
+    let peer = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
+    let Fixture {
+        mut process,
+        mut work,
+        api,
+        policy,
+        mut doc,
+        initial,
+        temp: _temp,
+        ..
+    } = start("mixed", false, None)?;
+    let mut payload = json!([
+        {"name":"Masque","type":"masque","server":"127.0.0.1","port":1,"network":"h3-l4proxy",
+         "private-key":STANDARD.encode(&*private),"public-key":STANDARD.encode(peer.signing_key.subject_public_key_info())},
+        {"name":"LocalTLS","type":"http","server":"127.0.0.1","port":1,"tls":true,
+         "certificate":peer.cert.pem(),"private-key":peer.signing_key.serialize_pem()},
+        {"name":"Relay","type":"gost-relay","server":"127.0.0.1","port":1},
+        {"name":"Quic","type":"shadowquic","server":"127.0.0.1","port":1,"username":"test","password":"test"},
+        {"name":"LocalDNS","type":"dns"},
+        {"name":"Again","type":"rematch","target-rematch-name":"test"},
+        {"name":"Deny","type":"reject"},
+        {"name":"Same","type":"socks5","server":"127.0.0.1","port":1,"username":"test","password":"one"}
+    ]);
+    let expected = payload.as_array().unwrap();
+    let names: Vec<_> = expected.iter().map(|row| row["name"].clone()).collect();
+    doc["proxy-groups"] = json!([{"type":"select","name":"Choice","use":["Test"]}]);
+    doc["rules"] = json!(["MATCH,REJECT"]);
+    let mut old = BTreeSet::new();
+    for password in ["one", "two", "one"] {
+        payload[names.len() - 1]["password"] = password.into();
+        doc["proxy-providers"] =
+            json!({"Test":{"type":"inline","health-check":{"enable":false},"payload":payload}});
+        let (expected, listeners) = Policy::validate(&doc)?;
+        ensure!(expected == policy);
+        let mut next = doc.clone();
+        next["tun"]["enable"] = false.into();
+        ensure!(api.reload(next)?, "Core rejected inline outbounds");
+        api.check(&policy, false)?;
+        ensure!(listeners.owned_by(process.id()));
+        let providers = api.read("/providers/proxies", IO)?;
+        let nodes = providers["providers"]["Test"]["proxies"]
+            .as_array()
+            .context("Missing outbounds")?;
+        ensure!(nodes.len() == names.len());
+        for (node, name) in nodes.iter().zip(&names) {
+            ensure!(&node["name"] == name && node.get("all").is_none());
+            let id = uuid::Uuid::parse_str(node["id"].as_str().context("Missing ID")?)?;
+            ensure!(id.get_version_num() == 4 && old.insert(id));
+        }
+        ensure!(fs::read(&work.config)? == initial);
+    }
+    process.stop()?;
+    ensure!(work.finish(&policy, false) && !work.dir.try_exists()?);
+    Ok(())
+}
+
+#[test]
 #[ignore = "sandboxed private controller; synthetic inline providers, no TUN or network egress"]
 fn a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload() -> Result<()> {
     let Fixture {

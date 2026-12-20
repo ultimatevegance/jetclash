@@ -12,6 +12,7 @@ libc = "0.2"
 anyhow = "1"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
+base64 = "0.23"
 ipnet = "2"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +21,7 @@ sha2 = "0.10"
 tempfile = "3"
 ureq = { version = "=3.6.0", default-features = false }
 uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

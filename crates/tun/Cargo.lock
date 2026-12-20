@@ -316,6 +316,7 @@ name = "jetclash-tun"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "cc",
  "ipnet",
  "libc",
@@ -329,6 +330,7 @@ dependencies = [
  "uuid",
  "windows",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

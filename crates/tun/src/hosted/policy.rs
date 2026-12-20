@@ -3,11 +3,13 @@
 //! accepts a command line, or reparses the user's YAML.
 use super::{Adapter, Listeners, listeners::MAX_FORWARDS};
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     net::{IpAddr, SocketAddr},
 };
+use zeroize::Zeroizing;
 
 const CONFIG: &str = "配置含特权内核不支持的设置。请检查高级配置、提供器和入站监听。 · Check advanced settings, providers and listeners before using the service core.";
 const PROVIDER: &str = "TUN 仅接受内联节点和内联或 HTTPS 规则集。 · TUN requires inline proxies and inline or HTTPS rule sets.";
@@ -78,14 +80,18 @@ fn pem(value: &Value, kind: &str) -> bool {
         return false;
     };
     let begin = format!("-----BEGIN {kind}-----");
+    if !text.starts_with(&begin) {
+        return false;
+    }
     let end = format!("-----END {kind}-----");
     let mut lines = text.lines().peekable();
+    let mut block = Zeroizing::new(Vec::with_capacity(text.len()));
+    let mut decoded = Zeroizing::new(vec![0u8; text.len()]);
     loop {
         if lines.next() != Some(&begin) {
             return false;
         }
-        let mut size = 0;
-        let mut padding = 0;
+        block.clear();
         loop {
             let Some(line) = lines.next() else {
                 return false;
@@ -93,22 +99,12 @@ fn pem(value: &Value, kind: &str) -> bool {
             if line == end {
                 break;
             }
-            if line.is_empty() || padding != 0 {
+            if line.is_empty() {
                 return false;
             }
-            let data = line.trim_end_matches('=');
-            padding = line.len() - data.len();
-            if padding > 2
-                || data.is_empty()
-                || !data
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
-            {
-                return false;
-            }
-            size += line.len();
+            block.extend_from_slice(line.as_bytes());
         }
-        if size == 0 || size % 4 != 0 {
+        if block.is_empty() || STANDARD.decode_slice(&*block, &mut decoded).is_err() {
             return false;
         }
         if lines.peek().is_none() {
@@ -120,9 +116,40 @@ fn pem(value: &Value, kind: &str) -> bool {
     }
 }
 
-fn safe_outbound(value: &Value, wireguard: bool) -> bool {
+fn private_key(value: &Value, protocol: Option<&str>) -> bool {
+    let Some(key) = value.as_str() else {
+        return false;
+    };
+    match protocol {
+        // Mihomo accepts only standard base64 here, never a filename. Its
+        // MASQUE parser checks the EC key itself; we bound the DER input.
+        Some("wireguard" | "masque") => {
+            if key.is_empty() || key.len() > 1024 {
+                return false;
+            }
+            let mut decoded = Zeroizing::new([0u8; 768]);
+            let Ok(length) = STANDARD.decode_slice(key, &mut *decoded) else {
+                return false;
+            };
+            if protocol == Some("wireguard") {
+                length == 32
+            } else {
+                length >= 32 && decoded[0] == 0x30
+            }
+        }
+        _ => {
+            key.is_empty()
+                || pem(value, "PRIVATE KEY")
+                || pem(value, "RSA PRIVATE KEY")
+                || pem(value, "EC PRIVATE KEY")
+                || protocol == Some("ssh") && pem(value, "OPENSSH PRIVATE KEY")
+        }
+    }
+}
+
+fn safe_outbound(value: &Value, protocol: Option<&str>) -> bool {
     match value {
-        Value::Array(a) => a.iter().all(|v| safe_outbound(v, wireguard)),
+        Value::Array(a) => a.iter().all(|v| safe_outbound(v, None)),
         Value::Object(m) => m.iter().all(|(key, value)| {
             // The core's option decoder folds case and treats '_' as '-'.
             // Only protocol fields are keys here, except user-supplied headers.
@@ -150,24 +177,14 @@ fn safe_outbound(value: &Value, wireguard: bool) -> bool {
                 | "path-in-bundle"
                 | "use-system-interface"
                 | "iproute2-table-index" => false,
-                "certificate" => pem(value, "CERTIFICATE"),
-                "private-key" if wireguard => value.as_str().is_some_and(|key| {
-                    key.len() == 44
-                        && key
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-                }),
-                "private-key" => {
-                    pem(value, "PRIVATE KEY")
-                        || pem(value, "RSA PRIVATE KEY")
-                        || pem(value, "EC PRIVATE KEY")
-                        || pem(value, "OPENSSH PRIVATE KEY")
-                }
+                "certificate" => value == "" || pem(value, "CERTIFICATE"),
+                "private-key" => private_key(value, protocol),
                 "plugin" => matches!(
                     value.as_str(),
                     Some("" | "obfs" | "v2ray-plugin" | "shadow-tls" | "restls" | "gost-plugin")
                 ),
-                _ => safe_outbound(value, wireguard),
+                // Nested TLS options must not inherit a top-level exception.
+                _ => safe_outbound(value, None),
             }
         }),
         _ => true,
@@ -188,20 +205,24 @@ fn proxies(value: &Value) -> bool {
                         | "hysteria"
                         | "hysteria2"
                         | "tuic"
+                        | "shadowquic"
+                        | "gost-relay"
                         | "anytls"
                         | "snell"
                         | "socks5"
                         | "http"
                         | "ssh"
                         | "direct"
+                        | "dns"
                         | "reject"
+                        | "rematch"
                         | "wireguard"
                         | "mieru"
                         | "sudoku"
                         | "masque"
                         | "trusttunnel"
                 )
-            ) && safe_outbound(proxy, kind == Some("wireguard"))
+            ) && safe_outbound(proxy, kind)
         })
     })
 }
@@ -383,7 +404,7 @@ impl Policy {
             map.get("proxies").is_none_or(proxies)
                 && map
                     .get("proxy-groups")
-                    .is_none_or(|v| safe_outbound(v, false)),
+                    .is_none_or(|v| safe_outbound(v, None)),
             CONFIG
         );
         ensure!(
@@ -549,6 +570,83 @@ mod tests {
         assert_eq!(original, Policy::check(&next).unwrap());
         next["tun"]["mtu"] = 1340.into();
         assert_ne!(original, Policy::check(&next).unwrap());
+    }
+
+    #[test]
+    fn inline_credentials_follow_the_pinned_protocol_and_never_authorize_a_path() -> Result<()> {
+        let payload =
+            |kind: &str, key: &str| json!([{"type":kind,"name":"test","private-key":key}]);
+        let wireguard = STANDARD.encode([1; 32]);
+        let der = STANDARD.encode([0x30; 121]);
+        let openssh = format!(
+            "-----BEGIN {}-----\nYWJj\n-----END {}-----",
+            "OPENSSH PRIVATE KEY", "OPENSSH PRIVATE KEY"
+        );
+        for (kind, key) in [
+            ("wireguard", &wireguard),
+            ("masque", &der),
+            ("ssh", &openssh),
+        ] {
+            Policy::check_payload(&payload(kind, key))?;
+            for other in ["wireguard", "masque", "ssh", "http", "gost-relay"] {
+                if other != kind {
+                    assert!(Policy::check_payload(&payload(other, key)).is_err());
+                }
+            }
+            for path in [
+                "secret.pem",
+                "../secret.pem",
+                "/etc/key",
+                r"C:\key",
+                r"\\server\key",
+            ] {
+                assert!(Policy::check_payload(&payload(kind, path)).is_err());
+            }
+        }
+        for bad in [
+            STANDARD.encode([1; 31]),
+            STANDARD.encode([1; 33]),
+            "=".repeat(44),
+        ] {
+            assert!(Policy::check_payload(&payload("wireguard", &bad)).is_err());
+        }
+        for key in [
+            STANDARD.encode([0x30; 10]),
+            STANDARD.encode([0x30; 1024]),
+            "A".repeat(129),
+        ] {
+            assert!(Policy::check_payload(&payload("masque", &key)).is_err());
+        }
+        for kind in ["wireguard", "masque"] {
+            assert!(
+                Policy::check_payload(&json!([{"type":kind, "opts":{"private_key":wireguard}}]))
+                    .is_err()
+            );
+        }
+        let cert = "-----BEGIN CERTIFICATE-----\r\nYWJj\r\n-----END CERTIFICATE-----\r\n";
+        let key = forward(18081, "\n")["private-key"].clone();
+        Policy::check_payload(
+            &json!([{"type":"http","certificate":cert.repeat(2),"private-key":key},
+            {"type":"ssh","private-key":""},{"type":"gost-relay","certificate":"","private-key":""}]),
+        )?;
+        for rejected in [
+            cert.replace("YWJj", "YR=="),
+            cert.replace("YWJj", "A==="),
+            format!("dir/{cert}"),
+            format!("{cert}file"),
+            cert.replace("YWJj", "YWJj\n\nYWJj"),
+        ] {
+            assert!(
+                Policy::check_payload(&json!([{"type":"http","certificate":rejected}])).is_err()
+            );
+        }
+        for kind in ["shadowquic", "gost-relay", "dns", "rematch"] {
+            Policy::check_payload(&json!([{"type":kind,"name":"test"}]))?;
+            assert!(
+                Policy::check_payload(&json!([{"type":kind,"interface_name":"other"}])).is_err()
+            );
+        }
+        Ok(())
     }
 
     #[test]

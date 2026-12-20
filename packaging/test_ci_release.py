@@ -117,6 +117,7 @@ class NativeTests(unittest.TestCase):
                         "isolated::another_owners_listener_never_completes_a_partial_start",
                         "isolated::disabled_start_private_relay_reload_and_stop",
                         "isolated::inherited_lock_and_crash_journal_outlive_the_original_supervisor",
+                        "isolated::inline_outbound_formats_and_same_name_replacements",
                         "isolated::partial_reload_revokes_the_session_even_after_http_success"]),
             ("win32", False, [suspended]),
             ("win32", True, [suspended,
