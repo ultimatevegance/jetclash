@@ -955,7 +955,12 @@ impl Render for StartupError {
             )
     }
 }
-pub fn problem(root: PathBuf, err: anyhow::Error, cx: &mut App) {
+pub fn problem(
+    root: PathBuf,
+    err: anyhow::Error,
+    startup: crate::window_startup::Startup,
+    cx: &mut App,
+) {
     install(&Preferences::default(), cx);
     let size = size(px(520.), px(275.));
     let opts = WindowOptions {
@@ -963,13 +968,13 @@ pub fn problem(root: PathBuf, err: anyhow::Error, cx: &mut App) {
         window_min_size: Some(size),
         ..Default::default()
     };
-    gpui_kit::open_window(opts, cx, move |_, cx| {
+    let opening = gpui_kit::open_window(opts, cx, move |_, cx| {
         cx.new(|_| StartupError {
             root,
             message: localized(&err.to_string()),
         })
-    })
-    .detach_and_log_err(cx);
+    });
+    startup.watch(opening, cx);
     if !driven() {
         cx.activate(true);
     }

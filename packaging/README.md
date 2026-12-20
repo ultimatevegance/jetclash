@@ -216,6 +216,13 @@ packaged GPUI executable with ordinary Mihomo. They leave TUN off and
 do not verify visual appearance, real administrator dialogs or a physical
 network connection.
 
+If GPUI rejects the first window, JetClash requests a normal shutdown and
+preserves the previous window size. An exit status of `20` indicates a
+window creation failure. Where GPUI identifies the failing stage, `21`
+indicates display selection, `22` the DirectX renderer, `23` DirectComposition
+and `24` Direct Manipulation. The application reports a fixed category
+without exposing the underlying platform error or user data.
+
 ### Check TUN service status without opening the window
 
 On macOS and Windows, run the installed desktop executable as the original

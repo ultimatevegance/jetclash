@@ -4,6 +4,7 @@
 mod tun_status;
 mod ui;
 mod verify_install;
+mod window_startup;
 
 use gpui::{prelude::*, *};
 use jetclash::{
@@ -54,11 +55,12 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     if let Some(code) = tun_status::dispatch()? {
         return Ok(code);
     }
-    run()?;
-    Ok(std::process::ExitCode::SUCCESS)
+    let startup = window_startup::Startup::default();
+    run(startup.clone())?;
+    Ok(startup.exit_code())
 }
 
-fn run() -> anyhow::Result<()> {
+fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
     if verify_install::dispatch()? {
         return Ok(());
     }
@@ -122,21 +124,25 @@ fn run() -> anyhow::Result<()> {
         });
         let (state, server, (client, events, mut shutdown)) = match setup {
             Ok(ready) => ready,
-            Err(err) => return ui::problem(root, err, cx),
+            Err(err) => return ui::problem(root, err, startup, cx),
         };
         let mut server = Some(server);
         let (launch, scripts) = ui::startup::prepare();
         ui::install(&state.preferences, cx);
         let file = root.join("window.json");
         let bounds = Bounds::centered(None, window_size(&file, cx), cx);
-        let last_size = Rc::new(Cell::new(bounds.size));
+        // A failed window creation must not replace the last saved geometry.
+        let last_size = Rc::new(Cell::new(None::<Size<Pixels>>));
         let saved = last_size.clone();
         cx.on_app_quit(move |_| {
             scripts.cancel();
             drop(server.take());
-            let size = saved.get();
-            let dimensions = (f32::from(size.width) as u32, f32::from(size.height) as u32);
-            if let Ok(data) = serde_json::to_vec(&dimensions) {
+            if let Some(size) = saved.get()
+                && let Ok(data) = serde_json::to_vec(&(
+                    f32::from(size.width) as u32,
+                    f32::from(size.height) as u32,
+                ))
+            {
                 let _ = data::atomic_write(&file, &data);
             }
             shutdown.stop();
@@ -158,11 +164,12 @@ fn run() -> anyhow::Result<()> {
             ..Default::default()
         };
         let activate = !state.preferences.silent || !initial.is_empty();
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            last_size.set(Some(bounds.size));
             cx.new(|cx| {
                 cx.observe_window_bounds(window, move |_, w, _| {
                     if let WindowBounds::Windowed(bounds) = w.window_bounds() {
-                        last_size.set(bounds.size);
+                        last_size.set(Some(bounds.size));
                     }
                 })
                 .detach();
@@ -179,8 +186,8 @@ fn run() -> anyhow::Result<()> {
                     cx,
                 )
             })
-        })
-        .detach_and_log_err(cx);
+        });
+        startup.watch(opening, cx);
         if activate && !ui::driven() {
             cx.activate(true);
         }

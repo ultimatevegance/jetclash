@@ -148,19 +148,34 @@ pub(crate) fn run<W: Window>(home: &Path, mut launch: impl FnMut() -> Result<W>)
             fs::write(&input, &state)?;
         }
         let mut primary = launch().context("Launch GPUI desktop")?;
+        let mut saw_config = false;
+        let mut listeners = (false, false);
         until(Duration::from_secs(45), || {
             alive(&mut primary)?;
-            Ok(record.is_file()
-                && config.is_file()
-                && listening(controller)?
-                && listening(mixed)?
-                && (silent || primary.visible()?))
+            if !record.is_file() || !config.is_file() {
+                return Ok(false);
+            }
+            saw_config = true;
+            listeners = (listening(controller)?, listening(mixed)?);
+            Ok(listeners == (true, true) && (silent || primary.visible()?))
         })
         .with_context(|| {
+            // A disappearing runtime file can be the result of a rejected
+            // window and the Worker shutting down. Never print the journal,
+            // configuration, paths, launch record or actual port numbers.
+            let locked = lock()
+                .ok()
+                .map(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)));
+            let visible = primary.visible().ok();
             format!(
-                "Window and ordinary core: bridge={}, config={}",
+                "Window and ordinary core: relaunch={}, visible={visible:?}, lock={locked:?}, \
+                 bridge={}, data={}, config={}, saw_config={saw_config}, \
+                 listeners={listeners:?}, geometry={}",
+                !crash,
                 record.is_file(),
-                config.is_file()
+                home.join("runtime/geosite.dat").is_file(),
+                config.is_file(),
+                geometry.is_file(),
             )
         })?;
         isolated(home, &state)?;
