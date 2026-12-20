@@ -207,8 +207,21 @@ fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()
         ensure!(WaitForSingleObject(target.as_raw_handle(), 5000) == WAIT_OBJECT_0);
         ensure!(WaitForSingleObject(child.as_raw_handle(), 5000) == WAIT_OBJECT_0);
     }
+    drop((child, service, _service));
     send(ch, "interrupted")?;
-    expect(ch, "recovered")
+    expect(ch, "recovered").inspect_err(|_| {
+        // Only report presence bits for the disposable session we verified.
+        if let Some(dir) = image.parent() {
+            println!(
+                "VM recovery: session={}, device={}, wfp={}, config={}, image={}",
+                dir.exists(),
+                dir.join("device.json").exists(),
+                dir.join("wfp.json").exists(),
+                dir.join("config.yaml").exists(),
+                image.exists()
+            );
+        }
+    })
 }
 
 #[test]

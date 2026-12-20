@@ -169,6 +169,7 @@ pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()
         adapter::exchange(true)?;
         let old = session.access();
         blocked(root, true)?;
+        let started = Instant::now();
         interrupt(old.pid())?;
         let until = Instant::now() + Duration::from_secs(18);
         while session.healthy() {
@@ -202,8 +203,24 @@ pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()
             session
                 .retry_cleanup()
                 .context("Authenticate replacement and audit recovery")?;
-        } else {
-            first.context("Surviving service did not attest core cleanup")?;
+        } else if let Err(error) = first {
+            let elapsed = started.elapsed();
+            let exited = old.exited();
+            blocked(root, true)?;
+            let state = crate::status();
+            #[cfg(windows)]
+            let observed = {
+                let policy = Policy::check(doc)?;
+                let absent = crate::windows::network::inspect(&policy, &Default::default(), false)
+                    .is_ok_and(|id| id.is_none());
+                format!(", absent={absent}")
+            };
+            #[cfg(not(windows))]
+            let observed = "";
+            let retry = session.retry_cleanup().is_ok();
+            return Err(error.context(format!(
+                "Missing core cleanup: elapsed={elapsed:?}, exited={exited}, state={state:?}{observed}, explicit recovery={retry}"
+            )));
         }
         ensure!(old.exited() && !old.alive() && !interrupted(root));
         ensure!(crate::status() == Status::Ready);
