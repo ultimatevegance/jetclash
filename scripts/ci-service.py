@@ -29,12 +29,14 @@ TARGETS = {
 def guard():
     target = os.environ.get("NATIVE_TARGET")
     revision = os.environ.get("GITHUB_SHA", "")
+    scope = os.environ.get("JETCLASH_TEST_SCOPE")
     if not (os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and os.environ.get("GITHUB_REPOSITORY") == "ultimatevegance/jetclash"
             and os.environ.get("GITHUB_REF") in ("refs/heads/feat/authorized-tun", "refs/heads/main")
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("JETCLASH_TEST_SCOPE") in ("service", "adapter", "resolver", "desktop")
+            and scope in ("service", "adapter", "resolver", "desktop", "takeover")
+            and os.environ.get("JETCLASH_TEST_TAKEOVER", "") == (revision if scope == "takeover" else "")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
             and re.fullmatch("[0-9a-f]{40}", revision)
@@ -124,6 +126,35 @@ def check_result(result, generation=None):
         raise ValueError("The service lifecycle test did not pass")
     scope = os.environ.get("JETCLASH_TEST_SCOPE")
     reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]
+    takeovers = [s for s in reports if s.startswith("PASS: default routes:")]
+    if scope == "takeover":
+        expected = [
+            "PASS: default routes: mixed dual-stack, system DNS, TCP/UDP via loopback and recovery",
+            "PASS: default routes: strict mixed dual-stack, system DNS, TCP/UDP via loopback and recovery",
+        ]
+        removed = ("removed service and private workspace" if sys.platform == "win32"
+                   else "unregistered and removed service, assets and journals")
+        allowed = ["PASS: " + message for message in (
+            ("protected installation and elevated desktop rejected",
+             "LocalSystem, medium-integrity desktop, protected ACL and authenticated pipe",
+             "foreign account and obsolete desktop grant rejected",
+             "demand start, disabled service core, busy repair rejected and clean stop")
+            if sys.platform == "win32" else
+            ("expired installation rejected before registration",
+             "unapproved desktop rejected before installation",
+             "protected install, system consent, demand start and mutual XPC",
+             "unexpected ACL blocked use and replacement of the grant",
+             "disabled service core, maintenance exclusion and clean stop")
+        )]
+        repair = ("verified repair via installed maintenance helper" if sys.platform == "win32"
+                  else "repaired generation")
+        allowed.extend([*expected, "PASS: " + repair, "PASS: " + removed])
+        if (generation is not None or sys.platform not in ("win32", "darwin")
+                or [s for s in reports if s.startswith("PASS: ")] != allowed):
+            raise ValueError("Incomplete takeover results")
+        return
+    if takeovers:
+        raise ValueError("Unexpected VM default route test")
     if scope == "desktop":
         expected = [
             "stale and unapproved requests preserved the ordinary proxy",

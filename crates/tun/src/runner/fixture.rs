@@ -14,12 +14,21 @@ pub(crate) fn guard(system: &str) -> Result<()> {
     let scope = option_env!("JETCLASH_TEST_SCOPE").context("Missing manual CI scope")?;
     ensure!(
         sha.len() == 40
-            && matches!(scope, "service" | "adapter" | "resolver" | "desktop")
+            && matches!(
+                scope,
+                "service" | "adapter" | "resolver" | "desktop" | "takeover"
+            )
             && sha.bytes().all(|b| b.is_ascii_hexdigit())
             && matches!(
                 std::env::var("GITHUB_REF").as_deref(),
                 Ok("refs/heads/feat/authorized-tun" | "refs/heads/main")
             )
+    );
+    let approved = if scope == "takeover" { sha } else { "" };
+    ensure!(
+        option_env!("JETCLASH_TEST_TAKEOVER").unwrap_or_default() == approved
+            && std::env::var_os("JETCLASH_TEST_TAKEOVER").unwrap_or_default() == approved,
+        "VM default routing requires an independent approval for this build"
     );
     for (key, expected) in [
         ("JETCLASH_SERVICE_CI", sha),

@@ -222,6 +222,7 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         "JETCLASH_TEST_PARENT",
         "JETCLASH_TEST_PIPE",
         "JETCLASH_TEST_SCOPE",
+        "JETCLASH_TEST_TAKEOVER",
         "ProgramFiles",
         "RUNNER_ENVIRONMENT",
         "RUNNER_OS",
@@ -234,6 +235,9 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         let value = match key {
             "JETCLASH_TEST_PARENT" => std::process::id().to_string(),
             "JETCLASH_TEST_PIPE" => pipe.to_owned(),
+            "JETCLASH_TEST_TAKEOVER" if option_env!("JETCLASH_TEST_SCOPE") != Some("takeover") => {
+                continue;
+            }
             _ => std::env::var(key)?,
         };
         env.extend(wide(format!("{key}={value}")));

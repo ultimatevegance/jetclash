@@ -28,7 +28,7 @@ pub(crate) fn generation() -> Result<Generation> {
         ) {
             (Some("service"), Some("previous")) => Generation::Previous,
             (Some("service"), Some("upgrade")) => Generation::Upgrade,
-            (Some("adapter" | "resolver"), None) => Generation::Single,
+            (Some("adapter" | "resolver" | "takeover"), None) => Generation::Single,
             _ => anyhow::bail!("Invalid test generation"),
         },
     )

@@ -104,15 +104,48 @@ fn exchange(
     tracker(&rows, udp.local_addr()?, port, "udp", rule).context("UDP tracker")
 }
 
-pub(super) fn run(session: &Session, doc: &Value, ipv6: bool) -> Result<usize> {
-    ensure!(matches!(selected(), Some(("adapter", _))));
-    let (proxy, relay) = port_pair()?;
+fn outbound(doc: &Value, proxy: &TcpListener) -> Result<Value> {
     let mut test = doc.clone();
     test["dns"]["use-hosts"] = false.into();
     test["hosts"] = json!({(NAME):"127.0.0.1"});
     test["proxies"] = json!([{"name":"Echo","type":"socks5","server":"127.0.0.1",
                              "port":proxy.local_addr()?.port(),"udp":true}]);
     test["proxy-groups"] = json!([{"name":"Test","type":"select","proxies":["Echo"]}]);
+    Ok(test)
+}
+
+fn untouched(tcp: &TcpListener, udp: &UdpSocket) -> Result<()> {
+    // Any attempt to use the mapped address directly is a failure.
+    tcp.set_nonblocking(true)?;
+    udp.set_nonblocking(true)?;
+    ensure!(matches!(tcp.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock));
+    ensure!(matches!(udp.recv_from(&mut [0; 1]), Err(e) if e.kind() == ErrorKind::WouldBlock));
+    Ok(())
+}
+
+pub(super) fn default_routes(session: &Session, doc: &Value) -> Result<()> {
+    ensure!(!takeover::selected().is_empty());
+    let (proxy, relay) = port_pair()?;
+    let mut test = outbound(doc, &proxy)?;
+    // Never route an unrelated guest process or destination to our fixture.
+    test["find-process-mode"] = "always".into();
+    test["rules"] = json!([format!("DOMAIN,{NAME},Test"), "MATCH,REJECT"]);
+    ensure!(Policy::check(&test)? == Policy::check(doc)?);
+    session.access().reload(test)?;
+    let (tcp, udp) = port_pair()?;
+    let port = tcp.local_addr()?.port();
+    for v6 in [false, true] {
+        exchange(session, &proxy, &relay, port, v6, ("Domain", NAME))
+            .with_context(|| format!("Default route exchange, IPv6={v6}"))?;
+    }
+    untouched(&tcp, &udp)?;
+    session.access().reload(doc.clone())
+}
+
+pub(super) fn run(session: &Session, doc: &Value, ipv6: bool) -> Result<usize> {
+    ensure!(matches!(selected(), Some(("adapter", _))));
+    let (proxy, relay) = port_pair()?;
+    let mut test = outbound(doc, &proxy)?;
     let exe = std::env::current_exe()?;
     let name = exe
         .file_name()
@@ -139,11 +172,7 @@ pub(super) fn run(session: &Session, doc: &Value, ipv6: bool) -> Result<usize> {
                 .with_context(|| format!("{kind}, ipv6={v6}"))?;
             verified += 1;
         }
-        // Any attempt to use the mapped address directly is a failure.
-        tcp.set_nonblocking(true)?;
-        udp.set_nonblocking(true)?;
-        ensure!(matches!(tcp.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock));
-        ensure!(matches!(udp.recv_from(&mut [0; 1]), Err(e) if e.kind() == ErrorKind::WouldBlock));
+        untouched(&tcp, &udp)?;
     }
     session.access().reload(doc.clone())?;
     check(session, doc, true)?;

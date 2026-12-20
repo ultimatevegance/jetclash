@@ -77,6 +77,11 @@ fn client(ch: &mut Channel) -> Result<()> {
             wire::write(ch, &verified, 1024)?;
         }
     }
+    for case in adapter::takeover::selected() {
+        expect(ch, "takeover")?;
+        case.run()?;
+        send(ch, "restored")?;
+    }
     if adapter::enabled() {
         for armed in [false, true] {
             expect(ch, "terminate")?;
@@ -526,6 +531,12 @@ fn installed_service() -> Result<()> {
                 case.report(wire::read(&mut ch, 1024)?)?;
             }
             println!("PASS: isolated {scope} matrix");
+        }
+        for case in adapter::takeover::selected() {
+            send(&mut ch, "takeover")?;
+            expect(&mut ch, "restored")?;
+            ensure!(fs::read_dir(&data)?.count() == 1 && running(&install)? == active);
+            case.report();
         }
         if adapter::enabled() {
             for armed in [false, true] {

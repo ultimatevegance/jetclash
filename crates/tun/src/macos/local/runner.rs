@@ -355,6 +355,11 @@ fn installed_service() -> Result<()> {
             }
             println!("PASS: isolated {scope} matrix");
         }
+        for case in adapter::takeover::selected() {
+            ready(&grant)?;
+            case.run()?;
+            case.report();
+        }
         if adapter::enabled() {
             for armed in [false, true] {
                 ready(&grant)?;

@@ -25,6 +25,14 @@ class ServiceFixtureTests(unittest.TestCase):
                 for scope in ["adapter", "resolver", "desktop"]:
                     with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope):
                         self.assertEqual(S["guard"](), target)
+                with patch.dict(os.environ, JETCLASH_TEST_SCOPE="takeover"):
+                    for approval in ("", "true", "b" * 40):
+                        with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=approval), self.assertRaises(ValueError):
+                            S["guard"]()
+                    with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"]):
+                        self.assertEqual(S["guard"](), target)
+                with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"]), self.assertRaises(ValueError):
+                    S["guard"]()
                 for key in env:
                     with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
                         with self.assertRaises(ValueError):
@@ -37,6 +45,46 @@ class ServiceFixtureTests(unittest.TestCase):
                                    ("JETCLASH_SERVICE_CI", "b" * 40)]:
                     with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
                         S["guard"]()
+
+    @patch.dict(os.environ, JETCLASH_TEST_SCOPE="takeover")
+    def test_default_routing_is_separate_and_requires_both_sessions_and_removal(self):
+        normal = "PASS: default routes: mixed dual-stack, system DNS, TCP/UDP via loopback and recovery"
+        strict = "PASS: default routes: strict mixed dual-stack, system DNS, TCP/UDP via loopback and recovery"
+        def result(*reports):
+            return subprocess.CompletedProcess([], 0, stdout="\n".join(
+                [*reports, "test result: ok. 1 passed; 0 failed; 0 ignored"]))
+        prefix = {
+            "darwin": ["expired installation rejected before registration",
+                       "unapproved desktop rejected before installation",
+                       "protected install, system consent, demand start and mutual XPC",
+                       "unexpected ACL blocked use and replacement of the grant",
+                       "disabled service core, maintenance exclusion and clean stop"],
+            "win32": ["protected installation and elevated desktop rejected",
+                      "LocalSystem, medium-integrity desktop, protected ACL and authenticated pipe",
+                      "foreign account and obsolete desktop grant rejected",
+                      "demand start, disabled service core, busy repair rejected and clean stop"],
+        }
+        for system, repair, removed in [
+            ("darwin", "repaired generation", "unregistered and removed service, assets and journals"),
+            ("win32", "verified repair via installed maintenance helper", "removed service and private workspace"),
+        ]:
+            with patch("sys.platform", system):
+                lines = ["PASS: " + message for message in prefix[system]]
+                lines.extend([normal, strict, "PASS: " + repair, "PASS: " + removed])
+                valid = result(*lines)
+                S["check_result"](valid)
+                for i in range(len(lines)):
+                    with self.assertRaisesRegex(ValueError, "takeover results"):
+                        S["check_result"](result(*lines[:i], *lines[i + 1:]))
+                    with self.assertRaisesRegex(ValueError, "takeover results"):
+                        S["check_result"](result(*lines[:i + 1], *lines[i:]))
+                for items in [lines[::-1], lines + ["PASS: isolated resolver matrix"],
+                              [*lines[:-4], strict, normal, *lines[-2:]]]:
+                    with self.assertRaisesRegex(ValueError, "takeover results"):
+                        S["check_result"](result(*items))
+                for scope in ["service", "adapter", "resolver", "desktop"]:
+                    with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope), self.assertRaises(ValueError):
+                        S["check_result"](valid)
 
     @patch.dict(os.environ, JETCLASH_TEST_SCOPE="desktop")
     def test_separate_desktop_target_and_both_macos_pins(self):

@@ -1,6 +1,7 @@
-//! Explicitly opted-in, isolated device checks. The only auto-routes are
-//! the two reserved test pools. System DNS registration needs a separate
-//! selection. There are no remote upstreams, user nodes or direct outbounds.
+//! The adapter and resolver matrices route only two reserved pools.
+//! A separate, explicitly approved test covers the VM's default routes.
+//! No test configures remote upstreams, user nodes or direct outbounds.
+pub(crate) mod takeover;
 mod traffic;
 use super::fixture::exclusions;
 use super::*;

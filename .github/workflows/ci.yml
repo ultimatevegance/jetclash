@@ -9,11 +9,16 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Check, package, assemble, or test service, adapter, system DNS or desktop handoff on disposable VMs"
+        description: "Build scope or disposable VM test. Only takeover replaces VM default routes."
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, service, adapter, resolver, desktop]
+        options: [check, package, assemble, service, adapter, resolver, desktop, takeover]
+      vm_default_route:
+        description: "Takeover only: allow temporary default routing and system DNS on disposable hosted VMs"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +50,12 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
+      - name: Require a separate opt-in for VM default routing
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED: ${{ inputs.scope == 'takeover' }}
+          APPROVED: ${{ inputs.vm_default_route == true }}
+        run: test "$EXPECTED" = "$APPROVED"
       - id: publisher
         run: echo "sha256=$(sha256sum scripts/release-assets.py | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: policy
@@ -56,13 +67,14 @@ jobs:
       - run: python -m unittest discover -s packaging
 
   # Manual and branch-only. No secrets, signing, artifacts or user profiles.
-  # Adapter, resolver and desktop route only synthetic ranges. Only resolver
-  # registers temporary DNS servers on the VM.
+  # Adapter, resolver and desktop route only synthetic ranges. Takeover
+  # requires separate consent. Only resolver and takeover register VM DNS.
   service:
     needs: checks
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' || inputs.scope == 'desktop') &&
+      (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' ||
+       inputs.scope == 'desktop' || (inputs.scope == 'takeover' && inputs.vm_default_route == true)) &&
       github.repository == 'ultimatevegance/jetclash' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
     strategy:
@@ -110,11 +122,14 @@ jobs:
           CARGO_NET_OFFLINE: 'true'
           JETCLASH_SERVICE_CI: ${{ github.sha }}
           JETCLASH_TEST_SCOPE: ${{ inputs.scope }}
+          JETCLASH_TEST_TAKEOVER: ${{ inputs.vm_default_route && github.sha || '' }}
         run: python -I scripts/ci-service.py
 
   native:
     needs: checks
-    if: inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' && inputs.scope != 'desktop'
+    if: >-
+      inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' &&
+      inputs.scope != 'desktop' && inputs.scope != 'takeover'
     strategy:
       fail-fast: false
       matrix:
