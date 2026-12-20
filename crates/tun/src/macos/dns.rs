@@ -115,6 +115,7 @@ fn parse(text: &str) -> Option<Snapshot> {
     let mut group = 0;
     let mut index = 0;
     let mut managed = None;
+    let mut managed_aaaa = false;
     let mut ordinary = None;
     let mut search = None;
     while let Some(line) = lines.next() {
@@ -149,24 +150,15 @@ fn parse(text: &str) -> Option<Snapshot> {
             return None;
         }
         if r.target != 0 {
-            #[cfg(test)]
-            if crate::runner::adapter::selected().is_some_and(|(s, _)| s == "resolver") {
-                // Only fixed facts, never scutil output or machine addresses.
-                eprintln!(
-                    "VM resolver: global={global}, addresses={}, supplemental={}, A={}, AAAA={}, special={}, first={}, reachable={reachable}",
-                    r.target,
-                    flags.contains("Supplemental"),
-                    flags.contains("Request A records"),
-                    flags.contains("Request AAAA records"),
-                    r.special,
-                    r.order == Some(1),
-                );
-            }
-            let ipv6 = match flags {
+            // configd can suppress AAAA questions on an IPv4-only uplink
+            // while still publishing both tunnel server addresses. Check
+            // transport families independently of the requested record types.
+            managed_aaaa = match flags {
                 "Supplemental, Request A records" => false,
                 "Supplemental, Request A records, Request AAAA records" => true,
                 _ => return None,
             };
+            let ipv6 = r.target == 3;
             if managed.is_some()
                 || !global
                 || r.domain.is_some()
@@ -198,13 +190,18 @@ fn parse(text: &str) -> Option<Snapshot> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            ordinary = Some((r.order, original));
+            ordinary = Some((
+                r.order,
+                original,
+                flags == "Request A records, Request AAAA records",
+            ));
         }
     }
-    let (order, fields) = ordinary?;
+    let (order, fields, ordinary_aaaa) = ordinary?;
     // scutil omits order when it is zero. configd can omit it on a lone
     // default, but zero beats our order 1 if both defaults are published.
-    if index == 0 || (managed.is_some() && order.is_none()) {
+    // If the original resolver can receive AAAA, the managed one must too.
+    if index == 0 || (managed.is_some() && (order.is_none() || ordinary_aaaa && !managed_aaaa)) {
         return None;
     }
     let default = DefaultResolver {
@@ -320,6 +317,40 @@ mod tests {
     const SCOPED: &str = "\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : fe80::1%en0\n  if_index : 4 (en0)\n  flags    : Scoped, Request A records\n  reach    : 0x00000002 (Reachable)\n";
     const ORDER: &str = "  order    : 200000\n";
     const SEARCH: &str = "  search domain[0] : lab.test\n";
+
+    #[test]
+    fn transport_families_and_uplink_question_types_are_independent() {
+        for uplink in [false, true] {
+            let base = if uplink {
+                BASE.replace(
+                    "Request A records",
+                    "Request A records, Request AAAA records",
+                )
+            } else {
+                BASE.to_owned()
+            };
+            let original = parse(&base).unwrap().default;
+            for transport in [false, true] {
+                for aaaa in [false, true] {
+                    let mut resolver = OURS.replace(SEARCH, "");
+                    if !aaaa {
+                        resolver = resolver.replace(", Request AAAA records", "");
+                    }
+                    if !transport {
+                        resolver = resolver.replace("  nameserver[1] : fdfe:dcba:9876::2\n", "");
+                    }
+                    let snapshot = parse(&format!("{base}{ORDER}{resolver}"));
+                    if uplink && !aaaa {
+                        assert!(snapshot.is_none());
+                    } else {
+                        let active = snapshot.unwrap();
+                        assert!(active.active(&original, transport));
+                        assert!(!active.active(&original, !transport));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_configd_search_relocation_and_automatic_order_are_allowed() {

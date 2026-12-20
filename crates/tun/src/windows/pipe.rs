@@ -19,9 +19,9 @@ use windows_sys::Win32::{
         HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_READ_DATA,
-        FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION,
-        SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -35,9 +35,9 @@ use windows_sys::Win32::{
 };
 
 pub(super) const NAME: &str = r"\\.\pipe\app.justus.JetClash.tun.v2";
-// GENERIC_WRITE includes FILE_CREATE_PIPE_INSTANCE (0x4). Give the user
-// strictly the three bits the client requests.
-const ACCESS: u32 = FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE;
+// CreateFileW also needs attribute reads when opening the client endpoint.
+// GENERIC_WRITE would grant FILE_CREATE_PIPE_INSTANCE (0x4) to the client.
+const ACCESS: u32 = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 const SIZE: u32 = 64 << 10;
 
 fn millis(timeout: Duration) -> u32 {
@@ -325,7 +325,7 @@ mod tests {
     fn fixture() -> Result<(PathBuf, Pipe, OwnedHandle)> {
         let name = format!(r"\\.\pipe\JetClash-test-{}", uuid::Uuid::new_v4().simple());
         let owner = super::super::identity::test_account()?;
-        let sd = Local::descriptor(&format!("D:P(A;;GA;;;{owner})"))?;
+        let sd = Local::descriptor(&format!("D:P(A;;0x{ACCESS:x};;;{owner})"))?;
         let server = create(&name, &sd, true)?;
         // SAFETY: a fresh unnamed event, owned only by this fixture.
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
