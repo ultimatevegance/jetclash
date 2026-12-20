@@ -10,6 +10,34 @@ const ID: Interface = Interface {
 const NAME: &str = "JetClash-test";
 const GUID_BYTES: [u8; 16] = [4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16];
 
+#[test]
+fn hidden_or_renamed_wintun_devices_cannot_be_reused() -> Result<()> {
+    let instance = r"SWD\WINTUN\{01020304-0506-0708-090A-0B0C0D0E0F10}";
+    let other = r"SWD\WINTUN\{00000000-0000-0000-0000-000000000001}";
+    let device = (instance.to_string(), NAME.to_string());
+    let unrelated = (other.to_string(), "another".into());
+    let check = |rows: &[(String, String)], active| wintun_identity(rows, NAME, GUID_BYTES, active);
+    check(&[], false)?;
+    check(std::slice::from_ref(&unrelated), false)?;
+    check(&[unrelated, device.clone()], true)?;
+    assert!(check(&[], true).is_err());
+    assert!(check(std::slice::from_ref(&device), false).is_err());
+    assert!(check(&[device.clone(), device.clone()], true).is_err());
+    for conflict in [
+        (instance.into(), "renamed".into()),
+        (instance.into(), NAME.to_ascii_lowercase()),
+        (other.into(), NAME.into()),
+        (other.into(), NAME.to_ascii_uppercase()),
+        ("other".into(), NAME.into()),
+    ] {
+        for active in [false, true] {
+            assert!(check(std::slice::from_ref(&conflict), active).is_err());
+        }
+        assert!(check(&[device.clone(), conflict], true).is_err());
+    }
+    Ok(())
+}
+
 fn policy(ipv6: bool, dns: bool) -> Policy {
     let adapter = Adapter {
         device: NAME.into(),

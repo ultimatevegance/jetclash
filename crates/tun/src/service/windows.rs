@@ -329,6 +329,9 @@ impl Guard {
         pid: u32,
         index: u64,
     ) -> Result<()> {
+        if work.is_some() {
+            network::check_device(policy, true)?;
+        }
         if let Some(filters) = &self.filters {
             filters.verify(work.map(|w| w.dir.as_path()), policy, pid, index)?;
         }

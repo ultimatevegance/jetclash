@@ -19,6 +19,8 @@ use windows_sys::Win32::{
     Security::Cryptography::{BCRYPT_MD5_ALG_HANDLE, BCryptHash},
 };
 
+mod pnp;
+
 fn guid(name: &str) -> Result<[u8; 16]> {
     // Interoperability only: sing-tun derives the requested Windows GUID
     // from these 16 bytes. This is never a signature or a trust decision.
@@ -77,6 +79,13 @@ fn interface(name: &str, active: bool) -> Result<Option<Interface>> {
     let wanted = guid(name)?;
     rows!(GetIfTable2Ex,MibIfTableRaw,rows:MIB_IF_ROW2,
         snapshot::interface(rows,name,wanted,active))
+}
+
+/// Only used at activation and cleanup boundaries. The heartbeat checks
+/// the pinned LUID and live IP tables without enumerating plug-and-play.
+pub fn check_device(policy: &Policy, active: bool) -> Result<()> {
+    let name = &policy.adapter.device;
+    snapshot::wintun_identity(&pnp::devices()?, name, guid(name)?, active)
 }
 
 fn options(id: Interface, policy: &Policy) -> Result<()> {
@@ -147,6 +156,9 @@ pub fn inspect(
     expected: &BTreeSet<IpNet>,
     active: bool,
 ) -> Result<Option<Interface>> {
+    if !active {
+        check_device(policy, false)?;
+    }
     let id = interface(&policy.adapter.device, active)?;
     if let Some(id) = id {
         options(id, policy)?;
@@ -158,4 +170,16 @@ pub fn inspect(
     snapshot::dns_on(&adapters()?, policy, id, best_route)?;
     ensure!(interface(&policy.adapter.device, active)? == id, INVALID);
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_requested_instance_uses_windows_guid_byte_order() -> Result<()> {
+        let id = uuid::Uuid::from_bytes_le(guid("JetClash-test")?);
+        assert_eq!(id.to_string(), "4a8f9454-ab68-7dc3-3f15-70d46e3e7783");
+        Ok(())
+    }
 }

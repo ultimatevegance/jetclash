@@ -29,6 +29,28 @@ pub struct Interface {
     pub index: u32,
 }
 
+/// Wintun 0.14.1 looks up an existing device by DEVPKEY_Wintun_Name, which
+/// need not follow a renamed IP Helper alias. Its software-device instance
+/// uses the requested GUID even before an IP interface has been published.
+pub(super) fn wintun_identity(
+    devices: &[(String, String)],
+    name: &str,
+    wanted: [u8; 16],
+    active: bool,
+) -> Result<()> {
+    let expected = format!(r"SWD\Wintun\{}", uuid::Uuid::from_bytes_le(wanted).braced());
+    let mut found = false;
+    for (instance, property) in devices {
+        let same = instance.eq_ignore_ascii_case(&expected);
+        if same || property.eq_ignore_ascii_case(name) {
+            ensure!(active && same && property == name && !found, INVALID);
+            found = true;
+        }
+    }
+    ensure!(found == active, INVALID);
+    Ok(())
+}
+
 fn bytes(id: GUID) -> [u8; 16] {
     let mut out = [0; 16];
     out[..4].copy_from_slice(&id.data1.to_le_bytes());

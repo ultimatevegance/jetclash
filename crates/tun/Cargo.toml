@@ -27,6 +27,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Ole", "Win32_System_Variant",
 ] }
 windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",
     "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security_Cryptography",
     "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization",
