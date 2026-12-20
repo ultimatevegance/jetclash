@@ -285,10 +285,22 @@ pub(super) fn test_client(
     spawn: impl FnOnce(&str) -> Result<(OwnedHandle, u32)>,
 ) -> Result<(Pipe, OwnedHandle, u32)> {
     let name = format!(r"\\.\pipe\JetClash-test-{}", uuid::Uuid::new_v4().simple());
-    let sd = Local::descriptor(&format!("D:P(A;;GA;;;BA)(A;;0x{ACCESS:x};;;{owner})"))?;
+    let sd = Local::descriptor(&format!(
+        "D:P(A;;GA;;;BA)(A;;0x{ACCESS:x};;;{owner})S:(ML;;NW;;;ME)"
+    ))?;
     let mut channel = create(&name, &sd, true)?;
     let (process, pid) = spawn(&name)?;
-    channel.accept(&process, Duration::from_secs(15))?;
+    if let Err(e) = channel.accept(&process, Duration::from_secs(15)) {
+        let mut code = 0;
+        // SAFETY: only query the retained test child's exit status.
+        unsafe {
+            windows_sys::Win32::System::Threading::GetExitCodeProcess(
+                process.as_raw_handle(),
+                &mut code,
+            );
+        }
+        anyhow::bail!("Test client failed to connect, exit {code:#x}: {e}");
+    }
     let mut actual = 0;
     // SAFETY: the launched process and pipe handles are both retained.
     ensure!(

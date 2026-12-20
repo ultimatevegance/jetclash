@@ -5,6 +5,7 @@ use super::*;
 use crate::{
     Status,
     hosted::wire::{self, Channel},
+    runner::adapter,
     windows::{Pipe, identity::Desktop, pipe, probe},
 };
 use std::{fs, path::Path, process::Command};
@@ -48,6 +49,13 @@ fn client(ch: &mut Channel) -> Result<()> {
     })?;
     ensure!(crate::status() == Status::Ready);
     send(ch, "clean")?;
+    if adapter::enabled() {
+        for case in adapter::CASES {
+            expect(ch, "adapter")?;
+            case.run()?;
+            send(ch, "released")?;
+        }
+    }
     expect(ch, "repaired")?;
     ensure!(crate::status() == Status::Ready);
     send(ch, "verified")?;
@@ -66,7 +74,11 @@ fn standard_client() -> Result<()> {
         name.strip_prefix(r"\\.\pipe\JetClash-test-")
             .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
     );
-    let mut ch = Channel::new(Pipe::connect(Path::new(&name), parent, TIMEOUT)?, TIMEOUT);
+    // No console or inherited handles: if the control channel itself fails,
+    // return the Win32 error to the fixture through the child's exit status.
+    let pipe = Pipe::connect(Path::new(&name), parent, TIMEOUT)
+        .unwrap_or_else(|e| std::process::exit(0x10000 + e.raw_os_error().unwrap_or_default()));
+    let mut ch = Channel::new(pipe, TIMEOUT);
     client(&mut ch).inspect_err(|error| {
         let _ = send(&mut ch, &format!("Standard client: {error:#}"));
     })
@@ -165,6 +177,15 @@ fn installed_service() -> Result<()> {
         expect(&mut ch, "clean")?;
         ensure!(fs::read_dir(&data)?.count() == 1);
         println!("PASS: demand start, disabled service core, busy repair rejected and clean stop");
+        if adapter::enabled() {
+            for case in adapter::CASES {
+                send(&mut ch, "adapter")?;
+                expect(&mut ch, "released")?;
+                ensure!(fs::read_dir(&data)?.count() == 1);
+                println!("PASS: {case:?}");
+            }
+            println!("PASS: isolated adapter matrix");
+        }
         helper(&install, client, Action::Repair, true).context("Repair")?;
         ensure!(running(&install)? != active);
         drop(held);

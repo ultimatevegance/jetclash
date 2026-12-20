@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Check, verify packages, assemble artifacts, or test service installation in disposable VMs"
+        description: "Check, package, assemble, or test a service or isolated virtual adapter on disposable VMs"
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, service]
+        options: [check, package, assemble, service, adapter]
 
 permissions:
   contents: read
@@ -55,12 +55,12 @@ jobs:
       - run: python -m unittest discover -s scripts
       - run: python -m unittest discover -s packaging
 
-  # Manual and branch-only. No secrets, signing, artifacts, user profiles or
-  # network takeover. This job intentionally installs a temporary system job.
+  # Manual and branch-only. No secrets, signing, artifacts or user profiles.
+  # Only the adapter scope commits a session, limited to synthetic ranges.
   service:
     needs: checks
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.scope == 'service' &&
+      github.event_name == 'workflow_dispatch' && (inputs.scope == 'service' || inputs.scope == 'adapter') &&
       github.repository == 'ultimatevegance/jetclash' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
     strategy:
@@ -99,11 +99,12 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
           JETCLASH_SERVICE_CI: ${{ github.sha }}
+          JETCLASH_TEST_SCOPE: ${{ inputs.scope }}
         run: python -I scripts/ci-service.py
 
   native:
     needs: checks
-    if: inputs.scope != 'service'
+    if: inputs.scope != 'service' && inputs.scope != 'adapter'
     strategy:
       fail-fast: false
       matrix:

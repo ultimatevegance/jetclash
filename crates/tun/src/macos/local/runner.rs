@@ -1,6 +1,7 @@
 //! Run only as the signed test client on a fresh, disposable macOS VM.
 //! The VM already grants sudo. This does not test the administrator sheet.
 use super::*;
+use crate::runner::adapter;
 use anyhow::Context;
 use std::{fs, os::unix::fs::MetadataExt, time::Instant};
 
@@ -65,6 +66,14 @@ fn installed_service() -> Result<()> {
             Ok(())
         })?;
         println!("PASS: disabled service core, maintenance exclusion and clean stop");
+        if adapter::enabled() {
+            for case in adapter::CASES {
+                ready(&grant)?;
+                case.run()?;
+                println!("PASS: {case:?}");
+            }
+            println!("PASS: isolated adapter matrix");
+        }
         ready(&grant)?;
         maintenance(Action::Repair, &grant, true).context("Repair")?;
         ready(&grant).context("Verify repaired job and XPC")?;

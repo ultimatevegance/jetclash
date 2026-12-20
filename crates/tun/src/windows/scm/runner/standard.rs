@@ -84,7 +84,7 @@ pub(super) fn spawn(pipe: &str) -> Result<(OwnedHandle, u32)> {
     let token = restricted().context("Restrict the CI runner's own token")?;
     let exe = std::env::current_exe()?;
     let mut command = wide(format!(
-        r#""{}" --ignored --exact windows::scm::runner::standard_client --test-threads=1"#,
+        r#""{}" --ignored --exact windows::scm::runner::standard_client --test-threads=1 --color=never"#,
         exe.display()
     ));
     let mut env = Vec::new();
@@ -98,6 +98,7 @@ pub(super) fn spawn(pipe: &str) -> Result<(OwnedHandle, u32)> {
         "JETCLASH_SERVICE_CI",
         "JETCLASH_TEST_PARENT",
         "JETCLASH_TEST_PIPE",
+        "JETCLASH_TEST_SCOPE",
         "RUNNER_ENVIRONMENT",
         "RUNNER_OS",
         "SystemRoot",

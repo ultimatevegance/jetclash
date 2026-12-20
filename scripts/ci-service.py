@@ -34,6 +34,7 @@ def guard():
             and os.environ.get("GITHUB_REPOSITORY") == "ultimatevegance/jetclash"
             and os.environ.get("GITHUB_REF") in ("refs/heads/feat/authorized-tun", "refs/heads/main")
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("JETCLASH_TEST_SCOPE") in ("service", "adapter")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
             and re.fullmatch("[0-9a-f]{40}", revision)
@@ -98,6 +99,55 @@ def check_result(result):
     # A mistyped exact test filter otherwise returns success with zero tests.
     if result.returncode or not re.search(r"^test result: ok\. 1 passed; 0 failed;", result.stdout, re.M):
         raise ValueError("The service lifecycle test did not pass")
+    if os.environ.get("JETCLASH_TEST_SCOPE") == "adapter" and \
+            "PASS: isolated adapter matrix" not in result.stdout:
+        raise ValueError("No adapter results")
+
+
+def baseline(mac):
+    """Keep network settings in memory. Only report the groups that differ."""
+    if mac:
+        def read(*command):
+            return subprocess.check_output(command, timeout=10, stderr=subprocess.DEVNULL)
+
+        routes = read("/usr/sbin/netstat", "-rn").splitlines()
+        return {
+            "system proxy": read("/usr/sbin/scutil", "--proxy"),
+            "system DNS": read("/usr/sbin/scutil", "--dns"),
+            "interfaces": sorted(read("/sbin/ifconfig", "-l").split()),
+            "default routes": sorted(row.split()[:4] for row in routes if row.startswith(b"default ")),
+        }
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$proxy = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+$fw = (New-Object -ComObject HNetCfg.FwPolicy2).Rules
+[ordered]@{
+    Proxy = @($proxy.ProxyEnable, $proxy.ProxyServer, $proxy.ProxyOverride, $proxy.AutoConfigURL)
+    DNS = @(Get-DnsClientServerAddress | ForEach-Object {
+        "$($_.InterfaceIndex) $($_.AddressFamily) $($_.ServerAddresses -join ',')"
+    } | Sort-Object)
+    Interfaces = @(Get-NetAdapter -IncludeHidden | ForEach-Object {
+        "$($_.InterfaceGuid) $($_.InterfaceIndex)"
+    } | Sort-Object)
+    Routes = @(Get-NetRoute -PolicyStore ActiveStore | Where-Object {
+        $_.DestinationPrefix -in '0.0.0.0/0','::/0' -or $_.NextHop -in '198.18.0.2','fdfe:dcba:9876::2'
+    } | ForEach-Object {
+        "$($_.DestinationPrefix) $($_.NextHop) $($_.InterfaceIndex) $($_.RouteMetric)"
+    } | Sort-Object)
+    Firewall = @($fw | Where-Object { $_.Name -like 'sing-tun (*)' } |
+        ForEach-Object { "$($_.Name) $($_.ApplicationName) $($_.Enabled)" } | Sort-Object)
+} | ConvertTo-Json -Compress
+"""
+    return json.loads(subprocess.check_output(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        timeout=60, stderr=subprocess.DEVNULL))
+
+
+def restored(before, after):
+    changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
+    if changed:
+        raise ValueError("Changed VM state: " + ", ".join(changed))
+    print("PASS: VM proxy, DNS, interface and routing baseline restored", flush=True)
 
 
 def main():
@@ -125,10 +175,12 @@ def main():
         # Copy into a newly created tree, inheriting the destination ACL.
         # On failure leave ambiguous state to VM disposal; no forced cleanup.
         shutil.copytree(app, install, copy_function=shutil.copy)
+        before = baseline(mac)
         result = subprocess.run([install / executable, "--ignored", "--exact", test, "--nocapture",
-                                 "--test-threads=1", "--color=never"], timeout=240, text=True,
+                                 "--test-threads=1", "--color=never"], timeout=420, text=True,
                                 encoding="utf-8", errors="replace", stdout=subprocess.PIPE)
         print(result.stdout, end="")
+        restored(before, baseline(mac))
         check_result(result)
         shutil.rmtree(install)
 
