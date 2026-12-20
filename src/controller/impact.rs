@@ -1,6 +1,6 @@
 //! On-demand connection evidence. The live table substitutes display names
 //! and remote addresses; neither is a safe input to a rule-set comparison.
-use super::{Controller, Method, connection_port};
+use super::{Controller, Method, Object, connection_port};
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Deserializer, de};
 use std::{collections::HashSet, net::IpAddr};
@@ -15,6 +15,7 @@ const LARGE: &str =
 pub(crate) struct Tracker {
     pub id: Uuid,
     pub start: Option<String>,
+    #[serde(default, deserialize_with = "metadata")]
     pub metadata: Option<Metadata>,
     pub rule: Option<String>,
     #[serde(rename = "rulePayload")]
@@ -47,6 +48,10 @@ pub(crate) struct Metadata {
     pub process_path: String,
 }
 
+fn metadata<'de, D: Deserializer<'de>>(de: D) -> Result<Option<Metadata>, D::Error> {
+    Ok(Option::<Object<Metadata>>::deserialize(de)?.map(|Object(value)| value))
+}
+
 fn address<'de, D: Deserializer<'de>>(de: D) -> Result<Option<IpAddr>, D::Error> {
     Ok(Option::<String>::deserialize(de)?.and_then(|s| s.parse().ok()))
 }
@@ -77,14 +82,14 @@ fn bounded<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Tracker>, D::Error> {
         fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Tracker>, A::Error> {
             let mut rows = Vec::new();
             while rows.len() < LIMIT {
-                let Some(row) = seq.next_element()? else {
+                let Some(Object(row)) = seq.next_element()? else {
                     return Ok(rows);
                 };
                 rows.push(row);
             }
             // Leave a sentinel for the caller without allocating the rest
             // of a large table or accepting a partial snapshot.
-            if let Some(extra) = seq.next_element()? {
+            if let Some(Object(extra)) = seq.next_element()? {
                 rows.push(extra);
                 while seq.next_element::<de::IgnoredAny>()?.is_some() {}
             }
@@ -95,9 +100,8 @@ fn bounded<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Tracker>, D::Error> {
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Tracker>> {
-    let rows = serde_json::from_slice::<Table>(bytes)
-        .map_err(|_| anyhow!(INVALID))?
-        .connections;
+    let Object(Table { connections: rows }) =
+        serde_json::from_slice(bytes).map_err(|_| anyhow!(INVALID))?;
     ensure!(rows.len() <= LIMIT, LARGE);
     let mut seen = HashSet::with_capacity(rows.len());
     ensure!(
@@ -139,6 +143,23 @@ mod tests {
         assert_eq!(b.destination, Some("2001:db8::1".parse()?));
         assert_eq!(b.port, Some(8080));
         assert!(parse(br#"{"connections":null}"#)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_requires_object_trackers_and_non_null_metadata_objects() -> Result<()> {
+        let id = Uuid::new_v4();
+        for row in [
+            json!([id, null, null, null, null, null, null]),
+            json!({"id":id,"metadata":[]}),
+        ] {
+            let raw = serde_json::to_vec(&json!({"connections":[row]}))?;
+            assert_eq!(parse(&raw).err().unwrap().to_string(), INVALID);
+        }
+        let raw = json!({"connections":[{"id":id},{"id":Uuid::new_v4(),"metadata":null}]});
+        let rows = parse(&serde_json::to_vec(&raw)?)?;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.metadata.is_none()));
         Ok(())
     }
 

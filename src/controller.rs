@@ -9,7 +9,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Result, anyhow, ensure};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize,
+    de::{self, DeserializeOwned},
+};
 use serde_json::{Value, json};
 use ureq::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use url::form_urlencoded;
@@ -19,6 +22,30 @@ const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 const MAX_RULES_RESPONSE: u64 = 32 * MAX_RESPONSE;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(65);
+
+// Derived structs also accept positional arrays. Require named fields while
+// still streaming each map directly into its typed deserializer.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Fields<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Fields<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        de.deserialize_map(Fields(std::marker::PhantomData))
+    }
+}
 
 #[derive(Clone)]
 pub struct Controller {
@@ -197,6 +224,7 @@ impl Controller {
             .authorization
             .as_ref()
             .ok_or_else(|| anyhow!("Invalid controller credentials"))?;
+        let is_get = method == Method::GET;
         let mut builder = Request::builder()
             .method(method)
             .uri(format!("http://127.0.0.1:{}{path}", self.port))
@@ -216,10 +244,20 @@ impl Controller {
             .configure_request(request)
             .timeout_global(Some(timeout))
             .build();
-        self.agent.run(request).map_err(|err| match err {
+        let response = self.agent.run(request).map_err(|err| match err {
             ureq::Error::Timeout(_) => anyhow!("Controller request timed out"),
             _ => anyhow!("Controller unavailable"),
-        })
+        })?;
+        // A partial representation can itself be valid JSON. Preserve the
+        // usual status diagnostics for errors and allow 204 for mutations.
+        if is_get && response.status().is_success() {
+            ensure!(
+                response.status() == StatusCode::OK
+                    && !response.headers().contains_key(header::CONTENT_RANGE),
+                "Incomplete controller response"
+            );
+        }
+        Ok(response)
     }
 
     fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Vec<u8>> {
@@ -228,7 +266,9 @@ impl Controller {
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let bytes = self.request(Method::GET, path, None)?;
-        serde_json::from_slice(&bytes).map_err(|_| anyhow!("Invalid controller response"))
+        serde_json::from_slice::<Object<T>>(&bytes)
+            .map(|Object(value)| value)
+            .map_err(|_| anyhow!("Invalid controller response"))
     }
 
     pub fn version(&self) -> Result<String> {
@@ -411,7 +451,7 @@ impl Controller {
         let mut result = Vec::new();
         for rules in [false, true] {
             let response = self.get::<Providers>(provider_path(rules))?;
-            result.extend(response.providers.into_iter().map(|(name, p)| {
+            result.extend(response.providers.into_iter().map(|(name, Object(p))| {
                 Provider {
                     name,
                     kind: p.vehicle_type.unwrap_or(p.kind),
@@ -468,8 +508,8 @@ fn read_rule_table<T: DeserializeOwned>(mut body: ureq::Body, limit: u64) -> Res
         rules: T,
     }
     let reader = body.with_config().limit(limit).reader();
-    serde_json::from_reader::<_, Table<T>>(std::io::BufReader::new(reader))
-        .map(|table| table.rules)
+    serde_json::from_reader::<_, Object<Table<T>>>(std::io::BufReader::new(reader))
+        .map(|Object(table)| table.rules)
         .map_err(|_| anyhow!("Invalid, incomplete or oversized controller rule table"))
 }
 
@@ -504,14 +544,14 @@ impl<'de> serde::de::Visitor<'de> for ManagedRules {
             target: String,
             #[serde(default)]
             disabled: bool,
-            extra: Option<Extra>,
+            extra: Option<Object<Extra>>,
         }
 
         let mut index = 0;
-        while let Some(row) = rows.next_element::<Row>()? {
+        while let Some(Object(row)) = rows.next_element::<Object<Row>>()? {
             if row.kind.eq_ignore_ascii_case("RuleSet") && crate::rules::managed(&row.payload) {
                 if row.disabled
-                    || row.extra.is_some_and(|extra| extra.disabled)
+                    || row.extra.is_some_and(|Object(extra)| extra.disabled)
                     || self.0.len() >= crate::rules::CATALOG.len()
                 {
                     return Err(serde::de::Error::custom("Invalid managed rule"));
@@ -577,13 +617,13 @@ fn segment(name: &str) -> Result<String> {
 
 #[derive(Deserialize)]
 struct Providers {
-    providers: BTreeMap<String, ProviderInfo>,
+    providers: BTreeMap<String, Object<ProviderInfo>>,
 }
 
 impl Providers {
     fn rule_counts(self) -> Result<BTreeMap<String, usize>> {
         let mut counts = BTreeMap::new();
-        for (name, info) in self.providers {
+        for (name, Object(info)) in self.providers {
             if let Some(count) = info.rule_count {
                 counts.insert(name, count);
             } else {
@@ -662,7 +702,7 @@ impl Proxies {
         for mut proxy in extra
             .providers
             .into_values()
-            .filter_map(|p| p.proxies)
+            .filter_map(|Object(p)| p.proxies)
             .flatten()
         {
             if !proxy.name.is_empty() && proxy.all.is_none() {

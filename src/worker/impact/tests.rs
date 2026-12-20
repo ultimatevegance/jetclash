@@ -156,6 +156,15 @@ fn bounded_pool_retries_impact_and_only_accepted_maintenance_expires_evidence() 
 // Reply by resource so a missing request fails an assertion instead of
 // blocking the mock waiting for a fixed number of requests.
 fn controller(
+    reply: impl FnMut(&str) -> Value + Send,
+    run: impl FnOnce(&Controller),
+) -> Result<()> {
+    controller_with_status("", "200 OK", reply, run)
+}
+
+fn controller_with_status(
+    resource: &str,
+    status_line: &str,
     mut reply: impl FnMut(&str) -> Value + Send,
     run: impl FnOnce(&Controller),
 ) -> Result<()> {
@@ -176,9 +185,12 @@ fn controller(
                         .take_while(|s| !s.is_empty())
                         .any(|s| s.eq_ignore_ascii_case("Authorization: Bearer test"))
                 );
-                let body = reply(request.split_whitespace().nth(1).unwrap());
+                let path = request.split_whitespace().nth(1).unwrap();
+                let body = reply(path);
                 let status = if body.is_null() {
                     "401 Unauthorized"
+                } else if path == resource {
+                    status_line
                 } else {
                     "200 OK"
                 };
@@ -253,6 +265,71 @@ fn response(state: &State, path: &str, fault: &str) -> Value {
         }
         _ => panic!("unexpected controller resource"),
     }
+}
+
+#[test]
+fn comparison_rejects_positional_connection_envelope() -> Result<()> {
+    let state = fixture()?;
+    controller(
+        |path| match path {
+            "/connections" => json!([[]]),
+            _ => response(&state, path, ""),
+        },
+        |api| {
+            let error = read(api, 7890, &state, 1, &|| false)
+                .err()
+                .expect("accepted HTTP 200 [[]] as an empty snapshot");
+            assert_eq!(format!("{error:#}"), READ_FAILED);
+        },
+    )
+}
+
+#[test]
+fn comparison_rejects_positional_route_envelopes() -> Result<()> {
+    let state = fixture()?;
+    for resource in ["/configs", "/rules", "/providers/rules"] {
+        controller(
+            |path| {
+                let body = response(&state, path, "");
+                if path != resource {
+                    return body;
+                }
+                match path {
+                    "/configs" => json!([7890, "rule", false, "info", null]),
+                    "/rules" => json!([body["rules"]]),
+                    _ => json!([body["providers"]]),
+                }
+            },
+            |api| {
+                assert!(read(api, 7890, &state, 1, &|| false).is_err(), "{resource}");
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn comparison_rejects_partial_http_snapshots() -> Result<()> {
+    let state = fixture()?;
+    for status in [
+        "206 Partial Content",
+        "200 OK\r\nContent-Range: bytes 0-17/36",
+    ] {
+        for resource in ["/connections", "/configs", "/rules", "/providers/rules"] {
+            controller_with_status(
+                resource,
+                status,
+                |path| response(&state, path, ""),
+                |api| {
+                    assert!(
+                        read(api, 7890, &state, 1, &|| false).is_err(),
+                        "accepted {resource} with {status}"
+                    );
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[test]
