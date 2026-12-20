@@ -108,12 +108,13 @@ fn disabled_core_checks_its_private_pipe_and_listener_before_and_after_reload() 
         let api = Api::new(endpoint.clone(), pid);
         drop(work);
         ensure!(
-            settle(crate::host::CORE_READY, || api.version()),
-            "Private pipe was not ready"
+            settle(crate::host::CORE_READY, || {
+                api.version() && api.check(&policy, false).is_ok() && listeners.owned_by(pid)
+            }),
+            "Disabled core was not ready"
         );
         ensure!(process.running()? && reopen().is_err());
         ensure!(controller(&endpoint, std::process::id(), Duration::from_secs(2)).is_err());
-        ensure!(settle(Duration::from_secs(3), || listeners.owned_by(pid)));
         ensure!(!listeners.owned_by(std::process::id()));
         let changes = Changes::new(listeners);
         let verify = |ports: &jetclash_tun::hosted::Listeners| {

@@ -141,7 +141,7 @@ fn start(stack: &str, ipv6: bool, conflict: Option<usize>) -> Result<Fixture> {
     if ipv6 {
         doc["dns"]["fake-ip-range6"] = "fdfe:dcba:9876::1/64".into();
     }
-    let policy = Policy::check(&doc)?;
+    let (policy, listeners) = Policy::validate(&doc)?;
     fs::rename(assets::begin_session(&root, &policy)?, &dir)?;
     let mut work = Workspace::create(dir, lock, &source.join("mihomo"), &source, doc.clone())?;
     let path = work
@@ -183,9 +183,16 @@ fn start(stack: &str, ipv6: bool, conflict: Option<usize>) -> Result<Fixture> {
     work.retain_for_recovery();
     let mut process = platform::spawn_command(command, &work)?;
     let api = Api::new(work.controller.clone(), process.id());
+    // Mihomo starts the controller before applying the inbound configuration.
+    // Match Child::ready before attempting the first readback or reload. A
+    // deliberately obstructed launch checks the unblocked subset separately.
     ensure!(
-        settle(CORE_READY, || api.version()),
-        "Private controller was not ready: conflict={conflict:?}, running={}",
+        settle(CORE_READY, || {
+            api.version()
+                && (conflict.is_some()
+                    || (api.check(&policy, false).is_ok() && listeners.owned_by(process.id())))
+        }),
+        "Disabled core was not ready: conflict={conflict:?}, running={}",
         process.running()?
     );
     ensure!(process.running()? && fs::metadata(&root)?.mode() & 0o077 == 0);
@@ -217,11 +224,6 @@ fn sample(stack: &str, ipv6: bool) -> Result<()> {
     let result = (|| -> Result<()> {
         ensure!(platform::controller(&work.controller, std::process::id(), IO).is_err());
         let (_, listeners) = Policy::validate(&doc)?;
-        ensure!(
-            settle(IO, || api.check(&policy, false).is_ok()
-                && listeners.owned_by(process.id())),
-            "A configured loopback listener is missing"
-        );
         let status = api.read("/configs", IO)?;
         ensure!(
             policy.matches(&status, false),
@@ -388,9 +390,10 @@ fn a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload() -> Resul
         next["tun"]["enable"] = false.into();
         changes.change(
             Some(ports),
-            || api.reload(next),
+            || api.reload(next).context("Apply provider snapshot"),
             |listeners| {
-                api.check(&policy, false)?;
+                api.check(&policy, false)
+                    .context("Verify disabled policy")?;
                 ensure!(listeners.owned_by(process.id()));
                 Ok(())
             },
@@ -398,7 +401,8 @@ fn a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload() -> Resul
         )
     };
     let snapshot = |names: &[&str]| -> Result<()> {
-        let providers = relay(&api, "GET", "/providers/proxies", None, 200)?;
+        let providers = relay(&api, "GET", "/providers/proxies", None, 200)
+            .context("Read provider snapshot")?;
         let feed = &providers["providers"]["Region"];
         ensure!(
             feed["vehicleType"]
@@ -409,7 +413,8 @@ fn a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload() -> Resul
             .as_array()
             .context("Missing provider nodes")?;
         ensure!(nodes.len() == names.len());
-        let selector = relay(&api, "GET", "/proxies/Choice", None, 200)?;
+        let selector =
+            relay(&api, "GET", "/proxies/Choice", None, 200).context("Read provider selection")?;
         ensure!(selector["all"] == json!(names));
         for (node, name) in nodes.iter().zip(names) {
             ensure!(node["name"] == *name && node["type"] == "Direct");
@@ -426,15 +431,15 @@ fn a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload() -> Resul
     }});
     doc["proxy-groups"] = json!([{"type":"select","name":"Choice","use":["Region"]}]);
     doc["rules"] = json!(["MATCH,Choice"]);
-    ensure!(apply(doc.clone())?);
+    ensure!(apply(doc.clone()).context("Initial snapshot")?);
     snapshot(&["Group/Node1!", "Group/Node3!"])?;
     ensure!(relay(&api, "PUT", "/providers/proxies/Region", None, 204).is_err());
     let mut rejected = doc.clone();
     rejected["proxy-providers"]["Region"]["filter"] = "^Missing".into();
-    ensure!(!apply(rejected)? && changes.open());
+    ensure!(!apply(rejected).context("Rejected snapshot")? && changes.open());
     snapshot(&["Group/Node1!", "Group/Node3!"])?;
     doc["proxy-providers"]["Region"]["payload"] = json!([{"type":"direct","name":"Node4"}]);
-    ensure!(apply(doc)?);
+    ensure!(apply(doc).context("Replacement snapshot")?);
     snapshot(&["Group/Node4!"])?;
     ensure!(fs::read(&work.config)? == initial);
     process.stop()?;
@@ -456,8 +461,6 @@ fn partial_reload_revokes_the_session_even_after_http_success() -> Result<()> {
         ..
     } = start("mixed", true, None)?;
     let (_, initial) = Policy::validate(&doc)?;
-    ensure!(settle(IO, || api.check(&policy, false).is_ok()
-        && initial.owned_by(process.id())));
     let changes = Changes::new(initial);
     doc["listeners"] = json!([gateway(next_gateway.local_addr()?.port())?]);
     doc["rules"] = json!(["DOMAIN,changed.invalid,REJECT", "MATCH,REJECT"]);
