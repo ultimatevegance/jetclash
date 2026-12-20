@@ -4344,6 +4344,7 @@ dependencies = [
  "async-channel",
  "cc",
  "directories",
+ "dunce",
  "fancy-regex",
  "gpui",
  "gpui-kit",

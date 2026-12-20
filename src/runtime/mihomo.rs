@@ -103,8 +103,12 @@ fn stage_data(root: &Path, service: bool) -> Result<(PathBuf, PathBuf)> {
 /// accepts a complete configuration, controller overrides and hooks via env.
 pub(crate) fn engine_process(bin: &Path, dir: &Path, path: &Path) -> Command {
     let mut cmd = Command::new(bin);
-    cmd.current_dir(dir)
-        .arg("-d")
+    cmd.current_dir(dir);
+    // Mihomo appends `/` to data paths, which Windows verbatim paths reject.
+    // Simplify only the arguments and only when the paths remain equivalent.
+    #[cfg(windows)]
+    let (dir, path) = (dunce::simplified(dir), dunce::simplified(path));
+    cmd.arg("-d")
         .arg(dir)
         .arg("-f")
         .arg(path)
@@ -1654,6 +1658,40 @@ impl Drop for Mihomo {
 mod tests {
     use super::*;
     use crate::data::atomic_write;
+
+    #[cfg(windows)]
+    #[test]
+    fn engine_process_simplifies_windows_paths_only_in_arguments() {
+        let bin = Path::new(r"\\?\C:\JetClash\mihomo.exe");
+        let dir = Path::new(r"\\?\C:\用户 数据\runtime");
+        for (config, expected) in [
+            (Path::new("-"), "-"),
+            (
+                Path::new(r"\\?\C:\用户 数据\runtime\config.yaml"),
+                r"C:\用户 数据\runtime\config.yaml",
+            ),
+        ] {
+            let cmd = engine_process(bin, dir, config);
+            assert_eq!(cmd.get_program(), bin.as_os_str());
+            assert_eq!(cmd.get_current_dir(), Some(dir));
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                ["-d", r"C:\用户 数据\runtime", "-f", expected]
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn engine_process_preserves_verbatim_only_windows_paths() {
+        let dir = r"\\?\C:\JetClash\runtime.";
+        let config = r"\\?\C:\JetClash\runtime.\config.yaml";
+        let cmd = engine_process(Path::new("mihomo.exe"), Path::new(dir), Path::new(config));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["-d", dir, "-f", config]
+        );
+    }
 
     #[test]
     fn managed_engine_ignores_environment_config_and_hooks() {
