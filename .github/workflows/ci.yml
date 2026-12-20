@@ -128,8 +128,9 @@ jobs:
     timeout-minutes: 120
     env:
       NATIVE_TARGET: ${{ matrix.target }}
-      # Only an explicitly selected Developer ID release uses the separate signing job.
-      PACKAGE: ${{ (github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble' || inputs.scope == 'candidate') && (!endsWith(matrix.target, '-apple-darwin') || needs.checks.outputs.macos == 'local') }}
+      # A local release tag repeats the tests and reuses the exact candidate.
+      # Only the optional notarized release needs new builds on a tag push.
+      PACKAGE: ${{ (github.ref_type == 'tag' && needs.checks.outputs.macos == 'developer-id' && !endsWith(matrix.target, '-apple-darwin')) || (github.ref_type == 'branch' && (inputs.scope == 'package' || inputs.scope == 'assemble' || inputs.scope == 'candidate')) }}
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -293,9 +294,16 @@ jobs:
        (needs.checks.outputs.macos == 'developer-id' && needs.macos-signing.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PROMOTE: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.checks.outputs.macos == 'local' }}
     outputs:
       manifest: ${{ steps.verify.outputs.manifest }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
+      source-run: ${{ steps.source.outputs.run }}
+      source-artifact: ${{ steps.source.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -304,11 +312,30 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: env.PROMOTE != 'true'
         with:
           pattern: native-*
           path: incoming
+      - name: Check the candidate tag, commit, guest jobs and original artifact
+        id: source
+        if: env.PROMOTE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I scripts/release-assets.py select-candidate
+      - name: Retrieve the tested files with read-only permissions
+        if: env.PROMOTE == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: release
       - id: verify
-        run: python scripts/release-assets.py assemble
+        env:
+          CANDIDATE_MANIFEST: ${{ steps.source.outputs.manifest }}
+        run: python -I scripts/release-assets.py assemble
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -321,6 +348,7 @@ jobs:
   # No publishing rights. These new guests consume only the assembly from
   # this run by immutable ID. Never run downloaded test tools or scripts.
   candidate:
+    name: candidate (${{ matrix.scope }}, ${{ matrix.target }})
     needs: assemble
     if: >-
       !cancelled() && needs.assemble.result == 'success' &&
@@ -418,3 +446,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MANIFEST_SHA256: ${{ needs.assemble.outputs.manifest }}
+          CANDIDATE_RUN: ${{ needs.assemble.outputs.source-run }}
+          CANDIDATE_ARTIFACT: ${{ needs.assemble.outputs.source-artifact }}

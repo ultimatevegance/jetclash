@@ -12,6 +12,8 @@ import tomllib
 
 
 REPO = "ultimatevegance/jetclash"
+REPO_ID = 1503425207
+WORKFLOW_ID = 460609037
 # Publication is paused. Set one exact, newly approved ref together with the
 # workflow's tag filter after verifying the TUN lifecycle on the release builds.
 RELEASE_REF = None
@@ -139,10 +141,106 @@ def text_at(path, sha):
 
 def check_tag(tag, sha):
     obj = api("git/ref/tags/" + tag)["object"]
-    # Both lightweight and annotated tags must still point at the tested commit.
+    annotation = None
     if obj["type"] == "tag":
-        obj = api("git/tags/" + obj["sha"])["object"]
+        annotation = api("git/tags/" + obj["sha"])
+        obj = annotation["object"]
     require(obj["type"] == "commit" and obj["sha"] == sha, "Tag moved since CI started")
+    if MACOS_DISTRIBUTION == "developer-id":
+        # The protected signing job produces the notarized bytes on the tag.
+        return None
+    require(MACOS_DISTRIBUTION == "local" and annotation and annotation["tag"] == tag,
+            "Local distribution requires an annotated candidate tag")
+    match = re.fullmatch(rf"JetClash {re.escape(tag)}\n\nCandidate-Run: ([1-9][0-9]*)\n"
+                         r"Candidate-Artifact: ([1-9][0-9]*)\nManifest-SHA256: ([0-9a-f]{64})\n?",
+                         annotation["message"])
+    require(match, "Invalid candidate tag annotation")
+    return match.groups()
+
+
+def candidate_source(run, artifact, sha, *, get=None):
+    """Only one fresh, complete candidate run from the exact source being released."""
+    if get is None:
+        get = api
+    require(re.fullmatch("[1-9][0-9]*", run) and re.fullmatch("[1-9][0-9]*", artifact)
+            and re.fullmatch("[0-9a-f]{40}", sha), "Invalid candidate identity")
+    info = get(f"actions/runs/{run}")
+    branch = info["head_branch"]
+    require(info["id"] == int(run) and info["workflow_id"] == WORKFLOW_ID
+            and info["path"] == ".github/workflows/ci.yml" and info["event"] == "workflow_dispatch"
+            and info["repository"]["id"] == info["head_repository"]["id"] == REPO_ID
+            and branch in ("main", "feat/authorized-tun") and info["head_sha"] == sha
+            and info["status"] == "completed" and info["conclusion"] == "success"
+            and info["run_attempt"] == 1, "Expected a successful candidate run on the tagged commit")
+    # A successful check/package/assemble run is insufficient. Require the four
+    # actual guests, including a separate Windows window test, in this attempt.
+    builders = {
+        "aarch64-apple-darwin": "macos-15",
+        "x86_64-apple-darwin": "macos-15-intel",
+        "x86_64-pc-windows-msvc": "windows-2025",
+        "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+    }
+    jobs = get(f"actions/runs/{run}/attempts/1/jobs?per_page=100")
+    expected = {"checks": "ubuntu-24.04", "assemble": "ubuntu-24.04",
+                "candidate (window, x86_64-pc-windows-msvc)": "windows-2025"}
+    for target, runner in builders.items():
+        expected[f"native ({runner}, {target})"] = runner
+        if runner != "ubuntu-24.04":
+            expected[f"candidate (installed, {target})"] = runner
+    require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete candidate job list")
+    seen = set()
+    for job in jobs["jobs"]:
+        name = job["name"]
+        if name in expected:
+            require(name not in seen and job["run_id"] == int(run) and job["run_attempt"] == 1
+                    and job["head_sha"] == sha and job["head_branch"] == branch
+                    and job["status"] == "completed" and job["conclusion"] == "success"
+                    and job["labels"] == [expected[name]], "Invalid candidate job")
+            seen.add(name)
+    require(seen == expected.keys(), "Missing candidate jobs")
+    item = get(f"actions/artifacts/{artifact}")
+    source = item["workflow_run"]
+    require(item["id"] == int(artifact) and item["name"] == "JetClash-release-1"
+            and item["expired"] is False and item["size_in_bytes"] > 0
+            and re.fullmatch("sha256:[0-9a-f]{64}", item["digest"])
+            and source["id"] == int(run) and source["head_sha"] == sha
+            and source["head_branch"] == branch
+            and source["repository_id"] == source["head_repository_id"] == REPO_ID,
+            "Expected the original, unexpired candidate artifact")
+    return item["digest"]
+
+
+def select_candidate():
+    release_push()
+    require(MACOS_DISTRIBUTION == "local", "Cannot promote a local build for notarization")
+    sha = os.environ["GITHUB_SHA"]
+    tag = version_tag(Path("Cargo.toml").read_text("utf-8"), os.environ["GITHUB_REF"])
+    run, artifact, manifest = check_tag(tag, sha)
+    archive = candidate_source(run, artifact, sha)
+    print(f"Verified candidate run {run}, artifact {artifact}, {archive}, manifest {manifest}")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        print(f"run={run}\nartifact={artifact}\nmanifest={manifest}", file=out)
+
+
+def release_assembly(incoming, output):
+    ref = os.environ["GITHUB_REF"]
+    expected = os.environ.get("CANDIDATE_MANIFEST")
+    if ref.startswith("refs/tags/") and macos_distribution(ref) == "local":
+        # Never rebuild, regenerate a manifest, or fall back to native uploads.
+        checksum = verify(output, ASSETS)
+        require(checksum == expected, "Candidate manifest differs from the approved tag")
+        return checksum
+    require(not expected, "Unexpected promotion outside a local release tag")
+    return assemble(incoming, output)
+
+
+def check_publication_source(tag, sha):
+    main = api("git/ref/heads/main")["object"]
+    require(main["type"] == "commit" and main["sha"] == sha, "Main moved since checkout")
+    selected = check_tag(tag, sha)
+    if selected is not None:
+        require(selected == (os.environ.get("CANDIDATE_RUN"), os.environ.get("CANDIDATE_ARTIFACT"),
+                             os.environ["MANIFEST_SHA256"]), "Candidate changed since verification")
 
 
 def new_draft(tag, sha, notes):
@@ -154,7 +252,7 @@ def new_draft(tag, sha, notes):
         if len(releases) < 100:
             break
         page += 1
-    check_tag(tag, sha)
+    check_publication_source(tag, sha)
     draft = api("releases", "POST", payload={"tag_name": tag, "target_commitish": sha,
                 "name": "JetClash " + tag, "body": notes, "draft": True, "prerelease": False})
     require(draft["draft"] and draft["tag_name"] == tag and not draft["assets"],
@@ -189,7 +287,7 @@ def publish(folder):
     release = new_draft(tag, sha, notes)
     for name in expected:
         api(f"{release}/assets?name={name}", "POST", upload=folder / name)
-    check_tag(tag, sha)
+    check_publication_source(tag, sha)
     check_draft(api(release), tag, expected)
     result = api(release, "PATCH", payload={"draft": False})
     require(not result["draft"] and result["tag_name"] == tag, "Release did not publish")
@@ -197,7 +295,7 @@ def publish(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["check", "stage", "assemble", "publish"])
+    parser.add_argument("task", choices=["check", "stage", "select-candidate", "assemble", "publish"])
     task = parser.parse_args().task
     if task == "check":
         ref = os.environ["GITHUB_REF"]
@@ -210,8 +308,10 @@ def main():
                 print("macos=" + distribution, file=out)
     elif task == "stage":
         stage(Path("dist"), Path("staged"), os.environ["NATIVE_TARGET"])
+    elif task == "select-candidate":
+        select_candidate()
     elif task == "assemble":
-        checksum = assemble(Path("incoming"), Path("release"))
+        checksum = release_assembly(Path("incoming"), Path("release"))
         print(f"{SUMS} SHA-256: {checksum}")
         print((Path("release") / SUMS).read_text("ascii"), end="")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:

@@ -203,11 +203,16 @@ class ReleaseTests(unittest.TestCase):
         self.calls = []
         self.history = []
         self.tag_sha = SHA
+        self.main_sha = SHA
+        self.run = "123456"
+        self.artifact = "654321"
+        self.annotation = {"tag": TAG, "message": ""}
         self.publisher = (ROOT / "scripts/release-assets.py").read_bytes().decode()
         self.draft = {"draft": True, "tag_name": TAG, "assets": [], "id": 42, "prerelease": False}
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
                                      GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
-                                     GITHUB_REF="refs/tags/" + TAG))
+                                     GITHUB_REF="refs/tags/" + TAG, CANDIDATE_RUN=self.run,
+                                     CANDIDATE_ARTIFACT=self.artifact))
         self.enterContext(patch.dict(R["publish"].__globals__, api=self.api, RELEASE_REF="refs/tags/" + TAG,
                                      text_at=self.text_at))
 
@@ -220,10 +225,12 @@ class ReleaseTests(unittest.TestCase):
         self.calls.append((method, endpoint))
         if endpoint == "releases?per_page=100&page=1":
             return self.history
+        if endpoint == "git/ref/heads/main":
+            return {"object": {"type": "commit", "sha": self.main_sha}}
         if endpoint == "git/ref/tags/" + TAG:
             return {"object": {"type": "tag", "sha": "b" * 40}}
         if endpoint == "git/tags/" + "b" * 40:
-            return {"object": {"type": "commit", "sha": self.tag_sha}}
+            return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha})
         if endpoint == "releases" and method == "POST":
             self.assertTrue(payload["draft"])
             self.assertEqual(payload["body"], "版本 + $()")
@@ -244,6 +251,94 @@ class ReleaseTests(unittest.TestCase):
 
     def assemble(self):
         os.environ["MANIFEST_SHA256"] = R["assemble"](self.incoming, self.folder)
+        self.annotation["message"] = (f"JetClash {TAG}\n\nCandidate-Run: {self.run}\n"
+                                      f"Candidate-Artifact: {self.artifact}\n"
+                                      f"Manifest-SHA256: {os.environ['MANIFEST_SHA256']}\n")
+
+    def test_unbound_candidate_is_never_published(self):
+        self.assemble()
+        message = self.annotation["message"]
+        for bad in ("", message + "\n", message + "extra", message.replace(TAG, "v0.0.1"),
+                    message.replace(self.run, "0"), message.replace(self.run, "01"),
+                    message.replace(self.run, "123\nrun=234"), message.replace(self.artifact, "other"),
+                    message.replace(os.environ["MANIFEST_SHA256"], "A" * 64)):
+            with self.subTest(bad=bad), patch.dict(self.annotation, message=bad), \
+                    self.assertRaisesRegex(ValueError, "annotation"):
+                R["publish"](self.folder)
+        for key, other in (("CANDIDATE_RUN", "987"), ("CANDIDATE_ARTIFACT", ""),
+                           ("CANDIDATE_ARTIFACT", "456")):
+            with patch.dict(os.environ, {key: other}), self.assertRaisesRegex(ValueError, "Candidate changed"):
+                R["publish"](self.folder)
+        with patch.dict(self.annotation, message=message.replace(os.environ["MANIFEST_SHA256"], "c" * 64)), \
+                self.assertRaisesRegex(ValueError, "Candidate changed"):
+            R["publish"](self.folder)
+        with patch.dict(self.annotation, tag="v0.0.2"), self.assertRaisesRegex(ValueError, "annotated"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_annotation_cannot_switch_during_upload_even_on_the_same_commit(self):
+        self.assemble()
+        def changed(endpoint, *args, **kwargs):
+            if kwargs.get("upload"):
+                self.annotation["message"] = self.annotation["message"].replace(self.run, "777")
+            return self.api(endpoint, *args, **kwargs)
+
+        with patch.dict(R["publish"].__globals__, api=changed), self.assertRaisesRegex(ValueError, "changed"):
+            R["publish"](self.folder)
+        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+    def test_lightweight_tag_is_insufficient_for_local_distribution(self):
+        self.assemble()
+        def lightweight(endpoint, *args, **kwargs):
+            if endpoint == "git/ref/tags/" + TAG:
+                return {"object": {"type": "commit", "sha": SHA}}
+            return self.api(endpoint, *args, **kwargs)
+
+        with patch.dict(R["publish"].__globals__, api=lightweight):
+            with self.assertRaisesRegex(ValueError, "annotated"):
+                R["publish"](self.folder)
+            self.assertEqual({method for method, _ in self.calls}, {"GET"})
+            with patch.dict(R["publish"].__globals__, MACOS_DISTRIBUTION="developer-id"):
+                R["publish"](self.folder)
+                self.assertEqual(self.calls[-1], ("PATCH", "releases/42"))
+
+    def test_tag_uses_only_the_verified_candidate_without_regenerating_any_files(self):
+        self.assemble()
+        before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+        manifest = os.environ["MANIFEST_SHA256"]
+        with patch.dict(os.environ, CANDIDATE_MANIFEST=manifest):
+            self.assertEqual(R["release_assembly"](self.incoming, self.folder), manifest)
+            self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
+            with patch.dict(os.environ, GITHUB_REF="refs/heads/main"), \
+                    self.assertRaisesRegex(ValueError, "Unexpected promotion"):
+                R["release_assembly"](self.incoming, self.folder)
+            with patch.dict(R["publish"].__globals__, MACOS_DISTRIBUTION="developer-id"), \
+                    self.assertRaisesRegex(ValueError, "Unexpected promotion"):
+                R["release_assembly"](self.incoming, self.folder)
+        for bad in ("", "0" * 64):
+            with patch.dict(os.environ, CANDIDATE_MANIFEST=bad), self.assertRaisesRegex(ValueError, "differs"):
+                R["release_assembly"](self.incoming, self.folder)
+        with patch.dict(os.environ, CANDIDATE_MANIFEST=manifest):
+            (self.folder / "JetClash-macos-arm64.dmg").write_bytes(b"rebuilt")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                R["release_assembly"](self.incoming, self.folder)
+            (self.folder / R["SUMS"]).write_bytes(R["sums"](self.folder, R["ASSETS"]))
+            with self.assertRaisesRegex(ValueError, "differs"):
+                R["release_assembly"](self.incoming, self.folder)
+            (self.folder / R["SUMS"]).unlink()
+            with self.assertRaisesRegex(ValueError, "missing"):
+                R["release_assembly"](self.incoming, self.folder)
+            self.assertFalse((self.folder / R["SUMS"]).exists())
+
+    def test_manual_assembly_still_uses_the_native_jobs(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                        CANDIDATE_MANIFEST=""):
+            digest = R["release_assembly"](self.incoming, self.folder)
+            self.assertEqual(digest, R["verify"](self.folder, R["ASSETS"]))
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                R["select_candidate"]()
+        self.assertFalse(self.calls)
 
     def test_version(self):
         self.assertEqual(R["version_tag"](CARGO, "refs/heads/main"), TAG)
@@ -355,6 +450,23 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Tag moved"):
             R["publish"](self.folder)
         self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_main_must_still_match_before_draft_and_after_upload(self):
+        self.assemble()
+        self.main_sha = "d" * 40
+        with self.assertRaisesRegex(ValueError, "Main moved"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+        self.main_sha = SHA
+
+        def moved(endpoint, *args, **kwargs):
+            if kwargs.get("upload"):
+                self.main_sha = "e" * 40
+            return self.api(endpoint, *args, **kwargs)
+
+        with patch.dict(R["publish"].__globals__, api=moved), self.assertRaisesRegex(ValueError, "Main moved"):
+            R["publish"](self.folder)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
     def test_bad_remote_asset_stays_draft(self):
         self.assemble()

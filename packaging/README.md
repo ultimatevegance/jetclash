@@ -358,6 +358,22 @@ recovery, repair and removal in isolated test environments on the target OSes.
    commit, artifact ID and checksums for the interactive tests. If a later
    build changes any file, repeat the applicable checks on those bytes.
 
+   On the exact candidate commit, use Python 3.12 and an authenticated
+   GitHub CLI to fetch the reviewed files. Use the **assemble** job's
+   artifact ID and the SHA-256 of `SHA256SUMS.txt` itself:
+
+   ```sh
+   python3 -I scripts/review-candidate.py --commit "$COMMIT" --run "$RUN_ID" \
+     --artifact "$ARTIFACT_ID" --manifest-sha256 "$MANIFEST_SHA256"
+   ```
+
+   This reads GitHub metadata, checks the workflow, commit and all ten
+   required jobs, and verifies the outer archive and every file. It writes
+   a new `target/candidates/<artifact-id>/` directory without installing or
+   executing the packages. Use that directory for the [Mac window test](#native-window-and-single-instance-behavior).
+   A missing, expired or rerun candidate requires a fresh `candidate` run
+   and new acceptance records.
+
    The individual [isolated VM checks](TUN.md) use existing administrator
    rights and publish no artifacts. `service` tests upgrades and recovery with TUN off.
    `installed` extracts two verified release ZIPs built from one commit. A
@@ -375,11 +391,29 @@ recovery, repair and removal in isolated test environments on the target OSes.
    clear for every other scope. Check the restored network baseline on all
    three guests. Record interactive approval, denial and final-package testing
    separately, including the exact commit and SHA-256 of each distribution.
-2. After approval, pin the new version in the workflow's tag filter and
-   publisher `RELEASE_REF`, rerun the checks, then tag the tested commit.
-   Only that tag push triggers publication. The tag must point to the exact
-   commit at the tip of `main`. Leave release creation to the workflow:
-   an existing release or draft for this tag stops publication.
+2. After the release hold is lifted, review the final notes and pin the
+   exact version in the workflow's tag filter and publisher `RELEASE_REF`.
+   For local signing, run `candidate` on this final commit, check the
+   resulting packages and complete the interactive tests **before tagging**.
+   The candidate, the tag and the tip of `main` must all refer to that same
+   commit. Use an annotated tag with exactly this message, replacing the
+   placeholders with the tested version, numeric IDs and lowercase digest:
+
+   ```text
+   JetClash <version-tag>
+
+   Candidate-Run: <run-id>
+   Candidate-Artifact: <artifact-id>
+   Manifest-SHA256: <sha256-of-SHA256SUMS.txt>
+   ```
+
+   The tag push repeats native tests. The read-only **assemble** job
+   retrieves the original artifact by ID and checks the pinned manifest.
+   It copies the verified files into the tag run for `release-approval`.
+   It cannot rebuild a missing local package. The optional Developer ID
+   path builds and notarizes files on the tag and requires separate review
+   of those final bytes. Leave release creation to the workflow: an
+   existing release or draft for the tag stops publication.
 3. The workflow creates a draft, uploads and verifies the assets, then
    publishes it. If an upload fails, inspect any remaining draft before
    retrying. The publisher cannot resume an existing draft. Confirm that

@@ -113,10 +113,10 @@ py -3.12 scripts/smoke-package.py
 
 | 范围与运行记录 | 验证内容 |
 | --- | --- |
-| [`service` · `87f5dc0`](https://github.com/ultimatevegance/jetclash/actions/runs/50668602746) | 同一提交的两代构建在原路径升级；拒绝旧授权、重新授权、运行中撤销、忙碌时拒绝维护、中断后修复、卸载。核心启动时关闭 TUN。macOS 验证目录锁和卸载回滚；Windows 验证短时占用后正常停止、持续占用后仅可显式重试。 |
+| [`service` · `386f084`](https://github.com/ultimatevegance/jetclash/actions/runs/50680958172) | 同一提交的两代构建在原路径升级；拒绝旧授权、重新授权、运行中撤销、忙碌时拒绝维护、中断后修复、卸载。核心启动时关闭 TUN。macOS 验证目录锁和卸载回滚；Windows 验证短时占用后正常停止、持续占用后仅可显式重试。 |
 | [`adapter` · `949ef12`](https://github.com/ultimatevegance/jetclash/actions/runs/50664056273) | 四种协议栈、五组真实网卡设置，含手动路由及严格双栈；验证 TCP/UDP 字节、代理链、域名规则、进程名和路径规则、重载与回滚。Windows 另测 Wintun 恢复记录被占用、缺失或不匹配。 |
 | [`resolver` · `e46386d`](https://github.com/ultimatevegance/jetclash/actions/runs/50659717164) | 使用每次新建的 `.jetclash.test` 域名验证系统解析器，覆盖 IPv4 自动模式、严格双栈 `hijack` 和 IPv4 `native`。本组与 `adapter` 均终止提交前后的客户端、活动核心和服务，核验清理。 |
-| [`desktop` · `092c006`](https://github.com/ultimatevegance/jetclash/actions/runs/50671968764) | 普通权限的桌面 Worker 使用真实命令和事件，验证同端口交接、节点选择、规则重载、关闭、退出和重开。强制终止 Worker 后两次重开均阻止新会话和维护。设置快照或内核状态过期时拒绝清理；用当前快照重试成功后保持停止，再单独启动普通代理。 |
+| [`desktop` · `599a09c`](https://github.com/ultimatevegance/jetclash/actions/runs/50682863324) | 普通权限的桌面 Worker 使用真实命令和事件，验证同端口交接、节点选择、规则重载、关闭、退出和重开。强制终止 Worker 后两次重开均阻止新会话和维护。设置快照或内核状态过期时拒绝清理；用当前快照重试成功后保持停止，再单独启动普通代理。 |
 | [`takeover` · `bd5c5a8`](https://github.com/ultimatevegance/jetclash/actions/runs/50667739686) | 无排除项的 `mixed` 双栈，分别启用普通与严格路由。检查系统 DNS、目标地址的出口选择、回环 TCP/UDP 代理链及停止后的原出口。 |
 | [`installed` · `df00a55`](https://github.com/ultimatevegance/jetclash/actions/runs/50674961015) | 两代优化版 ZIP，每台虚拟机运行 18 次包内普通用户桌面程序。完成初装、原路径升级、旧授权拒绝、修复、卸载、重装和再次卸载。两次网络基线和安装文件比对均通过。macOS 另验升级包的 DMG。 |
 
@@ -136,9 +136,11 @@ py -3.12 scripts/smoke-package.py
 
 [原生窗口测试](README.md#native-window-and-single-instance-behavior)使用优化版 GPUI、合成配置及随机回环端口。逐项检查隐藏时的流量、二次启动唤回原窗口、强制退出后的锁和监听释放、重新启动替换过期记录、正常退出保存窗口尺寸并清理文件。Windows 的 `window` 范围仅在新建的 Server 2025 x64 虚拟机内运行，使用独立窗口站和普通用户令牌，不切换输入桌面。
 
-macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。Apple Silicon 本机测试 `386f08452425a40355c0c64399978c18378ca010` 的 ZIP（SHA-256 `9b5d16b335b8855d533973cb18dc684fbf23b58d05514689955d22851d423c57`）已通过上述五项及网络基线检查。该结果只覆盖这份本地构建。
+macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。Apple Silicon 本机测试 `426e121de578e25ddb8e20dbf1912a2eb91fbe0f` 的 ZIP（SHA-256 `faa930c8e31248603bc8e685a2dabccdac9ae9e8ff46e2c7a4d44673653cf1c7`）已通过上述五项及网络基线检查。该结果只覆盖这份本地构建。
 
 `candidate` 将四平台构建合并成一份保留七天的 CI 产物。三台新虚拟机用其中的原始 ZIP 作为 `installed` 的升级包，另一台 Windows 虚拟机用同一 ZIP 执行 `window`。只重新构建升级前的对照包。核对产物 ID、提交、`SHA256SUMS.txt` 本身和八个文件的 SHA-256；每台虚拟机都须在验收前后通过整份清单检查。macOS 另将原始 DMG 只读挂载并与 ZIP 比对。手动运行没有发布权限。
+
+在对应提交上用 [`scripts/review-candidate.py`](README.md#release-hold-maintainers) 获取候选包，校验运行记录、原始归档和所有文件。默认本地签名发布要求附注标签绑定首次完整成功的运行 ID、产物 ID 和清单摘要，标签、候选包和 `main` 须对应同一提交。产物过期或重新执行过该次运行时，须另发起一次完整验收。标签流程在只读任务中取回原文件并复核，审批发布前不重新打包应用。
 
 `installed`、`window` 和 `candidate` 均不开启 TUN。窗口测试只观察窗口状态，不检查画面内容。真实管理员认证、后台许可撤销、实际桌面环境和物理网络出口仍须按最终包摘要单独验收。
 
