@@ -334,14 +334,6 @@ pub fn maintain(
 ) -> Result<()> {
     super::identity::elevated(false)?;
     install.verify_helper()?;
-    apply(install, action, cleanup)
-}
-
-fn apply(
-    install: &Installation,
-    action: Action,
-    cleanup: impl FnOnce() -> Result<()>,
-) -> Result<()> {
     let _lock = File::options()
         .write(true)
         .create_new(true)

@@ -29,7 +29,6 @@ pub(crate) fn guard(system: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn disabled_session(while_busy: impl FnOnce() -> Result<()>) -> Result<()> {
     use crate::hosted::{Adapter, Reservation, interrupted};
     use serde_json::{Value, json};

@@ -30,9 +30,10 @@ use windows_sys::Win32::{
         },
         DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetSecurityDescriptorControl,
         GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, IsValidAcl,
-        IsValidSecurityDescriptor, IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SetKernelObjectSecurity, TOKEN_ELEVATION,
-        TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+        IsValidSecurityDescriptor, IsValidSid, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+        SetKernelObjectSecurity, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+        TokenElevation, TokenIntegrityLevel, TokenUser, WinMediumLabelSid,
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -458,7 +459,13 @@ pub fn image(handle: &OwnedHandle, expected: &Path) -> Result<()> {
     Ok(())
 }
 
-fn account(handle: HANDLE) -> Result<(String, bool)> {
+struct Account {
+    sid: String,
+    elevated: bool,
+    medium: bool,
+}
+
+fn account(handle: HANDLE) -> Result<Account> {
     let mut token = null_mut();
     // SAFETY: OpenProcessToken returns one owned handle. The aligned buffer
     // includes enough space for a TOKEN_USER and SECURITY_MAX_SID_SIZE.
@@ -482,6 +489,7 @@ fn account(handle: HANDLE) -> Result<(String, bool)> {
             INVALID
         );
         let user = &*storage.as_ptr().cast::<TOKEN_USER>();
+        let sid = sid(user.User.Sid)?;
         let mut elevation = TOKEN_ELEVATION::default();
         ensure!(
             GetTokenInformation(
@@ -493,21 +501,37 @@ fn account(handle: HANDLE) -> Result<(String, bool)> {
             ) != 0,
             INVALID
         );
-        Ok((sid(user.User.Sid)?, elevation.TokenIsElevated != 0))
+        ensure!(
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenIntegrityLevel,
+                storage.as_mut_ptr().cast(),
+                size_of_val(&storage) as u32,
+                &mut n
+            ) != 0
+                && n as usize >= size_of::<TOKEN_MANDATORY_LABEL>(),
+            INVALID
+        );
+        let label = &*storage.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        Ok(Account {
+            sid,
+            elevated: elevation.TokenIsElevated != 0,
+            medium: IsWellKnownSid(label.Label.Sid, WinMediumLabelSid) != 0,
+        })
     }
 }
 
 pub fn elevated(system: bool) -> Result<()> {
     let process = process(std::process::id())?;
-    let (user, elevated) = account(process.as_raw_handle())?;
-    ensure!(elevated && (user == SYSTEM) == system, INVALID);
+    let user = account(process.as_raw_handle())?;
+    ensure!(user.elevated && (user.sid == SYSTEM) == system, INVALID);
     Ok(())
 }
 
 #[cfg(test)]
 pub(super) fn test_account() -> Result<String> {
     let handle = process(std::process::id())?;
-    Ok(account(handle.as_raw_handle())?.0)
+    Ok(account(handle.as_raw_handle())?.sid)
 }
 
 pub fn active_session(session: u32) -> bool {
@@ -533,13 +557,16 @@ impl Desktop {
             INVALID
         );
         image(&process, &program_dir()?.join(APP))?;
-        let (owner, elevated) = account(handle)?;
-        ensure!(user_sid(&owner) && !elevated, INVALID);
+        let user = account(handle)?;
+        ensure!(
+            user_sid(&user.sid) && !user.elevated && user.medium,
+            INVALID
+        );
         let client = Self {
             process,
             session,
             pid,
-            owner,
+            owner: user.sid,
         };
         ensure!(client.alive(), INVALID);
         Ok(client)

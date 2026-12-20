@@ -1,9 +1,95 @@
-//! Manually dispatched disposable Windows VM. The elevated runner tests SCM
-//! directly and must never authenticate as the interactive desktop.
+//! Manually dispatched disposable Windows VM. The elevated runner launches
+//! the production maintenance helper and a separate standard client.
+mod standard;
 use super::*;
-use crate::windows::{identity::Desktop, probe};
-use std::fs;
+use crate::{
+    Status,
+    hosted::wire::{self, Channel},
+    windows::{Pipe, identity::Desktop, pipe, probe},
+};
+use std::{fs, path::Path, process::Command};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+
+fn send(ch: &mut Channel, step: &str) -> Result<()> {
+    ch.reset(TIMEOUT);
+    wire::write(ch, &step, 1024)
+}
+
+fn expect(ch: &mut Channel, step: &str) -> Result<()> {
+    ch.reset(Duration::from_secs(50));
+    let actual: String = wire::read(ch, 1024).with_context(|| format!("Awaiting {step}"))?;
+    ensure!(actual == step, "Expected {step}, received {actual}");
+    Ok(())
+}
+
+fn client(ch: &mut Channel) -> Result<()> {
+    let install = Installation::desktop().context("Standard client identity")?;
+    ensure!(crate::status() == Status::NotInstalled);
+    send(ch, "standard")?;
+    expect(ch, "registered")?;
+    ensure!(Service::open(true).is_err());
+    ensure!(matches!(fs::read_dir(install.root.join("service-data")),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied));
+    ensure!(crate::status() == Status::Ready);
+    send(ch, "ready")?;
+    expect(ch, "stopped")?;
+    ensure!(crate::status() == Status::Ready);
+    ensure!(
+        Service::open(false)?
+            .context(INVALID)?
+            .status()?
+            .dwCurrentState
+            == SERVICE_STOPPED
+    );
+    crate::runner::disabled_session(|| {
+        ensure!(crate::status() == Status::Busy);
+        send(ch, "busy")?;
+        expect(ch, "preserved")
+    })?;
+    ensure!(crate::status() == Status::Ready);
+    send(ch, "clean")?;
+    expect(ch, "repaired")?;
+    ensure!(crate::status() == Status::Ready);
+    send(ch, "verified")?;
+    expect(ch, "removed")?;
+    ensure!(crate::status() == Status::NotInstalled);
+    send(ch, "done")
+}
+
+#[test]
+#[ignore = "only the standard-user child of the disposable SCM test"]
+fn standard_client() -> Result<()> {
+    crate::runner::guard("Windows")?;
+    let name = std::env::var("JETCLASH_TEST_PIPE")?;
+    let parent = std::env::var("JETCLASH_TEST_PARENT")?.parse()?;
+    ensure!(
+        name.strip_prefix(r"\\.\pipe\JetClash-test-")
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    );
+    let mut ch = Channel::new(Pipe::connect(Path::new(&name), parent, TIMEOUT)?, TIMEOUT);
+    client(&mut ch).inspect_err(|error| {
+        let _ = send(&mut ch, &format!("Standard client: {error:#}"));
+    })
+}
+
+fn helper(install: &Installation, pid: u32, action: Action, success: bool) -> Result<()> {
+    let arg = match action {
+        Action::Install => "--install",
+        Action::Repair => "--repair",
+        Action::Uninstall => "--uninstall",
+        _ => anyhow::bail!(INVALID),
+    };
+    let status = Command::new(install.helper())
+        .current_dir(&install.root)
+        .arg(arg)
+        .arg(pid.to_string())
+        .status()?;
+    ensure!(
+        status.code() == Some(i32::from(!success)),
+        "Unexpected {arg} result: {status}"
+    );
+    Ok(())
+}
 
 fn running(install: &Installation) -> Result<u32> {
     verify_registration(install).context("SCM grant")?;
@@ -27,21 +113,22 @@ fn installed_service() -> Result<()> {
     let mut session = 0;
     // SAFETY: read only the session ID of this process.
     ensure!(unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0);
-    println!(
-        "Runner in foreground console: {}",
-        identity::active_session(session)
-    );
+    ensure!(identity::active_session(session), "No active local console");
     let install = Installation::open(identity::test_account()?).context("Program Files ACL")?;
     ensure!(std::env::current_exe()? == install.root.join("jetclash.exe"));
     let pin = std::hint::black_box(option_env!("JETCLASH_PACKAGED_SERVICE")).context("No pin")?;
     ensure!(pin == format!("jetclash-service:{}", install.service_hash));
     ensure!(Desktop::open(std::process::id()).is_err());
     ensure!(!install.root.join("service-data").try_exists()? && Service::open(true)?.is_none());
+    helper(&install, std::process::id(), Action::Install, false)?;
+    ensure!(Service::open(true)?.is_none());
     println!("PASS: protected installation and elevated desktop rejected");
-    apply(&install, Action::Install, || {
-        anyhow::bail!("Unexpected cleanup")
-    })
-    .context("Install")?;
+    let (channel, process, client) = pipe::test_client(&install.owner, standard::spawn)?;
+    let mut ch = Channel::new(channel, TIMEOUT);
+    expect(&mut ch, "standard")?;
+    let desktop = Desktop::open(client)?;
+    ensure!(desktop.session == session && desktop.owner == install.owner);
+    helper(&install, client, Action::Install, true).context("Install")?;
     let result = (|| -> Result<()> {
         let pid = running(&install)?;
         let original = install.verify_server(pid)?;
@@ -49,7 +136,11 @@ fn installed_service() -> Result<()> {
         ensure!(data == install.root.join("service-data"));
         ensure!(fs::read_dir(&data)?.count() == 1);
         identity::private_file(&File::open(data.join("owner"))?).context("Owner lock ACL")?;
-        println!("PASS: demand start, LocalSystem identity, private ACL and pipe refusal");
+        send(&mut ch, "registered")?;
+        expect(&mut ch, "ready")?;
+        println!(
+            "PASS: LocalSystem, medium-integrity desktop, protected ACL and authenticated pipe"
+        );
         let service = Service::open(true)?.context("Missing service")?;
         let other = Installation::open("S-1-5-21-1-2-3-1002".into())?;
         ensure!(service.current(&other).is_err());
@@ -59,26 +150,35 @@ fn installed_service() -> Result<()> {
         ensure!(service.start(&obsolete).is_err());
         ensure!(service.status()?.dwProcessId == pid);
         println!("PASS: foreign account and obsolete desktop grant rejected");
-        apply(&install, Action::Repair, || {
-            ensure!(service.status()?.dwCurrentState == SERVICE_STOPPED);
-            ensure!(!service.current(&install)?);
-            Ok(())
-        })
-        .context("Repair")?;
-        ensure!(running(&install)? != pid);
+        service.quiesce()?;
+        ensure!(!service.current(&install)?);
+        service.configure(None, true)?;
+        send(&mut ch, "stopped")?;
+        expect(&mut ch, "busy")?;
+        let active = running(&install)?;
+        ensure!(active != pid);
         drop(original);
-        println!("PASS: stopped, disabled and repaired the same SCM registration");
+        let held = install.verify_server(active)?;
+        helper(&install, client, Action::Repair, false).context("Reject busy repair")?;
+        ensure!(running(&install)? == active);
+        send(&mut ch, "preserved")?;
+        expect(&mut ch, "clean")?;
+        ensure!(fs::read_dir(&data)?.count() == 1);
+        println!("PASS: demand start, disabled service core, busy repair rejected and clean stop");
+        helper(&install, client, Action::Repair, true).context("Repair")?;
+        ensure!(running(&install)? != active);
+        drop(held);
+        send(&mut ch, "repaired")?;
+        expect(&mut ch, "verified")?;
+        println!("PASS: verified repair via installed maintenance helper");
         Ok(())
     })();
-    let removal = apply(&install, Action::Uninstall, || {
-        let root = identity::private_root()?;
-        identity::private_file(&File::open(root.join("owner"))?)?;
-        fs::remove_file(root.join("owner"))?;
-        fs::remove_dir(root)?;
-        Ok(())
-    });
+    let removal = helper(&install, client, Action::Uninstall, true);
     result?;
     removal.context("Uninstall")?;
+    send(&mut ch, "removed")?;
+    expect(&mut ch, "done")?;
+    standard::exited(process)?;
     ensure!(Service::open(true)?.is_none());
     ensure!(!install.root.join("service-data").try_exists()?);
     ensure!(!install.root.join(".service-maintenance").try_exists()?);

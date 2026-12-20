@@ -277,6 +277,27 @@ impl Listener {
     }
 }
 
+/// A fresh, local-only control pipe for the disposable VM's two test
+/// processes. It cannot accept any service requests or issue a grant.
+#[cfg(test)]
+pub(super) fn test_client(
+    owner: &str,
+    spawn: impl FnOnce(&str) -> Result<(OwnedHandle, u32)>,
+) -> Result<(Pipe, OwnedHandle, u32)> {
+    let name = format!(r"\\.\pipe\JetClash-test-{}", uuid::Uuid::new_v4().simple());
+    let sd = Local::descriptor(&format!("D:P(A;;GA;;;BA)(A;;0x{ACCESS:x};;;{owner})"))?;
+    let mut channel = create(&name, &sd, true)?;
+    let (process, pid) = spawn(&name)?;
+    channel.accept(&process, Duration::from_secs(15))?;
+    let mut actual = 0;
+    // SAFETY: the launched process and pipe handles are both retained.
+    ensure!(
+        unsafe { GetNamedPipeClientProcessId(channel.file.as_raw_handle(), &mut actual) } != 0
+            && actual == pid
+    );
+    Ok((channel, process, pid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
