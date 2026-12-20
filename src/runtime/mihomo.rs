@@ -560,7 +560,7 @@ impl Process {
 struct Live {
     process: Process,
     config_file: Option<file::RuntimeFile>,
-    forwards: Option<forwarding::Server>,
+    forwards: forwarding::Listeners,
     #[cfg(target_os = "macos")]
     udp_activated: bool,
     retired: forwarding::Retired,
@@ -575,7 +575,7 @@ struct Live {
 }
 impl Drop for Live {
     fn drop(&mut self) {
-        self.forwards = None;
+        self.forwards = Default::default();
         let _ = self.process.stop();
     }
 }
@@ -583,6 +583,8 @@ impl Drop for Live {
 impl Live {
     fn launch(plan: Plan) -> Result<Self> {
         plan.preflight(None)?;
+        let mut forwards = forwarding::Listeners::default();
+        forwards.stage(&plan.net)?;
         let (process, records, config_file) = if plan.service {
             #[cfg(unix)]
             {
@@ -615,7 +617,7 @@ impl Live {
         Ok(Self {
             process,
             config_file,
-            forwards: None,
+            forwards,
             #[cfg(target_os = "macos")]
             udp_activated: false,
             retired: Default::default(),
@@ -680,7 +682,7 @@ impl Live {
                     if let Process::Service(session) = &live.process {
                         session.confirm_core()?;
                     }
-                    live.forwards = forwarding::Server::prepare(&live.plan)?;
+                    live.forwards.prepare(&live.plan)?;
                     live.tun = Some(live.plan.net.tun);
                     live.control = Control::Ready;
                     return Ok(());
@@ -717,7 +719,7 @@ impl Live {
         );
         verify_tun(plan.net.tun, status.tun_enabled())?;
         plan.rules.verify(&self.api)?;
-        if let Some(forwards) = &self.forwards {
+        if let Some(forwards) = &self.forwards.server {
             forwards.check()?;
         }
         for port in [
@@ -733,22 +735,24 @@ impl Live {
         }
         Ok(())
     }
-    fn reload(&mut self, mut plan: Plan) -> Result<()> {
+    fn reload(&mut self, plan: Plan) -> Result<()> {
+        self.forwards.stage(&plan.net)?;
+        self.reload_staged(plan)
+    }
+    fn reload_staged(&mut self, mut plan: Plan) -> Result<()> {
+        // Only check for used identities after staging joins the old worker:
+        // its first private handshake could finish during the handoff.
         // A rollback plan may contain names still attached to in-flight dials.
         // Never reuse them for new flows on the same core.
         plan.gateways.rotate_used(&plan.net, &plan.endpoints)?;
-        // Join every old session before changing the policy. A replacement
-        // listener cannot accept a single application request until commit.
-        self.forwards = None;
         let retired = self.plan.gateways.used_inbounds();
         self.retired.record(retired.clone(), Instant::now());
         self.api.reload(&plan.document())?;
         self.api.close_forwarded(&retired)?;
         self.verify(&plan)?;
-        let forwards = forwarding::Server::prepare(&plan)?;
+        self.forwards.prepare(&plan)?;
         self.publish_config(&plan)?;
         self.api.restore_selections(&plan.selected)?;
-        self.forwards = forwards;
         self.tun = Some(plan.net.tun);
         self.plan = plan;
         Ok(())
@@ -776,7 +780,8 @@ impl Live {
     }
 
     fn activate(&mut self) {
-        if let Some(forwards) = &mut self.forwards {
+        self.forwards.commit();
+        if let Some(forwards) = &mut self.forwards.server {
             #[cfg(target_os = "macos")]
             {
                 // Mark the process before the IO thread can accept any packets.
@@ -817,6 +822,13 @@ fn check_tun_permission(service: bool, enabled: bool) -> Result<()> {
 fn can_reload(old: &Network, next: &Network) -> bool {
     if old == next {
         return true;
+    }
+    // UDP ports pending removal remain bound until persistence. A simultaneous
+    // DNS change can claim one of them, so give the core a clean start.
+    if (old.dns_enabled != next.dns_enabled || old.dns_yaml != next.dns_yaml)
+        && forward_sockets(old).any(|s| s.1 == "udp" && !forward_sockets(next).any(|n| n == s))
+    {
+        return false;
     }
     let mut allowed = old.clone();
     allowed.tun = next.tun;
@@ -941,7 +953,8 @@ impl Mihomo {
             .unwrap_or_default()
     }
     pub(crate) fn take_forward_drops(&self) -> Option<(u64, u64)> {
-        let drops = self.live.as_ref()?.forwards.as_ref()?.take_udp_drops();
+        let live = self.live.as_ref()?;
+        let drops = live.forwards.server.as_ref()?.take_udp_drops();
         (drops.oversized != 0 || drops.saturated != 0).then_some((drops.oversized, drops.saturated))
     }
     pub(crate) fn retired_scan(
@@ -1212,7 +1225,7 @@ impl Mihomo {
             return restored;
         }
         live.control.quarantine(&mut live.tun);
-        live.forwards = None;
+        live.forwards = Default::default();
         let stopped = stop(&mut live.process);
         if stopped.is_ok() {
             self.live = None;
@@ -1246,7 +1259,7 @@ impl Mihomo {
             // releasing the engine. Keep the runtime and wait handle for Stop.
             if live.control != Control::StopOnly {
                 live.control.quarantine(&mut live.tun);
-                live.forwards = None;
+                live.forwards = Default::default();
                 self.restore_lease()?;
             }
             return Err(error);
@@ -1258,7 +1271,7 @@ impl Mihomo {
             observed
         };
         if observed? != Health::Gone {
-            if let Some(server) = &live.forwards
+            if let Some(server) = &live.forwards.server
                 && let Err(error) = server.check()
             {
                 return Err(
@@ -1373,10 +1386,11 @@ impl Mihomo {
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let change = if hot {
-            self.live
-                .as_mut()
-                .context("Missing live core")?
-                .reload(next)
+            let live = self.live.as_mut().context("Missing live core")?;
+            // A failed reservation leaves every live session untouched.
+            // No controller change or compensating reload is necessary.
+            live.forwards.stage(&next.net)?;
+            live.reload_staged(next)
         } else {
             if rebind {
                 self.set_proxy(false)?;
@@ -1424,7 +1438,7 @@ impl Mihomo {
         // restoration. If stop fails, retain ownership solely to retry Stop.
         if let Some(live) = &mut self.live {
             live.control.quarantine(&mut live.tun);
-            live.forwards = None;
+            live.forwards = Default::default();
         }
         let had_proxy = self.proxy.owns_lease();
         match self.stop() {
@@ -1444,7 +1458,7 @@ impl Mihomo {
         // supervisor wait must not leave a stopped process in status().
         if let Some(live) = &mut self.live {
             live.control.quarantine(&mut live.tun);
-            live.forwards = None;
+            live.forwards = Default::default();
             live.process.stop()?;
         }
         self.live = None;
@@ -1558,6 +1572,74 @@ mod tests {
         assert!(status.check_system_route().is_err());
         status.system = false;
         assert!(status.check_system_route().is_err());
+    }
+
+    #[test]
+    #[ignore = "requires verified local Mihomo; isolated loopback only"]
+    fn udp_staging_conflict_preserves_the_first_live_flow() -> Result<()> {
+        use crate::data::{ForwardProtocol, PortForward};
+        crate::watchdog::libtest_entry()?;
+        let root = tempfile::tempdir()?;
+        #[cfg(target_os = "macos")]
+        let target = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0))?;
+        #[cfg(not(target_os = "macos"))]
+        let target = UdpSocket::bind((LOCAL, 0))?;
+        let client = UdpSocket::bind((LOCAL, 0))?;
+        let timeout = Some(Duration::from_secs(4));
+        target.set_read_timeout(timeout)?;
+        client.set_read_timeout(timeout)?;
+        let mut state = State::default();
+        let dest = target.local_addr()?;
+        state.network.mixed_port = unused(&state.network, dest.port())?;
+        let port = unused(&state.network, dest.port())?;
+        state.network.forwards.push(PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Udp,
+            local_port: port,
+            target_host: dest.ip().to_string(),
+            target_port: dest.port(),
+            proxy: "DIRECT".into(),
+        });
+        let mut core = Mihomo::new(root.path());
+        core.start(&state)?;
+        let before = core.status();
+        let initial = core.live.as_ref().unwrap().plan.gateways.clone();
+        assert!(!initial.used());
+        let other = unused(&state.network, before.controller)?;
+        state.network.forwards[0].local_port = other;
+        let exchange = |marker: &[u8]| -> Result<_> {
+            client.send_to(marker, (LOCAL, port))?;
+            let mut bytes = [0; 32];
+            let (n, peer) = target.recv_from(&mut bytes)?;
+            assert_eq!(&bytes[..n], marker);
+            target.send_to(marker, peer)?;
+            let (n, source) = client.recv_from(&mut bytes)?;
+            assert_eq!(&bytes[..n], marker);
+            assert_eq!(source, (LOCAL, port).into());
+            Ok(peer)
+        };
+        let mut held = None;
+        let mut first = None;
+        let result = core.apply_reviewed(
+            &state,
+            false,
+            None,
+            || {
+                // Only after preflight does the port become unavailable and
+                // the still-running worker admit its first real datagram.
+                held = Some(UdpSocket::bind((LOCAL, other))?);
+                first = Some(exchange(b"late")?);
+                Ok(())
+            },
+            || panic!("occupied port committed"),
+        );
+        assert!(held.is_some() && initial.used());
+        assert!(format!("{:#}", result.unwrap_err()).contains("Port already in use"));
+        assert_eq!(core.status(), before);
+        let live = core.live.as_ref().unwrap();
+        assert!(live.plan.gateways.used_inbounds() == initial.used_inbounds());
+        assert_eq!(Some(exchange(b"same flow")?), first);
+        core.stop()
     }
 
     #[test]
@@ -1719,6 +1801,30 @@ mod tests {
             selected: BTreeMap::new(),
             service: false,
         }
+    }
+
+    #[test]
+    fn removing_udp_and_reconfiguring_dns_requires_a_clean_bind() {
+        use crate::data::{ForwardProtocol, PortForward};
+        let mut before = Network::default();
+        before.forwards.push(PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Both,
+            local_port: 18443,
+            target_host: "::1".into(),
+            target_port: 15555,
+            proxy: "DIRECT".into(),
+        });
+        let mut after = before.clone();
+        after.forwards[0].protocol = ForwardProtocol::Tcp;
+        assert!(can_reload(&before, &after));
+        after.dns_enabled = true;
+        after.dns_yaml = "listen: 127.0.0.1:18443".into();
+        assert!(!can_reload(&before, &after));
+        after.forwards.clear();
+        assert!(!can_reload(&before, &after));
+        before.forwards[0].protocol = ForwardProtocol::Tcp;
+        assert!(can_reload(&before, &after));
     }
 
     #[test]

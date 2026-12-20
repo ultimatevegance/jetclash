@@ -71,30 +71,22 @@ class NativeTests(unittest.TestCase):
 
     def test_real_core_exact_filter_must_run(self):
         native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
-        name = "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure"
-        failure = "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored"
-        retry = "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails"
-        forwarding = "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits"
+        names = [
+            "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure",
+            "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored",
+            "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails",
+            "runtime::mihomo::tests::udp_staging_conflict_preserves_the_first_live_flow",
+            "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits",
+        ]
         with patch("subprocess.run") as run:
-            run.return_value.stdout = "test result: ok. 0 passed\n"
-            with self.assertRaisesRegex(ValueError, name):
-                native["real_core"]()
-            run.return_value.stdout = f"test {name} ... ok\n"
-            with self.assertRaisesRegex(ValueError, failure):
-                native["real_core"]()
-            run.return_value.stdout += f"test {failure} ... ok\n"
-            with self.assertRaisesRegex(ValueError, retry):
-                native["real_core"]()
-            run.return_value.stdout += f"test {retry} ... ok\n"
-            with self.assertRaisesRegex(ValueError, forwarding):
-                native["real_core"]()
-            run.return_value.stdout += f"test {forwarding} ... ok\n"
+            for missing in names:
+                run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names if n != missing)
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                    native["real_core"]()
+            run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names)
             native["real_core"]()
             args = run.call_args.args[0]
-            self.assertEqual(args[args.index("--exact") + 1], name)
-            self.assertIn(failure, args)
-            self.assertIn(retry, args)
-            self.assertIn(forwarding, args)
+            self.assertEqual(args[args.index("--exact") + 1:args.index("--test-threads=1")], names)
             for flag in ("--ignored", "--lib", "--locked", "--all-features"):
                 self.assertIn(flag, args)
             self.assertTrue(run.call_args.kwargs["check"])

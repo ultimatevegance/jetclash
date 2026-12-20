@@ -31,25 +31,74 @@ fn jetclash_core_supervisor() -> Result<()> {
 }
 
 fn state() -> Result<State> {
-    jetclash::watchdog::libtest_entry()?;
-    let mut s = State::default();
-    s.network.mixed_port = TcpListener::bind((HOST, 0))?.local_addr()?.port();
-    Ok(s)
+    FixturePorts::default().state()
 }
 
 fn socket_pair() -> Result<(TcpListener, UdpSocket, u16)> {
-    socket_pair_on(HOST.into())
+    FixturePorts::default().pair(HOST)
 }
 
-fn socket_pair_on(host: IpAddr) -> Result<(TcpListener, UdpSocket, u16)> {
-    for _ in 0..64 {
-        let tcp = TcpListener::bind((host, 0))?;
-        let port = tcp.local_addr()?.port();
-        if let Ok(udp) = UdpSocket::bind((host, port)) {
-            return Ok((tcp, udp, port));
-        }
+// Validation compares port numbers even when the OS separates protocols
+// or address families. Remember numbers after releasing a listener for startup.
+#[derive(Default)]
+struct FixturePorts(std::collections::HashSet<u16>);
+
+impl FixturePorts {
+    fn state(&mut self) -> Result<State> {
+        jetclash::watchdog::libtest_entry()?;
+        let mut s = State::default();
+        s.network.mixed_port = self.pair(HOST)?.2;
+        Ok(s)
     }
-    bail!("no free local TCP/UDP port")
+
+    fn tcp(&mut self) -> Result<TcpListener> {
+        for _ in 0..64 {
+            let tcp = TcpListener::bind((HOST, 0))?;
+            if self.0.insert(tcp.local_addr()?.port()) {
+                return Ok(tcp);
+            }
+        }
+        bail!("no distinct loopback TCP port")
+    }
+
+    fn udp(&mut self, host: impl Into<IpAddr>) -> Result<UdpSocket> {
+        let host = host.into();
+        for _ in 0..64 {
+            let udp = UdpSocket::bind((host, 0))?;
+            if self.0.insert(udp.local_addr()?.port()) {
+                return Ok(udp);
+            }
+        }
+        bail!("no distinct UDP port on {host}")
+    }
+
+    fn pair(&mut self, host: impl Into<IpAddr>) -> Result<(TcpListener, UdpSocket, u16)> {
+        let host = host.into();
+        for _ in 0..64 {
+            // On Darwin, an outbound datagram can take a released ephemeral
+            // port while another test is validating its profile. Request a
+            // random user port below the default ephemeral range instead.
+            #[cfg(target_os = "macos")]
+            let candidate = 16384 + uuid::Uuid::new_v4().as_fields().1 % 16384;
+            #[cfg(not(target_os = "macos"))]
+            let candidate = 0;
+            let tcp = match TcpListener::bind((host, candidate)) {
+                Ok(tcp) => tcp,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let port = tcp.local_addr()?.port();
+            if !self.0.insert(port) {
+                continue;
+            }
+            match UdpSocket::bind((host, port)) {
+                Ok(udp) => return Ok((tcp, udp, port)),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        bail!("no distinct TCP/UDP port on {host}")
+    }
 }
 
 fn accept(server: &TcpListener) -> Result<TcpStream> {
@@ -228,12 +277,13 @@ fn stop_waits_for_the_engine_before_reusing_the_runtime() -> Result<()> {
 fn local_tcp_udp_forwarding_rolls_back_and_releases_both_sockets() -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
     core.start(&s)?;
     let before = core.status();
-    let (server, echo, target_port) = socket_pair_on(UDP_TARGET)?;
-    let (tcp, udp, port) = socket_pair()?;
+    let (server, echo, target_port) = ports.pair(UDP_TARGET)?;
+    let (tcp, udp, port) = ports.pair(HOST)?;
     drop(tcp);
     s.network.forwards.push(PortForward {
         enabled: true,
@@ -272,8 +322,8 @@ fn local_tcp_udp_forwarding_rolls_back_and_releases_both_sockets() -> Result<()>
     origin.write_all(b"reply")?;
     client.read_exact(&mut buf)?;
     assert_eq!(&buf, b"reply");
-    let send = || -> Result<()> {
-        let sender = UdpSocket::bind((HOST, 0))?;
+    let mut send = || -> Result<()> {
+        let sender = ports.udp(HOST)?;
         sender.set_read_timeout(timeout)?;
         echo.set_read_timeout(timeout)?;
         sender.send_to(b"local", (HOST, port))?;
@@ -308,10 +358,11 @@ fn local_tcp_udp_forwarding_rolls_back_and_releases_both_sockets() -> Result<()>
 fn forwarding_pause_reclaims_udp_and_half_closed_tcp_only() -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (tcp, udp, target_port) = socket_pair_on(UDP_TARGET)?;
-    let (local_tcp, local_udp, port) = socket_pair()?;
+    let (tcp, udp, target_port) = ports.pair(UDP_TARGET)?;
+    let (local_tcp, local_udp, port) = ports.pair(HOST)?;
     s.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Both,
@@ -347,7 +398,7 @@ fn forwarding_pause_reclaims_udp_and_half_closed_tcp_only() -> Result<()> {
     origin.write_all(b"pong")?;
     client.read_exact(&mut buf)?;
     assert_eq!(buf, *b"pong");
-    let sender = UdpSocket::bind((HOST, 0))?;
+    let sender = ports.udp(HOST)?;
     udp.set_read_timeout(timeout)?;
     sender.send_to(b"data", (HOST, port))?;
     let (n, _) = udp.recv_from(&mut buf)?;
@@ -591,11 +642,12 @@ fn forwarding_retarget_rolls_back_then_restarts_and_releases_on_delete() -> Resu
 fn forwarding_never_delivers_to_an_uncommitted_target() -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (tcp, udp, target_port) = socket_pair_on(UDP_TARGET)?;
-    let (local_tcp, local_udp, port) = socket_pair()?;
-    let sender = UdpSocket::bind((HOST, 0))?;
+    let (tcp, udp, target_port) = ports.pair(UDP_TARGET)?;
+    let (local_tcp, local_udp, port) = ports.pair(HOST)?;
+    let sender = ports.udp(HOST)?;
     core.start(&s)?;
     let before = core.status();
     s.network.forwards.push(PortForward {
@@ -666,11 +718,12 @@ fn forwarding_never_delivers_to_an_uncommitted_target() -> Result<()> {
 fn forwarding_oversized_udp_does_not_break_the_next_packet_or_change_the_peer() -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (local, reserved, port) = socket_pair()?;
-    let client = UdpSocket::bind((HOST, 0))?;
-    let echo = UdpSocket::bind((UDP_TARGET, 0))?;
+    let (local, reserved, port) = ports.pair(HOST)?;
+    let client = ports.udp(HOST)?;
+    let echo = ports.udp(UDP_TARGET)?;
     // Allow a large local datagram even on macOS, where the default UDP
     // send buffer may only accommodate 9216 bytes.
     socket2::SockRef::from(&client).set_send_buffer_size(128 * 1024)?;
@@ -714,15 +767,16 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
     use anyhow::Context;
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let client = UdpSocket::bind((HOST, 0))?;
+    let client = ports.udp(HOST)?;
     client.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let echo = UdpSocket::bind((UDP_TARGET, 0))?;
+    let echo = ports.udp(UDP_TARGET)?;
     echo.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let blocked = UdpSocket::bind((UDP_TARGET, 0))?;
-    let first = UdpSocket::bind((HOST, 0))?;
-    let other = UdpSocket::bind((HOST, 0))?;
+    let blocked = ports.udp(UDP_TARGET)?;
+    let (_first_guard, first, _) = ports.pair(HOST)?;
+    let (_other_guard, other, _) = ports.pair(HOST)?;
     let a = first.local_addr()?;
     let b = other.local_addr()?;
     for (local, target, policy) in [(a, &echo, "DIRECT"), (b, &blocked, "REJECT")] {
@@ -736,7 +790,7 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
         });
     }
     drop((first, other));
-    core.start(&s)?;
+    core.start(&s).context("start DIRECT and REJECT forwards")?;
     let exchange = |local, server: &UdpSocket| -> Result<_> {
         server.set_read_timeout(Some(Duration::from_secs(3)))?;
         let mut buf = [0; 16];
@@ -765,13 +819,15 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
     reject()?;
     exchange(a, &echo).context("original DIRECT session after REJECT")?;
     s.network.forwards[1].proxy = "DIRECT".into();
-    core.apply(&s, false, || Ok(()))?;
+    core.apply(&s, false, || Ok(()))
+        .context("switch second UDP forward to DIRECT")?;
     exchange(b, &blocked).context("second port switched to DIRECT")?;
     s.network.forwards[1].proxy = "REJECT".into();
-    core.apply(&s, false, || Ok(()))?;
+    core.apply(&s, false, || Ok(()))
+        .context("restore REJECT on second UDP forward")?;
     reject()?;
     exchange(a, &echo).context("first port after restoring REJECT")?;
-    core.stop()?;
+    core.stop().context("stop UDP policy fixture")?;
     Ok(())
 }
 

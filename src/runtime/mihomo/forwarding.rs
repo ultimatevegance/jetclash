@@ -12,7 +12,7 @@ use crate::data::PortForward;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::{
         Arc,
@@ -458,13 +458,102 @@ async fn received<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     Ok(None)
 }
 
+#[derive(Default)]
+pub(super) struct Listeners {
+    // Fields drop in declaration order: join the worker before releasing ports.
+    pub(super) server: Option<Server>,
+    udp: HashMap<u16, std::net::UdpSocket>,
+    staged: HashSet<u16>,
+}
+
+impl Listeners {
+    pub(super) fn stage(&mut self, network: &Network) -> Result<()> {
+        let mut desired = HashSet::new();
+        let mut added = HashMap::new();
+        for (port, transport) in super::forward_sockets(network) {
+            if transport != "udp" {
+                continue;
+            }
+            ensure!(
+                desired.insert(port),
+                "端口无效或重复。 · Invalid or duplicate port."
+            );
+            if self.udp.contains_key(&port) {
+                continue;
+            }
+            let socket = match std::net::UdpSocket::bind((LOCAL, port)) {
+                Ok(socket) => socket,
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                    bail!("端口已被占用。 · Port already in use.")
+                }
+                Err(_) => bail!(OPEN),
+            };
+            socket
+                .set_nonblocking(true)
+                .map_err(|_| anyhow::anyhow!(OPEN))?;
+            added.insert(port, socket);
+        }
+        self.server = None;
+        self.udp.extend(added);
+        self.staged = desired;
+        Ok(())
+    }
+
+    // A rejected pause, move or deletion must be able to restore the original
+    // binding even if another program tries to claim it during persistence.
+    pub(super) fn commit(&mut self) {
+        self.udp.retain(|port, _| self.staged.contains(port));
+    }
+
+    pub(super) fn clone_udp(&self, port: u16) -> Result<std::net::UdpSocket> {
+        self.udp
+            .get(&port)
+            .context(OPEN)?
+            .try_clone()
+            .map_err(|_| anyhow::anyhow!(OPEN))
+    }
+
+    pub(super) fn prepare(&mut self, plan: &Plan) -> Result<()> {
+        ensure!(self.server.is_none(), OPEN);
+        self.server = Server::prepare(plan, self)?;
+        Ok(())
+    }
+
+    fn drain_udp(&self) -> Result<()> {
+        if self.staged.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = vec![0; 65536];
+        for port in &self.staged {
+            let socket = self.udp.get(port).context(OPEN)?;
+            drain_queue(|| socket.recv_from(&mut bytes).map(drop))?;
+        }
+        Ok(())
+    }
+}
+
+// A continuous sender must not stall the control thread or pass an old
+// backlog to the next route. Only WouldBlock establishes an empty queue.
+fn drain_queue(mut receive: impl FnMut() -> io::Result<()>) -> Result<()> {
+    use io::ErrorKind;
+    for _ in 0..4096 {
+        let Err(error) = receive() else { continue };
+        match error.kind() {
+            ErrorKind::WouldBlock => return Ok(()),
+            ErrorKind::Interrupted | ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused => {}
+            _ => bail!(OPEN),
+        }
+    }
+    bail!(OPEN)
+}
+
 enum Socket {
     Tcp(TcpListener, Arc<Route>),
     Udp(Arc<UdpSocket>, Arc<Route>),
 }
 
 impl Socket {
-    async fn prepare(plan: &Plan) -> Result<Vec<Self>> {
+    async fn prepare(plan: &Plan, listeners: &Listeners) -> Result<Vec<Self>> {
         let mut sockets = Vec::new();
         for item in plan.net.active_forwards() {
             let gateway = plan.gateways.policies.get(&item.proxy).context(OPEN)?;
@@ -473,13 +562,16 @@ impl Socket {
                 let udp = transport == "udp";
                 let route = Arc::new(Route::new(gateway.clone(), item, udp)?);
                 sockets.push(if udp {
-                    Self::Udp(Arc::new(UdpSocket::bind(addr).await?), route)
+                    let socket = listeners.clone_udp(item.local_port)?;
+                    Self::Udp(Arc::new(UdpSocket::from_std(socket)?), route)
                 } else {
                     Self::Tcp(TcpListener::bind(addr).await?, route)
                 });
             }
         }
         timeout(CONNECT, plan.gateways.verify()).await??;
+        // Clones share kernel queues, including attempts under a rejected policy.
+        listeners.drain_udp()?;
         Ok(sockets)
     }
 
@@ -570,7 +662,7 @@ pub(super) struct Server {
 }
 
 impl Server {
-    pub(super) fn prepare(plan: &Plan) -> Result<Option<Self>> {
+    fn prepare(plan: &Plan, listeners: &Listeners) -> Result<Option<Self>> {
         if plan.gateways.policies.is_empty() {
             return Ok(None);
         }
@@ -579,7 +671,7 @@ impl Server {
             .enable_time()
             .build()?;
         let sockets = runtime
-            .block_on(Socket::prepare(plan))
+            .block_on(Socket::prepare(plan, listeners))
             .map_err(|_| anyhow::anyhow!(OPEN))?;
         let (activate, start) = oneshot::channel();
         let (control, mut commands) = mpsc::channel::<Pause>(1);

@@ -142,7 +142,7 @@ impl Mihomo {
             };
         }
         if routing
-            && let Some(server) = &mut live.forwards
+            && let Some(server) = &mut live.forwards.server
             && let Err(error) = server.suspend()
         {
             return Err(error.context(self.recovery_failure(anyhow::anyhow!("Forwarding stopped"))));
@@ -162,10 +162,10 @@ impl Mihomo {
                         live.api.selections()? == live.plan.selected,
                         "恢复原代理节点失败 · Selection rollback failed"
                     );
-                } else if live.forwards.take().is_some() {
+                } else if live.forwards.server.take().is_some() {
                     // Discard any packets or connection attempts queued during
                     // the rejected switch before the previous route reopens.
-                    live.forwards = forwarding::Server::prepare(&live.plan)?;
+                    live.forwards.prepare(&live.plan)?;
                 }
                 Ok(())
             });
@@ -192,24 +192,28 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut state = State::default();
         state.profiles[0].yaml = "proxy-groups:\n  - {name: Route, type: select, proxies: [REJECT, DIRECT]}\nrules: ['MATCH,Route']".into();
-        state.network.mixed_port = unused(&state.network, 0)?;
         #[cfg(target_os = "macos")]
         let target = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0))?;
         #[cfg(not(target_os = "macos"))]
         let target = UdpSocket::bind((LOCAL, 0))?;
         let client = UdpSocket::bind((LOCAL, 0))?;
-        let port = unused(&state.network, 0)?;
+        let dest = target.local_addr()?;
+        state.network.mixed_port = unused(&state.network, dest.port())?;
+        let port = unused(&state.network, dest.port())?;
         state.network.forwards.push(PortForward {
             enabled: true,
             protocol: ForwardProtocol::Udp,
             local_port: port,
-            target_host: target.local_addr()?.ip().to_string(),
-            target_port: target.local_addr()?.port(),
+            target_host: dest.ip().to_string(),
+            target_port: dest.port(),
             proxy: String::new(),
         });
         let mut core = Mihomo::new(root.path());
         core.start(&state)?;
         let before = core.status();
+        // A close/rebind instead of a handoff would fail while this duplicate
+        // holds the original socket. Exercise both recovery paths below.
+        let held = core.live.as_ref().unwrap().forwards.clone_udp(port)?;
         let mut attempts = 0;
         let mut fail = || -> Result<()> {
             client.send_to(b"private", (LOCAL, port))?;
@@ -219,6 +223,9 @@ mod tests {
                     if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
                 "forward used a route before it was committed"
             );
+            let mut queued = [0; 16];
+            let (n, _) = held.peek_from(&mut queued)?;
+            assert_eq!(&queued[..n], b"private");
             attempts += 1;
             bail!("simulated routing.json write failure")
         };
@@ -252,6 +259,7 @@ mod tests {
         );
         assert_eq!(core.status(), before);
         assert_eq!(core.api()?.selections()?, pins);
+        drop(held);
         fresh.send_to(b"restored", (LOCAL, port))?;
         let n = target.recv(&mut bytes)?;
         assert_eq!(&bytes[..n], b"restored");

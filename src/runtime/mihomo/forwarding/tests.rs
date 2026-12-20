@@ -7,6 +7,95 @@ use tokio_rustls::{
     },
 };
 
+#[test]
+fn udp_drain_requires_an_empty_queue_within_the_read_budget() {
+    use io::ErrorKind;
+    for (empty_at, success) in [(1, true), (4096, true), (4097, false)] {
+        let mut reads = 0;
+        let result = drain_queue(|| {
+            reads += 1;
+            if reads == empty_at {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            match reads % 4 {
+                0 => Err(ErrorKind::ConnectionReset.into()),
+                1 => Err(ErrorKind::ConnectionRefused.into()),
+                2 => Err(ErrorKind::Interrupted.into()),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(result.is_ok(), success, "empty at {empty_at}");
+        assert_eq!(reads, empty_at.min(4096));
+    }
+    let mut reads = 0;
+    let result = drain_queue(|| {
+        reads += 1;
+        Err(ErrorKind::InvalidInput.into())
+    });
+    assert!(result.is_err());
+    assert_eq!(reads, 1);
+}
+
+#[tokio::test]
+async fn udp_restage_keeps_the_socket_until_the_protocol_is_removed() -> Result<()> {
+    use crate::data::ForwardProtocol;
+    use std::net::UdpSocket as Datagram;
+
+    let mut listeners = Listeners::default();
+    let reserved = Datagram::bind((LOCAL, 0))?;
+    let port = reserved.local_addr()?.port();
+    let mut net = Network::default();
+    net.forwards.push(PortForward {
+        enabled: true,
+        protocol: ForwardProtocol::Udp,
+        local_port: port,
+        target_host: "::1".into(),
+        target_port: 12345,
+        proxy: "DIRECT".into(),
+    });
+    // A real conflict must fail, even before there is a worker to stop.
+    let conflict = listeners.stage(&net).unwrap_err();
+    assert!(conflict.to_string().contains("Port already in use"));
+    drop(reserved);
+    listeners.stage(&net)?;
+    let mut duplicate = net.clone();
+    duplicate.forwards.push(net.forwards[0].clone());
+    duplicate.forwards[1].protocol = ForwardProtocol::Both;
+    assert!(listeners.stage(&duplicate).is_err());
+    // Rebinding cannot succeed while this independent handle is open.
+    let held = UdpSocket::from_std(listeners.clone_udp(port)?)?;
+    let client = Datagram::bind((LOCAL, 0))?;
+    client.send_to(b"queued", (LOCAL, port))?;
+    timeout(CONNECT, held.peek_from(&mut [0; 16])).await??;
+    net.forwards[0].proxy = "REJECT".into();
+    net.forwards[0].protocol = ForwardProtocol::Both;
+    listeners.stage(&net)?;
+    listeners.drain_udp()?;
+    assert_eq!(
+        listeners
+            .clone_udp(port)?
+            .recv_from(&mut [0; 16])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(held);
+    assert_eq!(
+        Datagram::bind((LOCAL, port)).unwrap_err().kind(),
+        io::ErrorKind::AddrInUse
+    );
+    net.forwards[0].protocol = ForwardProtocol::Tcp;
+    listeners.stage(&net)?;
+    assert_eq!(
+        Datagram::bind((LOCAL, port)).unwrap_err().kind(),
+        io::ErrorKind::AddrInUse
+    );
+    listeners.commit();
+    assert!(listeners.clone_udp(port).is_err());
+    Datagram::bind((LOCAL, port))?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn udp_bridge_skips_an_occupied_datagram_port_without_claiming_it() -> Result<()> {
     let listener = TcpListener::bind((LOCAL, 0)).await?;

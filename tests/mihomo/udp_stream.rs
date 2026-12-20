@@ -5,9 +5,10 @@ use jetclash::data::{ForwardProtocol, PortForward};
 #[ignore = "requires the verified native Mihomo executable"]
 fn pinned_vless_udp_forward_preserves_clients_and_ports_in_direct_mode() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
-    let server = TcpListener::bind((HOST, 0))?;
-    let canary = UdpSocket::bind((HOST, 0))?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
+    let server = ports.tcp()?;
+    let canary = ports.udp(HOST)?;
     let target_port = canary.local_addr()?.port();
     let fixture = vless::Fixture::new()?;
     s.network.builtins = false;
@@ -16,8 +17,8 @@ fn pinned_vless_udp_forward_preserves_clients_and_ports_in_direct_mode() -> Resu
         fixture.node(server.local_addr()?.port())
     )
     .into();
-    let first = UdpSocket::bind((HOST, 0))?;
-    let second = UdpSocket::bind((HOST, 0))?;
+    let (_first_guard, first, _) = ports.pair(HOST)?;
+    let (_second_guard, second, _) = ports.pair(HOST)?;
     let a = first.local_addr()?;
     let b = second.local_addr()?;
     for local in [a, b] {
@@ -30,8 +31,8 @@ fn pinned_vless_udp_forward_preserves_clients_and_ports_in_direct_mode() -> Resu
             proxy: "fixture".into(),
         });
     }
-    let one = UdpSocket::bind((HOST, 0))?;
-    let two = UdpSocket::bind((HOST, 0))?;
+    let one = ports.udp(HOST)?;
+    let two = ports.udp(HOST)?;
     let timeout = Some(Duration::from_secs(4));
     for client in [&one, &two] {
         client.set_read_timeout(timeout)?;
@@ -84,14 +85,15 @@ fn pinned_vless_udp_forward_preserves_clients_and_ports_in_direct_mode() -> Resu
 fn a_retired_udp_policy_cannot_be_reassigned_in_the_same_process() -> Result<()> {
     for pause_first in [false, true] {
         let root = tempfile::tempdir()?;
-        let mut s = state()?;
+        let mut ports = FixturePorts::default();
+        let mut s = ports.state()?;
         let fixture = vless::Fixture::new()?;
-        let server = TcpListener::bind((HOST, 0))?;
+        let server = ports.tcp()?;
         let port = server.local_addr()?.port();
-        let target = UdpSocket::bind((HOST, 0))?;
+        let target = ports.udp(HOST)?;
         let dest = target.local_addr()?.port();
-        let client = UdpSocket::bind((HOST, 0))?;
-        let local = UdpSocket::bind((HOST, 0))?;
+        let client = ports.udp(HOST)?;
+        let (_guard, local, _) = ports.pair(HOST)?;
         let addr = local.local_addr()?;
         s.profiles[0].yaml = format!(
             "proxies:\n  - {{name: Test, {}}}\nrules: ['MATCH,REJECT']",

@@ -6,10 +6,11 @@ use jetclash::data::{ForwardProtocol, PortForward};
 #[ignore = "requires the verified native Mihomo executable"]
 fn unsafe_udp_targets_cannot_be_activated_or_replace_a_running_listener() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (tcp, udp, port) = socket_pair()?;
-    let target = UdpSocket::bind((HOST, 0))?;
+    let (tcp, udp, port) = ports.pair(HOST)?;
+    let target = ports.udp(HOST)?;
     s.network.forwards.push(PortForward {
         enabled: false,
         protocol: ForwardProtocol::Udp,
@@ -52,14 +53,15 @@ fn unsafe_udp_targets_cannot_be_activated_or_replace_a_running_listener() -> Res
 #[ignore = "requires the verified native Mihomo executable"]
 fn udp_safety_is_checked_again_when_the_profile_changes() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let proxy = TcpListener::bind((HOST, 0))?;
+    let proxy = ports.tcp()?;
     proxy.set_nonblocking(true)?;
-    let target = UdpSocket::bind((UDP_TARGET, 0))?;
+    let target = ports.udp(UDP_TARGET)?;
     target.set_read_timeout(Some(Duration::from_secs(4)))?;
-    let client = UdpSocket::bind((HOST, 0))?;
-    let local = UdpSocket::bind((HOST, 0))?;
+    let client = ports.udp(HOST)?;
+    let (_guard, local, _) = ports.pair(HOST)?;
     let addr = local.local_addr()?;
     s.network.forwards.push(PortForward {
         enabled: true,
@@ -104,14 +106,15 @@ fn udp_safety_is_checked_again_when_the_profile_changes() -> Result<()> {
 fn incompatible_udp_transport_leaves_the_previous_route_running() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut core = Mihomo::new(root.path());
-    let mut s = state()?;
-    let peer = TcpListener::bind((HOST, 0))?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
+    let peer = ports.tcp()?;
     peer.set_nonblocking(true)?;
-    let target = UdpSocket::bind((UDP_TARGET, 0))?;
-    let client = UdpSocket::bind((HOST, 0))?;
+    let target = ports.udp(UDP_TARGET)?;
+    let client = ports.udp(HOST)?;
     target.set_read_timeout(Some(Duration::from_secs(4)))?;
     client.set_read_timeout(Some(Duration::from_secs(4)))?;
-    let (_tcp, udp, port) = socket_pair()?;
+    let (_tcp, udp, port) = ports.pair(HOST)?;
     s.network.builtins = false;
     s.network.forwards.push(PortForward {
         enabled: true,
@@ -164,11 +167,12 @@ fn incompatible_udp_transport_leaves_the_previous_route_running() -> Result<()> 
 #[ignore = "requires the verified native Mihomo executable"]
 fn forwarding_udp_initial_burst_keeps_one_peer() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (local, reserved, port) = socket_pair()?;
-    let client = UdpSocket::bind((HOST, 0))?;
-    let target = UdpSocket::bind((UDP_TARGET, 0))?;
+    let (local, reserved, port) = ports.pair(HOST)?;
+    let client = ports.udp(HOST)?;
+    let target = ports.udp(UDP_TARGET)?;
     target.set_read_timeout(Some(Duration::from_secs(3)))?;
     s.network.forwards.push(PortForward {
         enabled: true,
@@ -195,4 +199,125 @@ fn forwarding_udp_initial_burst_keeps_one_peer() -> Result<()> {
     assert!(seen.into_iter().all(|received| received));
     core.stop()?;
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the verified native Mihomo executable"]
+fn forwarding_udp_retarget_discards_packets_from_a_rejected_change() -> Result<()> {
+    use anyhow::Context;
+
+    let root = tempfile::tempdir()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
+    let mut core = Mihomo::new(root.path());
+    let (guard, local, _) = ports.pair(HOST)?;
+    let addr = local.local_addr()?;
+    let client = ports.udp(HOST)?;
+    let a = ports.udp(UDP_TARGET)?;
+    let b = ports.udp(UDP_TARGET)?;
+    s.network.forwards.push(PortForward {
+        enabled: true,
+        protocol: ForwardProtocol::Udp,
+        local_port: addr.port(),
+        target_host: UDP_TARGET.to_string(),
+        target_port: a.local_addr()?.port(),
+        proxy: "DIRECT".into(),
+    });
+    drop(local);
+    core.start(&s)?;
+    let before = core.status();
+
+    let timeout = Some(Duration::from_secs(3));
+    client.set_read_timeout(timeout)?;
+    let exchange = |target: &UdpSocket, marker: &[u8]| -> Result<()> {
+        target.set_read_timeout(timeout)?;
+        client.send_to(marker, addr)?;
+        let mut buf = [0; 32];
+        let (n, peer) = target.recv_from(&mut buf)?;
+        assert_eq!(&buf[..n], marker);
+        target.send_to(&buf[..n], peer)?;
+        let (n, source) = client.recv_from(&mut buf)?;
+        assert_eq!(source, addr);
+        assert_eq!(&buf[..n], marker);
+        Ok(())
+    };
+    let quiet = |phase: &str| -> Result<()> {
+        for (name, target) in [("A", &a), ("B", &b)] {
+            target.set_read_timeout(Some(Duration::from_millis(200)))?;
+            let mut buf = [0; 32];
+            match target.recv_from(&mut buf) {
+                Ok(_) => bail!("{phase}: target {name} received an unexpected datagram"),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    };
+
+    exchange(&a, b"original").context("initial exchange with A")?;
+    s.network.forwards[0].target_port = b.local_addr()?.port();
+    let mut rejected = false;
+    let result = core.apply(&s, false, || {
+        client.send_to(b"rejected", addr)?;
+        quiet("before commit")?;
+        rejected = true;
+        bail!("disk full")
+    });
+    if !rejected {
+        result.context("failed before intentional persistence rejection")?;
+        bail!("persistence callback was skipped");
+    }
+    assert!(format!("{:#}", result.unwrap_err()).contains("disk full"));
+    assert_eq!(core.status(), before);
+    quiet("after rollback")?;
+    // A fresh packet on the same flow must not flush a queued datagram.
+    exchange(&a, b"restored").context("restored exchange with A")?;
+    quiet("after restored exchange")?;
+
+    core.apply(&s, false, || Ok(())).context("retarget to B")?;
+    assert_eq!(core.status(), before);
+    exchange(&b, b"committed").context("committed exchange with B")?;
+    quiet("after committed exchange")?;
+    // A listener pending removal is still ours until persistence succeeds.
+    let (_next_guard, next, _) = ports.pair(HOST)?;
+    let next_addr = next.local_addr()?;
+    drop((guard, next));
+    for edit in ["pause", "remove", "move", "tcp"] {
+        let mut candidate = s.clone();
+        match edit {
+            "pause" => candidate.network.forwards[0].enabled = false,
+            "remove" => candidate.network.forwards.clear(),
+            "move" => candidate.network.forwards[0].local_port = next_addr.port(),
+            "tcp" => candidate.network.forwards[0].protocol = ForwardProtocol::Tcp,
+            _ => unreachable!(),
+        }
+        let mut reached = false;
+        let result = core.apply(&candidate, false, || {
+            assert_eq!(
+                UdpSocket::bind(addr).unwrap_err().kind(),
+                std::io::ErrorKind::AddrInUse,
+                "gave up the port before committing {edit}"
+            );
+            client.send_to(b"discard", addr)?;
+            if edit == "move" {
+                client.send_to(b"discard", next_addr)?;
+            }
+            reached = true;
+            bail!("disk full")
+        });
+        assert!(reached && format!("{:#}", result.unwrap_err()).contains("disk full"));
+        assert_eq!(core.status(), before);
+        UdpSocket::bind(next_addr)?;
+        TcpListener::bind(addr)?;
+        exchange(&b, edit.as_bytes()).context("restored after rejected removal")?;
+        quiet("after rejected removal")?;
+    }
+    s.network.forwards.clear();
+    core.apply(&s, false, || Ok(()))?;
+    UdpSocket::bind(addr)?;
+    core.stop()
 }

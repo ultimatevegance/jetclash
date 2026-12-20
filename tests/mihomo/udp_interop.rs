@@ -46,11 +46,12 @@ fn exchange(kind: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut relay = Mihomo::new(peer_root.path());
     let mut core = Mihomo::new(root.path());
-    let mut peer = state()?;
-    let mut s = state()?;
-    let (reserved, datagrams, port) = socket_pair()?;
+    let mut ports = FixturePorts::default();
+    let mut peer = ports.state()?;
+    let mut s = ports.state()?;
+    let (reserved, datagrams, port) = ports.pair(HOST)?;
     let (listener, node) = endpoints(kind, port)?;
-    let target = UdpSocket::bind((UDP_TARGET, 0))?;
+    let target = ports.udp(UDP_TARGET)?;
     let dest = target.local_addr()?.port();
     target.set_read_timeout(Some(Duration::from_secs(4)))?;
     peer.network.builtins = false;
@@ -64,9 +65,9 @@ fn exchange(kind: &str) -> Result<()> {
         .start(&peer)
         .map_err(|_| anyhow::anyhow!("relay startup failed"))?;
 
-    let local = UdpSocket::bind((HOST, 0))?;
+    let (_guard, local, _) = ports.pair(HOST)?;
     let addr = local.local_addr()?;
-    let client = UdpSocket::bind((HOST, 0))?;
+    let client = ports.udp(HOST)?;
     client.set_read_timeout(Some(Duration::from_secs(4)))?;
     s.network.builtins = false;
     s.profiles[0].yaml = json!({"proxies":[node],"rules":["MATCH,REJECT"]})

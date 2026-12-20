@@ -6,7 +6,9 @@ Each forward sends TCP, UDP or both to one fixed host and port. JetClash listens
 2. Leave the policy blank (**Follow rules**) to use the current routing mode and its rules. To pin a route, choose a node or group defined inline in the profile. Before switching profiles, make sure the new profile has that policy or pause the forward first.
 3. Save, review the destination and enable the entry. New and restored entries start paused. With the core running, point your application at `127.0.0.1` and the local port. Pause the entry to stop forwarding.
 
-Saving changes or hot reloading the core may interrupt existing sessions. JetClash pauses forwarding while it saves a routing mode or node change. If saving fails, it discards queued traffic and reopens the listeners only after restoring the previous route. Node choices saved in JetClash belong to one profile, even if other profiles use the same group name.
+Saving changes or hot reloading the core may interrupt existing sessions. JetClash pauses forwarding while it saves a routing mode or node change. If saving fails, it discards queued traffic and resumes forwarding only after restoring the previous route. Node choices saved in JetClash belong to one profile, even if other profiles use the same group name.
+
+During a hot reload, JetClash keeps the original UDP ports reserved until the change is saved. Datagrams sent during a switch can be dropped. A full core restart releases the ports. If another app takes one, free the port or choose a different one before restarting.
 
 ## Choosing a UDP proxy
 
@@ -38,6 +40,7 @@ Cleanup is best effort. An unusually long dial, an unavailable controller, or a 
 ## If activation fails
 
 - Choose a port free of other listeners, including JetClash proxy, DNS, controller and forwarding ports. For TCP/UDP, both transports must be available.
+- If a local app continuously sends UDP traffic during a change, stop sending, then try again. JetClash can refuse to activate a forward if it cannot clear the old queue.
 - Avoid loops. JetClash rejects direct references to its own listeners via `localhost` or a loopback IP. Validation does no DNS lookups. Mihomo resolves domain names at runtime, so check that changing DNS records cannot route traffic back to a listener.
 - Pause active forwards before using advanced `inbounds` or `tunnels`, allowing sniffing to override the destination, or starting an exclusive service session.
 
