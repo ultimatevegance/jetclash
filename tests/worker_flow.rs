@@ -25,6 +25,17 @@ use std::{
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[path = "worker_flow/dns.rs"]
+mod dns;
+#[path = "worker_flow/global.rs"]
+mod global;
+#[path = "worker_flow/impact.rs"]
+mod impact;
+#[path = "worker_flow/impact_variants.rs"]
+mod impact_variants;
+#[path = "worker_flow/rapid.rs"]
+mod rapid;
+
 const HOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const LIMIT: Duration = Duration::from_secs(20);
 const TOKEN: &str = "synthetic-private-query";
@@ -140,6 +151,7 @@ struct Session {
     memory: Option<u64>,
     group_reads: usize,
     rules: Vec<usize>,
+    impacts: HashMap<u64, Arc<jetclash::worker::RuleImpact>>,
     providers: usize,
     progress: Vec<(bool, usize, usize, Vec<String>)>,
     updates: Vec<(Uuid, bool)>,
@@ -184,6 +196,7 @@ impl Session {
             memory: None,
             group_reads: 0,
             rules: vec![],
+            impacts: HashMap::new(),
             providers: 0,
             progress: vec![],
             updates: vec![],
@@ -253,6 +266,9 @@ impl Session {
                     self.memory = live.memory;
                 }
                 Ok(Event::Rules(rows)) => self.rules.push(rows.len()),
+                Ok(Event::RuleImpact(ticket, impact)) => {
+                    assert!(self.impacts.insert(ticket, impact).is_none());
+                }
                 Ok(Event::Providers(_)) => self.providers += 1,
                 Ok(Event::ProviderProgress {
                     rules,
@@ -730,14 +746,30 @@ fn provider_route_change_cancels_held_request_and_all_remaining_names() -> Resul
         previous: Box::new(w.state.active().clone()),
         profile: Box::new(profile),
     })?;
+    let before = impact::preview(&mut w)?;
     let ticket = w.client.send(Command::UpdateProviders(
         vec!["First".into(), "Second".into()],
         true,
     ))?;
     let held = first.request()?;
+    assert!(
+        !before.current(&w.state, &w.core),
+        "a provider PUT must revoke the preview"
+    );
+    w.rejected(Command::ApplyImpact(before))?;
+    w.rejected(Command::PreviewImpact(
+        impact::proposal(&w)?,
+        Arc::default(),
+    ))?;
     w.rejected(Command::UpdateProvider("First".into(), true))?;
     w.run(Command::Mode(Mode::Global))?;
     assert!(w.finish(ticket)?.unwrap_err().contains("cancelled"));
+    // Cancelling a batch does not close the first in-flight controller PUT.
+    w.run(Command::Mode(Mode::Rule))?;
+    w.rejected(Command::PreviewImpact(
+        impact::proposal(&w)?,
+        Arc::default(),
+    ))?;
     respond(held, 200, "payload: ['after.invalid']\n", 0)?;
     w.samples.clear();
     w.until("samples after cancellation", |s| s.samples.len() >= 2)?;
@@ -747,6 +779,7 @@ fn provider_route_change_cancels_held_request_and_all_remaining_names() -> Resul
         std::io::ErrorKind::WouldBlock
     );
     assert!(!w.done.contains_key(&ticket));
+    impact::preview(&mut w)?;
     w.reopen()?;
     Ok(())
 }

@@ -77,6 +77,8 @@ class NativeTests(unittest.TestCase):
             "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails",
             "runtime::mihomo::tests::udp_staging_conflict_preserves_the_first_live_flow",
             "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits",
+            "runtime::mihomo::routing::tests::nested_selection_commits_once_and_restores_dashboard_choices",
+            "runtime::mihomo::dns::tests::listener_changes_replace_the_child_and_failed_saves_restore_both_sockets",
         ]
         with patch("subprocess.run") as run:
             for missing in names:
