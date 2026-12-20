@@ -98,8 +98,16 @@ fn client(ch: &mut Channel) -> Result<()> {
                     send(ch, &format!("active {pid}"))?;
                     expect(ch, "interrupted")
                 }
-                Proof::Release => {
+                Proof::Missing => {
                     send(ch, "blocked")?;
+                    expect(ch, "missing")
+                }
+                Proof::Mismatched => {
+                    send(ch, "still blocked")?;
+                    expect(ch, "mismatched")
+                }
+                Proof::Release => {
+                    send(ch, "still blocked")?;
                     expect(ch, "unlocked")
                 }
             })?;
@@ -207,6 +215,55 @@ fn running(install: &Installation) -> Result<u32> {
     Ok(pid)
 }
 
+/// Park the original Commit record on the same VM volume, outside the
+/// recovery scan. Do not synthesize a replacement for the real grant.
+fn challenge_record(install: &Installation, ch: &mut Channel, record: &Path) -> Result<()> {
+    use std::io::Write;
+    crate::runner::guard("Windows")?;
+    ensure!(matches!(adapter::selected(), Some(("adapter", _))));
+    let directory = record.parent().context(INVALID)?;
+    identity::private_directory(directory)?;
+    ensure!(directory.parent() == Some(identity::private_root()?.as_path()));
+    let original = fs::read(record)?;
+    let mut other: serde_json::Value = serde_json::from_slice(&original)?;
+    ensure!(serde_json::to_vec(&other)? == original);
+    let arrival = other[2]["arrived"].as_u64().context(INVALID)?;
+    ensure!(arrival > 1);
+    other[2]["arrived"] = (arrival - 1).into();
+    let mismatch = serde_json::to_vec(&other)?;
+    let parked = install
+        .root
+        .join(format!(".test-{}", uuid::Uuid::new_v4().simple()));
+    ensure!(!parked.try_exists()?);
+    fs::rename(record, &parked)?;
+    let rejected = (|| -> Result<()> {
+        identity::private_file(&File::open(&parked)?)?;
+        send(ch, "missing")?;
+        expect(ch, "still blocked")?;
+        ensure!(!record.try_exists()?);
+        let mut file = File::create_new(record)?;
+        identity::private_file(&file)?;
+        file.write_all(&mismatch)?;
+        file.sync_all()?;
+        drop(file);
+        send(ch, "mismatched")?;
+        expect(ch, "still blocked")?;
+        ensure!(fs::read(record)? == mismatch);
+        for name in ["device.json", "network.pending", "wfp.pending", "wfp.json"] {
+            identity::private_file(&File::open(directory.join(name))?)?;
+        }
+        Ok(())
+    })();
+    ensure!(fs::read(&parked)? == original);
+    if record.try_exists()? {
+        ensure!(fs::read(record)? == mismatch);
+    }
+    fs::rename(parked, record)?;
+    identity::private_file(&File::open(record)?)?;
+    ensure!(fs::read(record)? == original);
+    rejected
+}
+
 fn interrupt(
     install: &Installation,
     ch: &mut Channel,
@@ -305,6 +362,8 @@ fn interrupt(
         ensure!(running(install)? == server && File::open(&record).is_err());
         drop(file);
         identity::private_file(&File::open(&record)?)?;
+        challenge_record(install, ch, &record)?;
+        ensure!(running(install)? == server);
         send(ch, "unlocked")?;
     }
     expect(ch, "recovered").inspect_err(|_| {
@@ -451,6 +510,9 @@ fn installed_service() -> Result<()> {
                 ensure!(running(&install)? == server && fs::read_dir(&data)?.count() == 1);
                 println!(
                     "PASS: unreadable Wintun proof blocked cleanup and maintenance until explicit retry"
+                );
+                println!(
+                    "PASS: missing and mismatched Wintun proof preserved the device and blocked new sessions"
                 );
             }
         }

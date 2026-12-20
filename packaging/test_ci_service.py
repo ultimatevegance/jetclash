@@ -78,10 +78,12 @@ class ServiceFixtureTests(unittest.TestCase):
                         [], 0, stdout="\n".join(reports + [line]).replace(scope, other)))
                 with patch("sys.platform", "win32"):
                     withheld = "PASS: unreadable Wintun proof blocked cleanup and maintenance until explicit retry"
-                    for count in range(3):
-                        output = "\n".join(reports + [withheld] * count + [line])
+                    missing = "PASS: missing and mismatched Wintun proof preserved the device and blocked new sessions"
+                    for extras in ([], [withheld], [missing], [withheld, missing],
+                                   [withheld, missing, missing], [withheld, withheld, missing]):
+                        output = "\n".join(reports + extras + [line])
                         result = subprocess.CompletedProcess([], 0, stdout=output)
-                        if count == int(scope == "adapter"):
+                        if extras == ([withheld, missing] if scope == "adapter" else []):
                             S["check_result"](result)
                         else:
                             with self.assertRaisesRegex(ValueError, "Wintun recovery"):

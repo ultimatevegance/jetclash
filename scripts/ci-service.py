@@ -156,9 +156,10 @@ def check_result(result, generation=None):
         ]
         if sorted(line for line in lines if "TCP/UDP loopback" in line) != sorted(expected):
             raise ValueError(f"Incomplete {scope} results: application traffic")
-        report = "PASS: unreadable Wintun proof blocked cleanup and maintenance until explicit retry"
-        if lines.count(report) != int(sys.platform == "win32" and scope == "adapter"):
-            raise ValueError(f"Incomplete {scope} results: Wintun recovery")
+        for report in ("unreadable Wintun proof blocked cleanup and maintenance until explicit retry",
+                       "missing and mismatched Wintun proof preserved the device and blocked new sessions"):
+            if lines.count("PASS: " + report) != int(sys.platform == "win32" and scope == "adapter"):
+                raise ValueError(f"Incomplete {scope} results: Wintun recovery")
 
 
 def baseline(mac):

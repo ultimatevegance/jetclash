@@ -157,6 +157,8 @@ pub(crate) const LOSSES: [Loss; 2] = [Loss::Core, Loss::Service];
 #[cfg(windows)]
 pub(crate) enum Proof {
     HoldAndStopCore(u32),
+    Missing,
+    Mismatched,
     Release,
 }
 
@@ -186,9 +188,31 @@ pub(crate) fn unavailable_proof(mut step: impl FnMut(Proof) -> Result<()>) -> Re
             ensure!(Instant::now() < end, "Missing unplugged test device");
             std::thread::sleep(Duration::from_millis(80));
         }
-        ensure!(crate::status() == Status::Busy && session.retry_cleanup().is_err());
-        blocked(root, true)?;
-        ensure!(network::unplugged(&policy)? == device);
+        // The first retry sees a sharing violation. The second has no
+        // Commit record, so only the final OS absence check can rule out
+        // success. The third sees valid JSON for a different arrival.
+        for change in [None, Some(Proof::Missing), Some(Proof::Mismatched)] {
+            if let Some(change) = change {
+                step(change)?;
+            }
+            ensure!(crate::status() == Status::Busy && session.retry_cleanup().is_err());
+            blocked(root, true)?;
+            ensure!(network::unplugged(&policy)? == device);
+            ensure!(network::check_device(&policy, false).is_err());
+            // Exercise service admission independently of the desktop
+            // recovery file. A missing local file must not reopen the slot.
+            let broker = crate::windows::Broker::new(&policy)?;
+            let mut ch =
+                crate::hosted::wire::Channel::new(broker.connect()?, Duration::from_secs(5));
+            crate::hosted::wire::write(
+                &mut ch,
+                &crate::hosted::wire::Request::Start {
+                    document: doc.clone(),
+                },
+                crate::hosted::wire::CONFIG_LIMIT,
+            )?;
+            ensure!(ch.reply()? == crate::hosted::wire::Reply::Denied);
+        }
         step(Proof::Release)?;
         // Lock release alone does not clear either journal or re-enable
         // admission. A fresh, explicit audit must remove this very device.
