@@ -155,8 +155,65 @@ fn isolated_js_name_console_and_host_boundaries() {
 }
 
 #[test]
+fn reality_short_ids_survive_merge_and_sequence_edits() {
+    for edits in [
+        Enhancement {
+            merge: "PrOxIeS: [{name: A, reality-opts: {short-id: 1234e123}}, {name: B, reality-opts: {short-id: 0012}}]".into(),
+            ..Default::default()
+        },
+        Enhancement {
+            merge: "proxies: [{name: A, reality-opts: {short-id: 1234e123}}, {name: B, reality-opts: {short-id: 0012}}]\nappend: [{reality-opts: {short-id: 12}}]".into(),
+            ..Default::default()
+        },
+        Enhancement {
+            proxies: "append: [{name: B, reality-opts: {short-id: 0012}}]\nprepend: [{name: A, reality-opts: {short-id: 1234e123}}]".into(),
+            ..Default::default()
+        },
+    ] {
+        let result = local(json!({}), edits).unwrap();
+        let yaml = serde_saphyr::to_string(&result).unwrap();
+        let decoded: Value = serde_saphyr::from_str(&yaml).unwrap();
+        assert_eq!(decoded["proxies"][0]["reality-opts"]["short-id"], "1234e123");
+        assert_eq!(decoded["proxies"][1]["reality-opts"]["short-id"], "0012");
+        if let Some(append) = decoded.get("append") {
+            assert_eq!(append[0]["reality-opts"]["short-id"], 12);
+        }
+    }
+}
+
+#[test]
+fn reality_ids_do_not_depend_on_edit_order_or_sibling_shape() {
+    for (first, second) in [("prepend", "append"), ("append", "prepend")] {
+        let edits = Enhancement {
+            proxies: format!(
+                "'{first}': [plain, {{name: A, reality-opts: &opts {{short-id: 0012}}}}]\n{second}: [{{name: B, reality-opts: {{<<: *opts}}}}, {{reality-opts: false}}]"
+            ),
+            ..Default::default()
+        };
+        let output = local(json!({}), edits).unwrap();
+        let (a, b) = if first == "prepend" { (1, 2) } else { (3, 0) };
+        for i in [a, b] {
+            assert_eq!(output["proxies"][i]["reality-opts"]["short-id"], "0012");
+        }
+    }
+}
+
+#[test]
 fn invalid_inputs_and_errors_never_echo_details() {
     for edits in [
+        Enhancement {
+            merge: "proxies: [{reality-opts: {short-id: &id 12e999}}]\nsensitive: *id".into(),
+            ..Default::default()
+        },
+        Enhancement {
+            proxies: "append: [{name: sensitive, reality-opts: {short-id: 0012, short-id: 1234}}]"
+                .into(),
+            ..Default::default()
+        },
+        Enhancement {
+            merge: "proxies: [{name: sensitive, reality-opts: {short-id: *missing}}]".into(),
+            ..Default::default()
+        },
         Enhancement {
             merge: "password: [sensitive".into(),
             ..Default::default()

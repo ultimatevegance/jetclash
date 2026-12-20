@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod chain;
+#[path = "../../subscription/src/profile_yaml.rs"]
+mod profile_yaml;
 mod script;
 mod sequence;
 
@@ -76,7 +78,7 @@ pub fn apply_with_options(
         .flatten();
     for (scope, edits) in [("global", global), ("profile", local)] {
         if !blank_yaml(&edits.merge) {
-            let patch = yaml(&edits.merge)
+            let patch = yaml(&edits.merge, "merge")
                 .and_then(lowercase)
                 .with_context(|| format!("{scope} merge"))?;
             merge(&mut config, patch);
@@ -186,9 +188,14 @@ fn blank_yaml(text: &str) -> bool {
         .all(|line| line.is_empty() || line.starts_with('#'))
 }
 
-fn yaml(text: &str) -> Result<Value> {
+fn yaml(text: &str, kind: &str) -> Result<Value> {
     ensure!(text.len() <= 10 * 1024 * 1024, "YAML size limit exceeded");
-    serde_saphyr::from_str(text).map_err(|_| anyhow!("invalid enhancement YAML"))
+    match kind {
+        "merge" => profile_yaml::decode::<false>(text, Default::default()),
+        "proxies" => profile_yaml::decode::<true>(text, Default::default()),
+        _ => serde_saphyr::from_str(text),
+    }
+    .map_err(|_| anyhow!("invalid enhancement YAML"))
 }
 
 fn merge(base: &mut Value, patch: Value) {

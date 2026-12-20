@@ -28,7 +28,7 @@ pub(super) fn edit(config: &mut Value, edits: &Enhancement, materialize: bool) -
             }
             Edits::default()
         } else {
-            let value = yaml(text).context(key)?;
+            let value = yaml(text, key).context(key)?;
             ensure!(value.is_object(), "{key} edits must be a mapping");
             serde_json::from_value(value).map_err(|_| anyhow!("invalid {key} edits"))?
         };
