@@ -15,11 +15,13 @@ REPO = "ultimatevegance/jetclash"
 # Publication is paused. Set one exact, newly approved ref together with the
 # workflow's tag filter after verifying the TUN lifecycle on the release builds.
 RELEASE_REF = None
+WITHDRAWN = frozenset({"v0.0.1"})
 GROUPS = {
     "aarch64-apple-darwin": {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip"},
     "x86_64-apple-darwin": {"JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip"},
     "x86_64-pc-windows-msvc": {"JetClash-windows-x86_64.zip"},
-    "x86_64-unknown-linux-gnu": {"JetClash-linux-x86_64.zip", "JetClash-engine-sources.tar.gz"},
+    "x86_64-unknown-linux-gnu": {"JetClash-linux-x86_64.zip", "JetClash-linux-amd64.deb",
+                                 "JetClash-engine-sources.tar.gz"},
 }
 ASSETS = set.union(*GROUPS.values())
 SUMS = "SHA256SUMS.txt"
@@ -34,6 +36,7 @@ def version_tag(manifest, ref):
     tag = "v" + tomllib.loads(manifest)["package"]["version"]
     require(re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag),
             "Expected numeric vN.N.N")
+    require(tag not in WITHDRAWN, "Withdrawn version")
     if ref.startswith("refs/tags/"):
         require(ref == f"refs/tags/{tag}", "Tag does not match Cargo.toml")
     return tag
@@ -148,7 +151,9 @@ def check_draft(draft, tag, expected):
 
 def publish(folder):
     ref, sha = os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"]
-    require(RELEASE_REF is not None and os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_EVENT_NAME"] == "push"
+    require(RELEASE_REF is not None and ref.startswith("refs/tags/")
+            and ref.removeprefix("refs/tags/") not in WITHDRAWN
+            and os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_EVENT_NAME"] == "push"
             and ref == RELEASE_REF and re.fullmatch("[0-9a-f]{40}", sha),
             "Publication requires a JetClash tag push")
     require(verify(folder, ASSETS) == os.environ["MANIFEST_SHA256"], "Manifest changed in transit")

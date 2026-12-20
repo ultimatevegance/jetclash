@@ -4,6 +4,7 @@ import gzip
 import io
 import ipaddress
 from pathlib import Path
+import re
 import runpy
 import socket
 import ssl
@@ -116,15 +117,14 @@ class PreparationTests(unittest.TestCase):
 
     def test_release_pins_are_consistent(self):
         root = Path(__file__).resolve().parents[1]
-        for path in ("crates/updates/src/lib.rs", "crates/service/src/lib.rs",
-                     "crates/service/src/session.rs", "packaging/NOTICES.md", "engines/README.md"):
+        for path in ("crates/updates/src/lib.rs", "packaging/NOTICES.md", "engines/README.md"):
             self.assertIn(module["STABLE"], (root / path).read_text(), path)
-        service = (root / "crates/service/src/session.rs").read_text()
+        runtime = (root / "src/runtime/update.rs").read_text()
         for target, (_, payload) in module["MIHOMO_SHA"].items():
-            if "windows" not in target:
-                cpu = target.split("-")[0]
-                os = "macos" if "darwin" in target else "linux"
-                self.assertIn(f'("{os}", "{cpu}") => "{payload}"', service, target)
+            cpu = target.split("-")[0]
+            system = "macos" if "darwin" in target else "windows" if "windows" in target else "linux"
+            arm = re.escape(f'("{system}", "{cpu}") =>')
+            self.assertRegex(runtime, arm + r'\s*(?:\{\s*)?"' + payload + '"', target)
 
     def test_bundled_license_pins(self):
         for name, digest in module["LICENSES"].items():

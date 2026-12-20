@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 
@@ -47,7 +48,8 @@ def locked_paths():
     # Only direct local packages, excluding nested benchmark/oracle projects.
     deps = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["dependencies"]
     paths = sorted(d["path"] for d in deps.values() if isinstance(d, dict) and "path" in d)
-    if len(set(paths)) != 8 or len(paths) != 8:
+    if paths != [f"crates/{name}" for name in (
+            "backup", "desktop", "diagnostics", "enhance", "i18n", "subscription", "tun", "updates")]:
         raise ValueError("Review independent package coverage")
     for path in [".", *paths]:
         lock = ROOT / path / "Cargo.lock"
@@ -67,18 +69,49 @@ def crates():
                        check=True)
 
 
-def real_core():
-    names = [
-        "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure",
-        "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored",
-        "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails",
-        "runtime::mihomo::tests::udp_staging_conflict_preserves_the_first_live_flow",
-        "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits",
-        "runtime::mihomo::routing::tests::nested_selection_commits_once_and_restores_dashboard_choices",
-        "runtime::mihomo::dns::tests::listener_changes_replace_the_child_and_failed_saves_restore_both_sockets",
-    ]
+def tun_native():
+    """Exercise package-only native code without installing or authorizing anything."""
+    source = ROOT / "crates/tun/native"
+    with tempfile.TemporaryDirectory() as tmp:
+        if sys.platform == "darwin":
+            binary = Path(tmp) / "tun-tests"
+            cmd = ["xcrun", "clang", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-fblocks"]
+            subprocess.run([*cmd, "-mmacosx-version-min=13.0", "-fsyntax-only", "daemon.m"],
+                           cwd=source / "macos", check=True)
+            subprocess.run([*cmd, "-mmacosx-version-min=10.15", "-DJC_TEST_OLD_SDK",
+                            "-fsyntax-only", "client.m"], cwd=source / "macos", check=True)
+            subprocess.run([*cmd, "-mmacosx-version-min=10.15", "tests.m", "client.m",
+                            "-framework", "Foundation", "-framework", "Security",
+                            "-framework", "ServiceManagement", "-o", binary],
+                           cwd=source / "macos", check=True)
+            subprocess.run([binary], cwd=source / "macos", check=True)
+            snapshots = Path(tmp) / "network-tests"
+            subprocess.run([*cmd, "-mmacosx-version-min=13.0", "network-tests.m",
+                            "-framework", "Foundation", "-framework", "SystemConfiguration",
+                            "-o", snapshots], cwd=source / "macos", check=True)
+            subprocess.run([snapshots], cwd=source / "macos", check=True, timeout=15)
+            transport = Path(tmp) / "xpc-tests"
+            subprocess.run([*cmd, "-mmacosx-version-min=13.0", "xpc-tests.m",
+                            "-framework", "Foundation", "-framework", "Security",
+                            "-framework", "ServiceManagement", "-o", transport],
+                           cwd=source / "macos", check=True)
+            # Use a temporary test identity even on Intel. Only anonymous,
+            # process-local endpoints; this executable cannot register a job.
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier",
+                            "app.justus.JetClash.tests", transport], check=True)
+            subprocess.run([transport], cwd=source / "macos", check=True, timeout=30)
+        elif sys.platform == "linux":
+            program = source / "linux/authorize.rs"
+            subprocess.run(["rustfmt", "--edition=2024", "--check", program], check=True)
+            subprocess.run(["rustc", "--edition=2024", "-Dwarnings", program,
+                            "-o", Path(tmp) / "jetclash-tun-authorize"], check=True)
+        else:
+            raise ValueError("Unsupported native TUN test host")
+
+
+def ignored_tests(args, names):
     # libtest exits successfully even when an exact filter selects zero tests.
-    command = ["cargo", "test", "--locked", "--all-features", "--lib", "--",
+    command = ["cargo", "test", "--locked", "--all-features", *args, "--",
                "--ignored", "--exact", *names, "--test-threads=1", "--format=pretty", "--color=never"]
     result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True,
                             encoding="utf-8", errors="replace")
@@ -88,9 +121,45 @@ def real_core():
             raise ValueError(f"Missing successful ignored test: {name}")
 
 
+def service_core():
+    """No installer, service registration, adapter, firewall or network changes."""
+    if sys.platform == "darwin":
+        names = [
+            "isolated::a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload",
+            "isolated::another_owners_listener_never_completes_a_partial_start",
+            "isolated::disabled_start_private_relay_reload_and_stop",
+            "isolated::inherited_lock_and_crash_journal_outlive_the_original_supervisor",
+            "isolated::partial_reload_revokes_the_session_even_after_http_success",
+        ]
+    elif sys.platform == "win32":
+        names = ["windows::child::tests::suspended_child_inherits_the_lock_and_dies_with_the_job"]
+    else:
+        raise ValueError("No service-owned core on this host")
+    ignored_tests(["--manifest-path", "crates/tun/Cargo.toml", "--target-dir", "target",
+                   "--bin", "jetclash-service"], names)
+
+
+def real_core():
+    names = [
+        "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure",
+        "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored",
+        "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails",
+        "runtime::mihomo::tests::udp_staging_conflict_preserves_the_first_live_flow",
+        "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits",
+        "runtime::mihomo::routing::tests::nested_selection_commits_once_and_restores_dashboard_choices",
+        "runtime::mihomo::dns::tests::listener_changes_replace_the_child_and_failed_saves_restore_both_sockets",
+        "runtime::mihomo::tunnel::tests::failed_tun_preparation_and_handoff_preserve_proxy_and_live_route",
+        "runtime::mihomo::tunnel::tests::missing_cleanup_receipts_survive_process_exit_and_rollback",
+        "runtime::mihomo::tunnel::tests::unknown_and_unapproved_tun_can_always_be_revoked",
+    ]
+    if sys.platform in ("darwin", "win32"):
+        names.append("runtime::mihomo::providers::tests::snapshot_reload_preserves_live_choices_or_restores_the_previous_plan")
+    ignored_tests(["--lib"], names)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["setup", "crates", "real_core", "mac-headers"],
+    parser.add_argument("task", choices=["setup", "crates", "real_core", "service-core", "mac-headers", "tun-native"],
                         help="mac-headers prepares GPUI Metal headers for local macOS builds")
     task = parser.parse_args().task
     os.chdir(ROOT)
@@ -110,6 +179,10 @@ def main():
             mac_headers(target)
     elif task == "crates":
         crates()
+    elif task == "tun-native":
+        tun_native()
+    elif task == "service-core":
+        service_core()
     else:
         real_core()
 

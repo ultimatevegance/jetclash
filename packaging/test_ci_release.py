@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 R = runpy.run_path(str(ROOT / "scripts/release-assets.py"))
-TAG = "v0.0.1"
+TAG = "v0.1.0"
 SHA = "a" * 40
-CARGO = '[package]\nversion="0.0.1"\n'
+CARGO = f'[package]\nversion="{TAG[1:]}"\n'
 
 
 class NativeTests(unittest.TestCase):
@@ -80,7 +80,23 @@ class NativeTests(unittest.TestCase):
             "runtime::mihomo::routing::tests::nested_selection_commits_once_and_restores_dashboard_choices",
             "runtime::mihomo::dns::tests::listener_changes_replace_the_child_and_failed_saves_restore_both_sockets",
         ]
-        with patch("subprocess.run") as run:
+        tun_names = [
+            "runtime::mihomo::tunnel::tests::failed_tun_preparation_and_handoff_preserve_proxy_and_live_route",
+            "runtime::mihomo::tunnel::tests::missing_cleanup_receipts_survive_process_exit_and_rollback",
+            "runtime::mihomo::tunnel::tests::unknown_and_unapproved_tun_can_always_be_revoked",
+        ]
+        names.extend(tun_names)
+        snapshot = "runtime::mihomo::providers::tests::snapshot_reload_preserves_live_choices_or_restores_the_previous_plan"
+        for host in ["darwin", "win32"]:
+            with patch("subprocess.run") as run, patch("sys.platform", host):
+                run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names)
+                with self.assertRaisesRegex(ValueError, snapshot):
+                    native["real_core"]()
+                run.return_value.stdout += f"test {snapshot} ... ok\n"
+                native["real_core"]()
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--exact") + 1:args.index("--test-threads=1")], [*names,snapshot])
+        with patch("subprocess.run") as run, patch("sys.platform", "linux"):
             for missing in names:
                 run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names if n != missing)
                 with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
@@ -92,6 +108,33 @@ class NativeTests(unittest.TestCase):
             for flag in ("--ignored", "--lib", "--locked", "--all-features"):
                 self.assertIn(flag, args)
             self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_service_core_requires_platform_specific_isolated_cases(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        for platform, cases in [
+            ("darwin", ["isolated::a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload",
+                        "isolated::another_owners_listener_never_completes_a_partial_start",
+                        "isolated::disabled_start_private_relay_reload_and_stop",
+                        "isolated::inherited_lock_and_crash_journal_outlive_the_original_supervisor",
+                        "isolated::partial_reload_revokes_the_session_even_after_http_success"]),
+            ("win32", ["windows::child::tests::suspended_child_inherits_the_lock_and_dies_with_the_job"]),
+        ]:
+            with self.subTest(platform=platform), patch("sys.platform", platform), patch("subprocess.run") as run:
+                for missing in cases:
+                    run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in cases if n != missing)
+                    with self.assertRaisesRegex(ValueError, missing):
+                        native["service_core"]()
+                run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in cases)
+                native["service_core"]()
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--exact") + 1:args.index("--test-threads=1")], cases)
+                self.assertEqual(args[args.index("--bin") + 1], "jetclash-service")
+                self.assertEqual(args[args.index("--manifest-path") + 1], "crates/tun/Cargo.toml")
+                self.assertTrue(run.call_args.kwargs["check"])
+        with patch("sys.platform", "linux"), patch("subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "No service-owned core"):
+                native["service_core"]()
+            run.assert_not_called()
 
     def test_notice_inputs_use_selected_upstream_cache(self):
         notices = runpy.run_path(str(ROOT / "scripts/dependency-notices.py"))
@@ -119,7 +162,7 @@ class NativeTests(unittest.TestCase):
         with patch("subprocess.run") as run:
             native["crates"]()
         commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(len(commands), 24)
+        self.assertEqual(len(commands), 24)  # Eight independent crates, including jetclash-tun.
         for action in ("fmt", "test", "clippy"):
             selected = [args for args in commands if args[1] == action]
             self.assertEqual({args[args.index("--manifest-path") + 1] for args in selected},
@@ -202,7 +245,7 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 R["version_tag"](CARGO, "refs/tags/" + bad)
         with self.assertRaises(ValueError):
-            R["version_tag"](CARGO.replace("0.0.1", "0.0.1+dev"), "refs/heads/main")
+            R["version_tag"](CARGO.replace(TAG[1:], TAG[1:] + "+dev"), "refs/heads/main")
 
     def test_other_tag_cannot_publish_even_with_matching_manifest(self):
         self.assemble()
@@ -215,9 +258,12 @@ class ReleaseTests(unittest.TestCase):
     def test_withdrawn_release_cannot_be_republished(self):
         self.assemble()
         os.environ["GITHUB_REF"] = "refs/tags/v0.0.1"
-        with patch.dict(R["publish"].__globals__, RELEASE_REF=R["RELEASE_REF"]):
-            with self.assertRaisesRegex(ValueError, "tag push"):
-                R["publish"](self.folder)
+        for configured in [None, R["RELEASE_REF"], os.environ["GITHUB_REF"]]:
+            with patch.dict(R["publish"].__globals__, RELEASE_REF=configured):
+                with self.assertRaisesRegex(ValueError, "tag push"):
+                    R["publish"](self.folder)
+        with self.assertRaisesRegex(ValueError, "Withdrawn"):
+            R["version_tag"]('[package]\nversion="0.0.1"\n', "refs/heads/main")
         self.assertFalse(self.calls)
 
     def test_publisher_drift_fails_before_draft(self):
@@ -229,17 +275,23 @@ class ReleaseTests(unittest.TestCase):
 
     def test_draft_then_publish(self):
         self.assemble()
-        self.assertEqual(len(list(self.folder.iterdir())), 8)
+        self.assertEqual(len(list(self.folder.iterdir())), 9)
+        self.assertIn("JetClash-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
         for path in self.folder.iterdir():
             if path.name != R["SUMS"]:
                 self.assertEqual(path.read_bytes(), b"\x00\xff\r\n" + path.name.encode())
         R["publish"](self.folder)
-        self.assertEqual(len(self.draft["assets"]), 8)
+        self.assertEqual(len(self.draft["assets"]), 9)
         self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
 
     def test_corrupt_native_upload(self):
         next(self.incoming.rglob("*.zip")).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.assemble()
+
+    def test_missing_debian_package_blocks_assembly(self):
+        next(self.incoming.rglob("*.deb")).unlink()
+        with self.assertRaisesRegex(ValueError, "missing release files"):
             self.assemble()
 
     def test_unexpected_asset(self):

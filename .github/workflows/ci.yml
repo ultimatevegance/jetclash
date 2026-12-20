@@ -5,8 +5,15 @@ on:
   push:
     branches: [main]
     # No tag builds until a new release passes the TUN lifecycle checks.
-  # Exercise every packaging step, including checksums, without publishing.
+  # Native package checks need no upload. Only "assemble" retains artifacts.
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Check only, build and verify locally on each runner, or also upload and assemble"
+        type: choice
+        required: true
+        default: check
+        options: [check, package, assemble]
 
 permissions:
   contents: read
@@ -39,7 +46,7 @@ jobs:
           python-version: '3.12'
       - id: publisher
         run: echo "sha256=$(sha256sum scripts/release-assets.py | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+      - if: github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble'
         run: python scripts/release-assets.py check
       - run: python scripts/check-locales.py
       - run: python scripts/check-site.py
@@ -64,7 +71,7 @@ jobs:
     timeout-minutes: 120
     env:
       NATIVE_TARGET: ${{ matrix.target }}
-      PACKAGE: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
+      PACKAGE: ${{ github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble' }}
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -125,13 +132,19 @@ jobs:
       - run: python scripts/ci-native.py setup
       - run: cargo fmt --all -- --check
       - run: python scripts/ci-native.py crates
+      - name: Native XPC, network snapshot and Linux helper fixtures
+        if: runner.os != 'Windows'
+        run: python scripts/ci-native.py tun-native
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
       - run: python scripts/prepare-engines.py --cache-dir .cache/upstream
       - run: python scripts/prepare-engines.py --verify
+      - name: Isolated service child lifecycle without registration or TUN
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: python scripts/ci-native.py service-core
       - name: Offline integration with pinned native Mihomo
         run: cargo test --locked --all-features --test worker_flow --test mihomo --test verify_install -- --ignored --test-threads=1
-      - name: Offline real_core rule library regression
+      - name: Offline real_core routing, rollback and TUN regressions
         run: python scripts/ci-native.py real_core
       - name: Free test artifacts before the separate release build
         if: env.PACKAGE == 'true'
@@ -140,19 +153,28 @@ jobs:
         run: python scripts/package-jetclash.py
       - if: env.PACKAGE == 'true'
         run: python scripts/verify-package.py
+      - name: Require a notarized TUN service for macOS release artifacts
+        if: github.ref_type == 'tag' && runner.os == 'macOS'
+        env:
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+        run: python scripts/verify-package.py --release --developer-id "$DEVELOPER_ID"
       - if: env.PACKAGE == 'true'
         run: python scripts/smoke-package.py
       - if: env.PACKAGE == 'true' && runner.os == 'macOS'
         run: python scripts/package-dmg.py
       - if: env.PACKAGE == 'true' && runner.os == 'Linux'
         run: |
+          python scripts/package-deb.py
+          python scripts/package-deb.py --verify
+          dpkg-deb --info dist/JetClash-linux-amd64.deb
+          dpkg-deb --contents dist/JetClash-linux-amd64.deb
           cargo fetch --locked
           python scripts/engine-sources.py --cache-dir .cache/upstream
           python scripts/dependency-notices.py --cache-dir .cache/upstream --check
       - if: env.PACKAGE == 'true'
         run: python scripts/release-assets.py stage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: env.PACKAGE == 'true'
+        if: github.ref_type == 'tag' || inputs.scope == 'assemble'
         with:
           name: native-${{ matrix.target }}
           path: staged/
@@ -162,7 +184,7 @@ jobs:
 
   assemble:
     needs: native
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    if: github.ref_type == 'tag' || inputs.scope == 'assemble'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:

@@ -19,6 +19,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "app.justus.JetClash"
+TUN_ID = APP_ID + ".tun"
+TUN_PLIST = TUN_ID + ".plist"
+DEVELOPER = re.compile(r"Developer ID Application: [^\r\n]+ \(([A-Z0-9]{10})\)")
 DATA = ("Country.mmdb", "geoip.dat", "geosite.dat")
 ENGINE_LICENSES = ("MIHOMO-LICENSE", "META-RULES-DAT-LICENSE")
 NOTICES = {
@@ -27,7 +30,9 @@ NOTICES = {
     "assets/phosphor/LICENSE": "assets/phosphor/LICENSE",
 }
 SYSTEMS = {"apple-darwin": "macos", "unknown-linux-gnu": "linux", "pc-windows-msvc": "windows"}
-SERVICE_PIN = "JETCLASH_PACKAGED_MIHOMO"
+CORE_PIN = "JETCLASH_PACKAGED_MIHOMO"
+SERVICE_PIN = "JETCLASH_PACKAGED_SERVICE"
+SERVICE = "jetclash-service"
 ICON_SIZES = (16, 32, 128, 256, 512)
 ICON_SHA256 = "b780ce40101089644cb12cf5141a515041c89af94af93033aebf7052fb69be70"
 
@@ -41,18 +46,26 @@ def host():
     return target, SYSTEMS[suffix], "arm64" if cpu == "aarch64" else cpu
 
 
-def build(debug, system, pin=None):
+def build(debug, system, pin=None, *, service=False, service_pin=None):
     cmd = ["cargo", "build", "--locked"]
     if not debug:
         cmd.append("--release")
-    cmd += ["--bin", "jetclash", "--message-format=json-render-diagnostics"]
+    name = SERVICE if service else "jetclash"
+    if service:
+        cmd += ["--manifest-path", "crates/tun/Cargo.toml", "--target-dir", "target"]
+    cmd += ["--bin", name, "--message-format=json-render-diagnostics"]
     binary = ROOT / "target" / ("debug" if debug else "release") / (
-        "jetclash.exe" if system == "windows" else "jetclash")
+        name + (".exe" if system == "windows" else ""))
     # Only accept an artifact from this invocation, including Cargo cache hits.
     env = os.environ.copy()
+    env.pop(CORE_PIN, None)
     env.pop(SERVICE_PIN, None)
+    if service and system == "macos":
+        env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
     if pin is not None:
-        env[SERVICE_PIN] = pin
+        env[CORE_PIN] = pin
+    if service_pin is not None:
+        env[SERVICE_PIN] = service_pin
     result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, check=True, env=env)
     for line in result.stdout.splitlines():
         event = json.loads(line)
@@ -147,6 +160,97 @@ def digest(path):
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
+def contains_pin(path, pin):
+    with path.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        return image.find(pin.encode("ascii")) >= 0
+
+
+def launch_plist(identity=None):
+    source = ROOT / "crates/tun/native/macos" / TUN_PLIST
+    if source.is_symlink() or not source.is_file():
+        raise ValueError("Invalid TUN launch plist source")
+    expected = {
+        "Label": TUN_ID,
+        "BundleProgram": f"Contents/MacOS/{SERVICE}",
+        "MachServices": {TUN_ID: True, TUN_ID + ".maintenance": True},
+        "SpawnConstraint": {"signing-identifier": TUN_ID, "team-identifier": "$(DEVELOPMENT_TEAM)"},
+    }
+    class UniqueKeys(dict):
+        def __setitem__(self, key, value):
+            if key in self:
+                raise ValueError("Duplicate TUN launch plist key")
+            super().__setitem__(key, value)
+
+    data = source.read_bytes()
+    if (plistlib.dumps(plistlib.loads(data, dict_type=UniqueKeys)) != plistlib.dumps(expected)
+            or data.count(b"$(DEVELOPMENT_TEAM)") != 1):
+        raise ValueError("Unexpected TUN launch plist")
+    match = DEVELOPER.fullmatch(identity) if identity else None
+    if identity and not match:
+        raise ValueError("Expected a full Developer ID Application identity")
+    # An ad-hoc build has no team and must never match a valid Team ID.
+    return data.replace(b"$(DEVELOPMENT_TEAM)", match[1].encode() if match else b"ADHOC")
+
+
+def embed_launch_plist(contents, identity):
+    plist = contents / "Library/LaunchDaemons" / TUN_PLIST
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(launch_plist(identity))
+    plist.chmod(0o644)
+    subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
+
+
+def signature(path, identifier, identity=None, *, allow_adhoc=False):
+    result = subprocess.run(["/usr/bin/codesign", "--display", "--verbose=4", path],
+                            check=True, stderr=subprocess.PIPE, text=True)
+    lines = result.stderr.splitlines()
+    if identifier and f"Identifier={identifier}" not in lines:
+        raise ValueError(f"Wrong signing identifier: {path}")
+    if allow_adhoc and not identity and "Signature=adhoc" in lines:
+        return None
+    authority = next((s[10:] for s in lines if s.startswith("Authority=")), "")
+    match = DEVELOPER.fullmatch(authority)
+    if (not match or (identity and authority != identity)
+            or f"TeamIdentifier={match[1]}" not in lines
+            or not any(re.search(r"\bflags=0x[0-9a-f]+\([^)]*\bruntime\b", s)
+                       for s in lines if s.startswith("CodeDirectory "))
+            or not any(s.startswith("Timestamp=") and re.search(r"[0-9]", s[10:])
+                       for s in lines)):
+        raise ValueError(f"Expected timestamped, hardened Developer ID signature: {path}")
+    # Display strings alone cannot establish Apple trust or certificate type.
+    requirement = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
+                   'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                   f'and certificate leaf[subject.OU] = "{match[1]}"')
+    if identifier:
+        requirement += f' and identifier "{identifier}"'
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, path],
+                   check=True)
+    entitlements = subprocess.run(["/usr/bin/codesign", "--display", "--entitlements", "-", path],
+                                  check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    if entitlements and plistlib.loads(entitlements):
+        # None of the three release executables requests any exception.
+        raise ValueError(f"Unexpected signing entitlements: {path}")
+    return authority
+
+
+def check_signatures(app, identity=None):
+    macos = app / "Contents/MacOS"
+    core, daemon = macos / "mihomo", macos / SERVICE
+    for path in (core, daemon, app):
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures", path],
+                       check=True)
+    signer = signature(app, APP_ID, identity, allow_adhoc=True)
+    nested = signature(daemon, TUN_ID, signer, allow_adhoc=True)
+    if nested != signer:
+        raise ValueError("Mismatched TUN signature")
+    if signer:
+        signature(core, None, signer)
+    launch = app / "Contents/Library/LaunchDaemons" / TUN_PLIST
+    if launch.read_bytes() != launch_plist(signer):
+        raise ValueError("TUN launch plist mismatch")
+    return signer
+
+
 def sign(app, core, identity, debug, upstream):
     signer = ["/usr/bin/codesign", "--force", "--sign", identity or "-"]
     signer += ["--options", "runtime", "--timestamp"] if identity else ["--timestamp=none"]
@@ -160,19 +264,27 @@ def sign(app, core, identity, debug, upstream):
     signed = digest(core)
     if preserve and signed != upstream:
         raise ValueError("Signature verification unexpectedly changed Mihomo")
+    # Re-signing changes the executable bytes. Build *both* consumers only
+    # after that operation, with the same upstream-to-packaged binding.
     pin = f"jetclash-mihomo:{upstream}:{signed}"
+    daemon = core.with_name(SERVICE)
+    copy(build(debug, "macos", pin, service=True), daemon, True)
+    subprocess.run([*signer, "--identifier", TUN_ID, daemon], check=True)
+    subprocess.run([*verify, daemon], check=True)
+    sealed_daemon = digest(daemon)
     executable = core.with_name("jetclash")
     copy(build(debug, "macos", pin), executable, True)
-    # Do not use --deep when signing: the service checks the exact core bytes.
+    # Do not use --deep when signing: the desktop checks the exact core bytes.
     subprocess.run([*signer, app], check=True)
-    subprocess.run([*verify, core], check=True)
-    subprocess.run([*verify, app], check=True)
+    check_signatures(app, identity)
+    if digest(daemon) != sealed_daemon:
+        raise ValueError("App signing unexpectedly changed the TUN daemon")
     if digest(core) != signed:
         raise ValueError("App signing unexpectedly changed the pinned Mihomo payload")
     # Check the sealed copy, including when Cargo reported a cached artifact.
-    with executable.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        if image.find(pin.encode("ascii")) < 0:
-            raise ValueError("JetClash lacks the matching exclusive service pin for Mihomo")
+    for consumer in (executable, daemon):
+        if not contains_pin(consumer, pin):
+            raise ValueError(f"{consumer.name} lacks the matching bundled core pin for Mihomo")
 
 
 def notices(resources):
@@ -206,9 +318,18 @@ def stage(work, debug, target, system, arch, identity):
         plist = app / "Contents/Info.plist"
         plist.write_bytes(plistlib.dumps(info_plist(version)))
         subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
+        embed_launch_plist(app / "Contents", identity)
         sign(app, core, identity, debug, upstream)
     else:
-        copy(build(debug, system), executable_dir / ("jetclash" + suffix), True)
+        service_pin = None
+        if system == "windows":
+            service = executable_dir / (SERVICE + suffix)
+            copy(build(debug, system, service=True), service, True)
+            service_pin = f"jetclash-service:{digest(service)}"
+        desktop = executable_dir / ("jetclash" + suffix)
+        copy(build(debug, system, service_pin=service_pin), desktop, True)
+        if service_pin and not contains_pin(desktop, service_pin):
+            raise ValueError("JetClash lacks the matching Windows service pin")
         copy(ROOT / "assets/mark.svg", resources / "JetClash.svg")
     return app
 
@@ -276,7 +397,7 @@ def main():
         return
     target, system, arch = host()
     if args.developer_id is not None and (
-            system != "macos" or not args.developer_id.startswith("Developer ID Application: ")):
+            system != "macos" or not DEVELOPER.fullmatch(args.developer_id)):
         parser.error("--developer-id requires macOS and a full Developer ID Application: … name")
     if not (ROOT / "assets/mark.svg").is_file():
         parser.error("missing assets/mark.svg")

@@ -52,7 +52,13 @@ class VerificationTests(unittest.TestCase):
         self.core.write_bytes(b"signed core")
         upstream = V["ENGINE"]["MIHOMO_SHA"][self.args[-1]][1]
         self.exe.write_text(f"jetclash-mihomo:{upstream}:{PKG['digest'](self.core)}")
-        for binary in (self.core, self.exe):
+        self.daemon = self.core.with_name("jetclash-service")
+        self.daemon.write_bytes(b"daemon:" + self.exe.read_bytes())
+        self.launch = self.contents / "Library/LaunchDaemons" / PKG["TUN_PLIST"]
+        self.launch.parent.mkdir(parents=True)
+        self.launch.write_bytes(PKG["launch_plist"]())
+        self.launch.chmod(0o644)
+        for binary in (self.core, self.exe, self.daemon):
             binary.chmod(0o755)
         PKG["notices"](self.resources)
         shutil.copyfile(ROOT / "packaging/JetClash.icns", self.resources / "JetClash.icns")
@@ -95,6 +101,9 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
             self.smoke_home = home
             kwargs["stdout"].write(f"JetClash verified Mihomo {V['ENGINE']['STABLE']}\n".encode())
+        elif cmd[1] == "--display":
+            identifier = PKG["TUN_ID"] if cmd[-1].name == self.daemon.name else PKG["APP_ID"]
+            return subprocess.CompletedProcess(cmd, 0, stderr=f"Identifier={identifier}\nSignature=adhoc")
         elif cmd[0].endswith("iconutil"):
             cmd[-1].mkdir()
             for size in (16, 32, 128, 256, 512):
@@ -137,8 +146,9 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(switch, "--verify-install")
         mount = next(c[-2] for c in self.calls if c[1] == "attach")
         copytree.assert_any_call(mount / self.app.name, exe.parents[2], symlinks=True)
-        self.assertEqual([c[-1] for c in self.calls if str(c[0]).endswith("codesign")],
-                         [self.core, self.app, exe.with_name("mihomo"), exe.parents[2]])
+        self.assertEqual([c[-1] for c in self.calls if "--all-architectures" in c],
+                         [self.core, self.daemon, self.app, exe.with_name("mihomo"),
+                           exe.with_name("jetclash-service"), exe.parents[2]])
         self.assertFalse(exe.exists())
         self.assertFalse(self.smoke_home.exists())
         self.assertEqual([c[1] for c in self.calls if str(c[0]).endswith("hdiutil")],
@@ -281,6 +291,80 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mihomo: expected arm64"):
             self.verify()
 
+    def test_bad_tun_payload_with_matching_zip(self):
+        self.archs.side_effect = ["arm64", "arm64", "x86_64"]
+        with self.assertRaisesRegex(ValueError, "jetclash-service: expected"):
+            self.verify()
+        self.archs.side_effect = None
+        self.daemon.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing embedded"):
+            self.verify()
+        self.daemon.write_bytes(b"daemon")
+        with self.assertRaisesRegex(ValueError, "jetclash-service: bundled Mihomo pin mismatch"):
+            self.verify()
+        self.launch.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "launch plist"):
+            self.verify()
+
+    def test_adhoc_cannot_pass_release_check_or_swap_identifiers(self):
+        with self.assertRaisesRegex(ValueError, "Developer ID"):
+            PKG["check_signatures"](self.app, "Developer ID Application: Example (TEST123456)")
+        def swapped(cmd, **kwargs):
+            result = self.tool(cmd, **kwargs)
+            if "--display" in cmd and cmd[-1] == self.daemon:
+                result.stderr = result.stderr.replace(PKG["TUN_ID"], PKG["APP_ID"])
+            return result
+        self.run.side_effect = swapped
+        with self.assertRaisesRegex(ValueError, "identifier"):
+            self.verify()
+
+    def test_release_rejects_adhoc_even_with_fake_ticket(self):
+        (self.contents / "CodeResources").write_bytes(b"ticket")
+        PKG["archive"](self.app, self.zip)
+        for identity in (None, "Developer ID Application: Example (TEST123456)"):
+            with self.assertRaisesRegex(ValueError, "Developer ID"):
+                V["verify"](*self.args, identity, release=True)
+        self.assertFalse(any("stapler" in cmd for cmd in self.calls))
+
+    def test_release_requires_staple_and_runtime_policy(self):
+        identity = "Developer ID Application: Example (TEST123456)"
+        self.launch.write_bytes(PKG["launch_plist"](identity))
+        ticket = self.contents / "CodeResources"
+        def signed(cmd, **kwargs):
+            if cmd[1] == "--display" and "--entitlements" not in cmd:
+                identifier = PKG["TUN_ID"] if cmd[-1] == self.daemon else PKG["APP_ID"]
+                return subprocess.CompletedProcess(cmd, 0, stderr=(
+                    f"Identifier={identifier}\nAuthority={identity}\nTeamIdentifier=TEST123456\n"
+                    "CodeDirectory v=20500 flags=0x10000(runtime)\nTimestamp=Dec 1, 2026"))
+            if Path(cmd[0]).name == "verify-trust":
+                self.assertEqual(cmd[1:], [self.app.absolute(), "TEST123456"])
+                self.calls.append(cmd)
+                if failure == "policy":
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+            if cmd[0] == "/usr/bin/clang":
+                self.assertIn("inspect(helper, team, @JC_SERVICE, NO)", kwargs["input"])
+                self.assertIn("inspect(app, team, @JC_APP, YES)", kwargs["input"])
+            if "stapler" in cmd:
+                self.assertEqual(cmd[1:], ["stapler", "validate", self.app])
+                if failure == "staple":
+                    raise subprocess.CalledProcessError(1, cmd)
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = signed
+        PKG["archive"](self.app, self.zip)
+        with self.assertRaisesRegex(ValueError, "Missing stapled"):
+            V["verify"](*self.args, identity, release=True)
+        ticket.write_bytes(b"fixture ticket")
+        ticket.chmod(0o644)
+        PKG["archive"](self.app, self.zip)
+        for failure in ("staple", "policy"):
+            with self.subTest(failure=failure), self.assertRaises(subprocess.CalledProcessError):
+                V["verify"](*self.args, identity, release=True)
+        failure = None
+        V["verify"](*self.args, identity, release=True)
+        self.assertEqual(Path(self.calls[-1][0]).name, "verify-trust")
+
     def test_signature_failure(self):
         def fail(cmd, **kwargs):
             if cmd[0].endswith("codesign"):
@@ -388,6 +472,10 @@ class VerificationTests(unittest.TestCase):
                 for path in (exe, core):
                     path.write_bytes(machine_fixture(system))
                     path.chmod(0o755)
+                if system == "windows":
+                    service = app / "jetclash-service.exe"
+                    service.write_bytes(machine_fixture(system) + b"service")
+                    exe.write_bytes(exe.read_bytes() + f"jetclash-service:{PKG['digest'](service)}".encode())
                 with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
                       patch.dict(V["ENGINE"], native_target=lambda: target)):
                     PKG["archive"](app, app.with_suffix(".zip"))
@@ -397,13 +485,27 @@ class VerificationTests(unittest.TestCase):
                     self.assertEqual(installed.name, exe.name)
                     self.assertFalse(installed.exists())
                     self.assertFalse(self.smoke_home.exists())
+                    if system == "windows":
+                        original = service.read_bytes()
+                        for data, error in ((None, "Missing Windows TUN service"),
+                                             (machine_fixture(system, arm=True), "expected x86_64"),
+                                             (original + b"changed", "Windows service pin mismatch")):
+                            if data is None:
+                                service.unlink()
+                            else:
+                                service.write_bytes(data)
+                            PKG["archive"](app, app.with_suffix(".zip"))
+                            with self.assertRaisesRegex(ValueError, error):
+                                V["verify"](self.dist, system, "x86_64", target)
+                        service.write_bytes(original)
                     for path in (exe, core):
+                        original = path.read_bytes()
                         path.write_bytes(machine_fixture(system, arm=True))
                         PKG["archive"](app, app.with_suffix(".zip"))
                         with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
                               self.assertRaisesRegex(ValueError, "expected x86_64")):
                             V["verify"](self.dist, system, "x86_64", target)
-                        path.write_bytes(machine_fixture(system))
+                        path.write_bytes(original)
                     core.write_bytes(b"other")
                     PKG["archive"](app, app.with_suffix(".zip"))
                     with self.assertRaisesRegex(ValueError, "Mihomo digest"):

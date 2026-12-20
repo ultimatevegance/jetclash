@@ -16,6 +16,7 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package-jetclash.py"
 pkg = runpy.run_path(str(SCRIPT))
+IDENTITY = "Developer ID Application: Example (TEST123456)"
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS iconutil")
@@ -44,6 +45,9 @@ class PackageTests(unittest.TestCase):
         self.enterContext(patch.dict(pkg["stage"].__globals__, ROOT=self.root))
         self.run = self.enterContext(patch("subprocess.run"))
         self.run.side_effect = self.tool
+        self.signers = {}
+        self.launch = self.root / "crates/tun/native/macos" / pkg["TUN_PLIST"]
+        pkg["copy"](SCRIPT.parents[1] / "crates/tun/native/macos" / self.launch.name, self.launch)
         self.binary = self.root / "target/release/jetclash"
         self.expected = {"mihomo", "Country.mmdb", "geosite.dat", "geoip.dat",
                          "MIHOMO-LICENSE", "META-RULES-DAT-LICENSE"}
@@ -60,26 +64,45 @@ class PackageTests(unittest.TestCase):
 
     def tool(self, cmd, **kwargs):
         if cmd[0] == "cargo":
-            pin = kwargs["env"].get(pkg["SERVICE_PIN"], "")
-            self.binary.write_bytes(b"fixture:" + pin.encode())
-            event = {"reason": "compiler-artifact", "executable": str(self.binary), "features": []}
+            name = cmd[cmd.index("--bin") + 1]
+            binary = self.binary.with_name(name + self.binary.suffix)
+            env = kwargs["env"]
+            pin = env.get(pkg["CORE_PIN"], "") + env.get(pkg["SERVICE_PIN"], "")
+            binary.write_bytes(b"fixture:" + name.encode() + pin.encode())
+            event = {"reason": "compiler-artifact", "executable": str(binary), "features": []}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(event).encode())
-        self.assertNotIn(Path(cmd[0]).name, {"brew", "iconutil", "rsvg-convert"})
-        if "--sign" in cmd and cmd[-1].is_file():
-            cmd[-1].write_bytes(b"signed")
+        self.assertNotIn(Path(cmd[0]).name, {"brew", "iconutil", "rsvg-convert", "clang"})
+        if "--sign" in cmd:
+            self.signers[cmd[-1]] = cmd[cmd.index("--sign") + 1]
+            if cmd[-1].name == "mihomo":
+                cmd[-1].write_bytes(b"signed")
+            elif cmd[-1].is_file():
+                cmd[-1].write_bytes(cmd[-1].read_bytes() + b"-signed")
+        if "--display" in cmd:
+            identity = self.signers[cmd[-1]]
+            identifier = pkg["TUN_ID"] if cmd[-1].name == "jetclash-service" else pkg["APP_ID"]
+            details = "Signature=adhoc" if identity == "-" else (
+                f"Authority={identity}\nTeamIdentifier=TEST123456\n"
+                "CodeDirectory v=20500 flags=0x10000(runtime)\nTimestamp=Dec 1, 2026")
+            return subprocess.CompletedProcess(cmd, 0, stderr=f"Identifier={identifier}\n{details}")
         return subprocess.CompletedProcess(cmd, 0)
 
     def mac(self, identity=None):
         return pkg["stage"](self.work, False, "aarch64-apple-darwin", "macos", "arm64", identity)
 
-    def test_service_upstream_pins_match_offline_verifier(self):
+    def test_desktop_binds_the_packaged_core_to_verified_upstream_bytes(self):
         verifier = runpy.run_path(str(SCRIPT.with_name("prepare-engines.py")))
-        service = (SCRIPT.parents[1] / "crates/service/src/session.rs").read_text("utf-8")
+        runtime = (SCRIPT.parents[1] / "src/runtime/update.rs").read_text("utf-8")
+        service = (SCRIPT.parents[1] / "crates/tun/src/service/assets.rs").read_text("utf-8")
+        self.assertIn(f'option_env!("{pkg["CORE_PIN"]}")', runtime)
+        self.assertIn(f'option_env!("{pkg["CORE_PIN"]}")', service)
+        self.assertIn('format!("jetclash-mihomo:{upstream}:{actual}")', runtime)
         for target, (_, payload) in verifier["MIHOMO_SHA"].items():
-            cpu, _, suffix = target.partition("-")
-            system = pkg["SYSTEMS"][suffix]
-            if system != "windows":
-                self.assertIn(f'("{system}", "{cpu}") => "{payload}"', service)
+            self.assertIn(payload, runtime)
+            if "windows" in target or "darwin" in target:
+                self.assertIn(payload, service)
+        for payload in verifier["GEO_SHA"].values():
+            self.assertIn(payload, service)
 
     def test_mac(self):
         app = self.mac()
@@ -101,7 +124,10 @@ class PackageTests(unittest.TestCase):
         self.assertIn("--verify", commands[0])
         self.assertEqual(commands[0][-1], engines)
         signing = [cmd for cmd in commands if "--sign" in cmd]
-        self.assertEqual([cmd[-1] for cmd in signing], [app])
+        self.assertEqual([cmd[-1] for cmd in signing], [core.with_name("jetclash-service"), app])
+        self.assertIn(pkg["TUN_ID"], signing[0])
+        self.assertEqual((contents / "Library/LaunchDaemons" / self.launch.name).read_bytes(),
+                         self.launch.read_bytes().replace(b"$(DEVELOPMENT_TEAM)", b"ADHOC"))
         self.assertIn(["/usr/bin/codesign", "--verify", "--strict", core], commands)
         for cmd in signing:
             self.assertIn("--timestamp=none", cmd)
@@ -133,27 +159,36 @@ class PackageTests(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_explicit_identity_signs_inside_out(self):
-        identity = "Developer ID Application: Example (TEST)"
-        with patch.dict(os.environ, {pkg["SERVICE_PIN"]: "untrusted"}):
+        identity = IDENTITY
+        with patch.dict(os.environ, {pkg["CORE_PIN"]: "untrusted"}):
             app = self.mac(identity)
         core = app / "Contents/MacOS/mihomo"
         commands = [call.args[0] for call in self.run.call_args_list]
         signing = [cmd for cmd in commands if "--sign" in cmd]
-        self.assertEqual([cmd[-1] for cmd in signing], [core, app])
+        daemon = core.with_name("jetclash-service")
+        launch = app / "Contents/Library/LaunchDaemons" / self.launch.name
+        self.assertIn(b"<string>TEST123456</string>", launch.read_bytes())
+        self.assertEqual([cmd[-1] for cmd in signing], [core, daemon, app])
         for cmd in signing:
             self.assertIn(identity, cmd)
             self.assertIn("runtime", cmd)
             self.assertIn("--timestamp", cmd)
             self.assertNotIn("--deep", cmd)
-        cargo = next(i for i, cmd in enumerate(commands) if cmd[0] == "cargo")
-        self.assertLess(commands.index(signing[0]), cargo)
-        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", core], commands[:cargo])
-        self.assertLess(cargo, commands.index(signing[1]))
-        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", app], commands[cargo:])
+        helper, cargo = [i for i, cmd in enumerate(commands) if cmd[0] == "cargo"]
+        self.assertLess(commands.index(signing[0]), helper)
+        self.assertLess(helper, commands.index(signing[1]))
+        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", core], commands[:helper])
+        self.assertIn(["/usr/bin/codesign", "--verify", "--strict", daemon], commands[:cargo])
+        self.assertLess(cargo, commands.index(signing[2]))
+        self.assertEqual([cmd[-1] for cmd in commands[cargo:] if "--all-architectures" in cmd],
+                         [core, daemon, app])
+        requirements = [cmd[-2] for cmd in commands if str(cmd[-2]).startswith("-R=")]
+        self.assertEqual(len(requirements), 3)
+        self.assertTrue(all("anchor apple generic" in r and "TEST123456" in r for r in requirements))
         original = hashlib.sha256(b"dummy engines/mihomo").hexdigest()
         signed = hashlib.sha256(b"signed").hexdigest()
-        self.assertIn(f"jetclash-mihomo:{original}:{signed}".encode(),
-                      core.with_name("jetclash").read_bytes())
+        for binary in (core.with_name("jetclash"), daemon):
+            self.assertIn(f"jetclash-mihomo:{original}:{signed}".encode(), binary.read_bytes())
 
     def test_adhoc_fallback_pins_new_bytes(self):
         def tool(cmd, **kwargs):
@@ -166,7 +201,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(b"signed").hexdigest().encode(),
                       (app / "Contents/MacOS/jetclash").read_bytes())
 
-    def test_stale_service_binary_is_rejected(self):
+    def test_stale_desktop_binary_is_rejected(self):
         def tool(cmd, **kwargs):
             result = self.tool(cmd, **kwargs)
             if cmd[0] == "cargo":
@@ -174,8 +209,8 @@ class PackageTests(unittest.TestCase):
             return result
 
         self.run.side_effect = tool
-        with self.assertRaisesRegex(ValueError, "exclusive service pin"):
-            self.mac("Developer ID Application: Example (TEST)")
+        with self.assertRaisesRegex(ValueError, "bundled core pin"):
+            self.mac(IDENTITY)
 
     def test_nested_verification_failure_prevents_build_and_seal(self):
         def tool(cmd, **kwargs):
@@ -185,7 +220,7 @@ class PackageTests(unittest.TestCase):
 
         self.run.side_effect = tool
         with self.assertRaises(subprocess.CalledProcessError):
-            self.mac("Developer ID Application: Example (TEST)")
+            self.mac(IDENTITY)
         commands = [call.args[0] for call in self.run.call_args_list]
         self.assertFalse(any(cmd[0] == "cargo" for cmd in commands))
         self.assertEqual([cmd[-1].name for cmd in commands if "--sign" in cmd], ["mihomo"])
@@ -204,7 +239,69 @@ class PackageTests(unittest.TestCase):
         self.assert_sealed_core_unchanged(None)
 
     def test_signed_core_must_remain_byte_identical(self):
-        self.assert_sealed_core_unchanged("Developer ID Application: Example (TEST)")
+        self.assert_sealed_core_unchanged(IDENTITY)
+
+    def test_daemon_seal_and_release_metadata(self):
+        def change(cmd, **kwargs):
+            if "--sign" in cmd and cmd[-1].is_dir():
+                (cmd[-1] / "Contents/MacOS/jetclash-service").write_bytes(b"changed")
+            return self.tool(cmd, **kwargs)
+
+        self.run.side_effect = change
+        with self.assertRaisesRegex(ValueError, "changed the TUN daemon"):
+            self.mac(IDENTITY)
+        self.run.side_effect = self.tool
+        app = self.work / "JetClash.app"
+        for path in (app, app / "Contents/MacOS/jetclash-service", app / "Contents/MacOS/mihomo"):
+            for field in ("TeamIdentifier", "Authority", "runtime", "Timestamp"):
+                def invalid(cmd, **kwargs):
+                    result = self.tool(cmd, **kwargs)
+                    if "--display" in cmd and cmd[-1] == path:
+                        result.stderr = result.stderr.replace(field, "bad")
+                    return result
+                self.run.side_effect = invalid
+                with self.subTest(path=path, field=field), self.assertRaisesRegex(ValueError, "Developer ID"):
+                    pkg["check_signatures"](app, IDENTITY)
+
+    def test_unexpected_launch_keys_prevent_signing(self):
+        data = plistlib.loads(self.launch.read_bytes())
+        for key, value in (("Program", "/bin/sh"), ("RunAtLoad", True),
+                           ("MachServices", {"other": True}),
+                           ("MachServices", {pkg["TUN_ID"]: True}),
+                           ("MachServices", {pkg["TUN_ID"] + ".maintenance": True}),
+                           ("BundleProgram", "../bad")):
+            self.launch.write_bytes(plistlib.dumps({**data, key: value}))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "launch plist"):
+                pkg["launch_plist"]()
+
+    def test_wrong_team_in_sealed_plist_and_runtime_exception(self):
+        app = self.mac(IDENTITY)
+        launch = app / "Contents/Library/LaunchDaemons" / self.launch.name
+        data = launch.read_bytes()
+        launch.write_bytes(data.replace(b"TEST123456", b"DIFF123456"))
+        with self.assertRaisesRegex(ValueError, "launch plist"):
+            pkg["check_signatures"](app, IDENTITY)
+        launch.write_bytes(data)
+
+        def exception(cmd, **kwargs):
+            result = self.tool(cmd, **kwargs)
+            if "--entitlements" in cmd and cmd[-1].name == "jetclash-service":
+                result.stdout = plistlib.dumps({"com.apple.security.get-task-allow": True})
+            return result
+        self.run.side_effect = exception
+        with self.assertRaisesRegex(ValueError, "entitlements"):
+            pkg["check_signatures"](app, IDENTITY)
+
+    def test_x86_daemon_compilation(self):
+        pkg["stage"](self.work, False, "x86_64-apple-darwin", "macos", "x86_64", None)
+        helper, desktop = [c for c in self.run.call_args_list if c.args[0][0] == "cargo"]
+        cmd = helper.args[0]
+        self.assertEqual(cmd[cmd.index("--manifest-path") + 1], "crates/tun/Cargo.toml")
+        self.assertEqual(cmd[cmd.index("--bin") + 1], "jetclash-service")
+        self.assertIn("--locked", cmd)
+        self.assertEqual(helper.kwargs["env"]["MACOSX_DEPLOYMENT_TARGET"], "13.0")
+        self.assertEqual(helper.kwargs["env"][pkg["CORE_PIN"]], desktop.kwargs["env"][pkg["CORE_PIN"]])
+        self.assertNotIn(pkg["SERVICE_PIN"], desktop.kwargs["env"])
 
     def test_failed_publication_restores_prior_outputs(self):
         dist = self.root / "dist"
@@ -242,6 +339,13 @@ class PackageTests(unittest.TestCase):
                 self.assertTrue((app / name).is_file())
             self.assertFalse((app / "NOTICE.txt").exists())
             self.assertFalse((app / "assets/local.yaml").exists())
+            if system == "windows":
+                service = app / "jetclash-service.exe"
+                self.assertTrue(service.is_file())
+                pin = f"jetclash-service:{pkg['digest'](service)}"
+                self.assertTrue(pkg["contains_pin"](app / "jetclash.exe", pin))
+            else:
+                self.assertFalse((app / "jetclash-service").exists())
             a, b = self.work / "a.zip", self.work / "b.zip"
             pkg["archive"](app, a)
             pkg["archive"](app, b)
@@ -249,17 +353,19 @@ class PackageTests(unittest.TestCase):
             with zipfile.ZipFile(a) as archive:
                 self.assertEqual(archive.namelist(), sorted(archive.namelist()))
                 self.assertIn(app.name + "/engines/mihomo" + exe, archive.namelist())
-        self.assertEqual(self.run.call_count, 4)
+        self.assertEqual(self.run.call_count, 5)
 
     def test_cargo_profiles_and_driver_guard(self):
         self.run.side_effect = None
-        self.enterContext(patch.dict(os.environ, {pkg["SERVICE_PIN"]: "untrusted"}))
+        self.enterContext(patch.dict(os.environ, {pkg["CORE_PIN"]: "untrusted",
+                                                  pkg["SERVICE_PIN"]: "untrusted"}))
         for debug in (False, True):
             path = self.root / "target" / ("debug" if debug else "release") / "jetclash"
             event = {"reason": "compiler-artifact", "executable": str(path), "features": []}
             self.run.return_value.stdout = json.dumps(event).encode()
             self.assertEqual(pkg["build"](debug, "linux"), path)
             args = self.run.call_args.args[0]
+            self.assertNotIn(pkg["CORE_PIN"], self.run.call_args.kwargs["env"])
             self.assertNotIn(pkg["SERVICE_PIN"], self.run.call_args.kwargs["env"])
             self.assertEqual(args[:3], ["cargo", "build", "--locked"])
             self.assertEqual("--release" in args, not debug)

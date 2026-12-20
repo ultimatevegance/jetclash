@@ -3,7 +3,6 @@
 
 import argparse
 import hashlib
-import mmap
 from pathlib import Path
 import plistlib
 import runpy
@@ -27,10 +26,14 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def options(description, mac_only=False):
+def options(description, mac_only=False, *, release=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
     parser.add_argument("--arch", choices=ARCHES, help="defaults to native Python CPU")
+    if release:
+        parser.add_argument("--developer-id", help="require this full Developer ID Application identity")
+        parser.add_argument("--release", action="store_true",
+                            help="require stapled macOS notarization and offline TUN trust checks")
     args = parser.parse_args()
     cpu, _, suffix = ENGINE["native_target"]().partition("-")
     system = PKG["SYSTEMS"].get(suffix)
@@ -38,7 +41,15 @@ def options(description, mac_only=False):
     if not system or arch not in ARCHES or (mac_only and system != "macos"):
         parser.error("unsupported host for this command")
     require(not args.dist.is_symlink(), "dist must not be a symlink")
-    return args.dist.absolute(), system, arch, f"{ARCHES[arch]}-{suffix}"
+    result = args.dist.absolute(), system, arch, f"{ARCHES[arch]}-{suffix}"
+    if release:
+        if args.developer_id is not None and (
+                system != "macos" or not PKG["DEVELOPER"].fullmatch(args.developer_id)):
+            parser.error("expected full macOS Developer ID Application identity")
+        if args.release and not args.developer_id:
+            parser.error("--release requires --developer-id")
+        return *result, args.developer_id, args.release
+    return result
 
 
 def inventory(app):
@@ -99,7 +110,53 @@ def check_resources(resources):
             | {engines / name for name in (*geo, *ENGINE["LICENSES"])})
 
 
-def check_macos(app, arch, upstream):
+# Compile only this trusted verifier, never source or code from the candidate.
+# Reuse the runtime's exact SecStaticCode flags, requirement and entitlement
+# checks. The build host may have a different CPU from the inspected bundle.
+TRUST_CHECK = r"""
+#import "wire.h"
+static BOOL inspect(NSString *path, NSString *team, NSString *identifier, BOOL nested) {
+    SecStaticCodeRef code = NULL;
+    NSURL *url = [NSURL fileURLWithPath:path];
+    if (SecStaticCodeCreateWithPath((__bridge CFURLRef)url, 0, &code)) return NO;
+    NSDictionary *info = signing(code);
+    NSData *hash = info[(__bridge id)kSecCodeInfoUnique];
+    BOOL ok = hash.length == 20 && hardened(info) && validates(code, identity(team, identifier), nested);
+    CFRelease(code);
+    return ok;
+}
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if (argc != 3) return 1;
+        NSString *app = @(argv[1]), *team = @(argv[2]);
+        NSString *helper = [app stringByAppendingPathComponent:@"Contents/MacOS/jetclash-service"];
+        NSString *path = [app stringByAppendingPathComponent:@"Contents/Library/LaunchDaemons/" JC_PLIST];
+        NSDictionary *job = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:path] error:NULL];
+        return !(correctJob(job, team) && inspect(app, team, @JC_APP, YES)
+                 && inspect(helper, team, @JC_SERVICE, NO));
+    }
+}
+"""
+
+
+def check_notarization(app, identity):
+    match = PKG["DEVELOPER"].fullmatch(identity or "")
+    require(match, "Release verification requires a Developer ID Application identity")
+    ticket = app / "Contents/CodeResources"
+    require(ticket.is_file() and not ticket.is_symlink() and ticket.stat().st_size,
+            "Missing stapled notarization ticket")
+    subprocess.run(["/usr/bin/xcrun", "stapler", "validate", app], check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        verifier = Path(tmp) / "verify-trust"
+        subprocess.run(["/usr/bin/clang", "-x", "objective-c", "-fobjc-arc", "-fblocks",
+                        "-mmacosx-version-min=13.0", "-I", ROOT / "crates/tun/native/macos",
+                        "-framework", "Foundation", "-framework", "Security",
+                        "-o", verifier, "-"], input=TRUST_CHECK, text=True, cwd=tmp, check=True)
+        subprocess.run([verifier, app.absolute(), match[1]], cwd=tmp, check=True)
+    return ticket
+
+
+def check_macos(app, arch, upstream, identity=None, release=False):
     contents = app / "Contents"
     plist = contents / "Info.plist"
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
@@ -116,16 +173,20 @@ def check_macos(app, arch, upstream):
                 require((iconset / name).is_file(), f"Missing {name}")
     executable = contents / "MacOS/jetclash"
     core = contents / "MacOS/mihomo"
-    for path in (executable, core):
+    daemon = contents / "MacOS" / PKG["SERVICE"]
+    launch = contents / "Library/LaunchDaemons" / PKG["TUN_PLIST"]
+    for path in (executable, core, daemon):
+        require(path.is_file(), f"Missing embedded executable: {path}")
         actual = subprocess.check_output(["/usr/bin/lipo", "-archs", path], text=True).strip()
         require(actual == arch, f"{path}: expected {arch}, got {actual}")
-    for path in (core, app):
-        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures", path],
-                       check=True)
-    pin = f"jetclash-mihomo:{upstream}:{PKG['digest'](core)}".encode("ascii")
-    with executable.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        require(image.find(pin) >= 0, "Mihomo service pin mismatch")
-    return {plist, icon, executable, core, contents / "_CodeSignature/CodeResources"}
+    signer = PKG["check_signatures"](app, identity)
+    pin = f"jetclash-mihomo:{upstream}:{PKG['digest'](core)}"
+    for consumer in (executable, daemon):
+        require(PKG["contains_pin"](consumer, pin), f"{consumer.name}: bundled Mihomo pin mismatch")
+    expected = {plist, icon, executable, core, daemon, launch, contents / "_CodeSignature/CodeResources"}
+    if release or (contents / "CodeResources").exists():
+        expected.add(check_notarization(app, signer))
+    return expected
 
 
 def check_machine(path, system, arch):
@@ -151,16 +212,18 @@ def check_machine(path, system, arch):
         require(machine == expected[arch], f"{path}: expected {arch}, got machine {machine:#x}")
 
 
-def verify(dist, system, arch, target, *, archive=None):
+def verify(dist, system, arch, target, identity=None, release=False, *, archive=None):
     stem = f"JetClash-{system}-{arch}"
     mac = system == "macos"
+    require(not release or (mac and PKG["DEVELOPER"].fullmatch(identity or "")),
+            "Release verification requires macOS and an explicit Developer ID Application identity")
     app = dist / ("JetClash.app" if mac else stem)
     files = check_zip(app, archive if archive is not None else dist / (stem + ".zip"))
     resources = app / "Contents/Resources" if mac else app
     expected = check_resources(resources)
     upstream = ENGINE["MIHOMO_SHA"][target][1]
     if mac:
-        expected |= check_macos(app, arch, upstream)
+        expected |= check_macos(app, arch, upstream, identity, release)
     else:
         suffix = ".exe" if system == "windows" else ""
         core = app / "engines" / ("mihomo" + suffix)
@@ -168,13 +231,20 @@ def verify(dist, system, arch, target, *, archive=None):
         executable = app / ("jetclash" + suffix)
         for path in (executable, core):
             check_machine(path, system, arch)
+        if system == "windows":
+            service = app / (PKG["SERVICE"] + suffix)
+            require(service.is_file(), "Missing Windows TUN service")
+            check_machine(service, system, arch)
+            pin = f"jetclash-service:{PKG['digest'](service)}"
+            require(PKG["contains_pin"](executable, pin), "Windows service pin mismatch")
+            expected.add(service)
         icon = app / "JetClash.svg"
         require(icon.read_bytes() == (ROOT / "assets/mark.svg").read_bytes(), "SVG mismatch")
         expected |= {core, icon, executable}
     require(files == expected, f"Unexpected or missing files: {files ^ expected}")
     if system != "windows":
         for path in files:
-            mode = 0o755 if path.name in ("jetclash", "mihomo") else 0o644
+            mode = 0o755 if path.name in ("jetclash", "mihomo", PKG["SERVICE"]) else 0o644
             require(stat.S_IMODE(path.stat().st_mode) == mode, f"Wrong permissions: {path}")
     print(f"Verified {app} and {stem}.zip ({target})")
     return app
@@ -182,7 +252,7 @@ def verify(dist, system, arch, target, *, archive=None):
 
 if __name__ == "__main__":
     try:
-        verify(*options(__doc__))
+        verify(*options(__doc__, release=True))
     except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile,
             plistlib.InvalidFileException) as error:
         sys.exit(f"verify-package: {error}")

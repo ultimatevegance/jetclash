@@ -18,12 +18,6 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 CARGO = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
 CACHE = ROOT / "target/licenses"
-GIT = {
-    # SHA-256 over Cargo.toml followed by the upstream license.
-    "10edb52ec071520f14ce78654e401e4246127d75": "21e4f199a2f28c86d0f9b78fffecf2f613fa25c0eacdd5a78aefef80f3a008d4",
-    "d214eba9f61d655d49a35f6ae17c359f7ad68d79": "5bada3ce0e0cd150ae5db2b4258dc32be3c24921c059ac4d7242020068da16f6",
-    "9dc3ee4689e46252600b9c1b12d20961fce113b4": "d32e82c6084ed9754f51bce576fb8bb994c3d9df4b4d926d7cc3131e7af70827",
-}
 NOTICE = re.compile(r"^(?:licen[cs]es?|copying|notice|copyright|unlicense|ofl|patents|"
                     r"attribution|third.party)(?:[._-]|$)", re.I)
 
@@ -41,16 +35,6 @@ def read_archive(path, digest):
             if name in ("Cargo.toml", "modules.txt") or name.startswith(".licenses/") or (
                     NOTICE.match(base) and not base.endswith((".svg", ".rs", ".go", ".html"))):
                 files[name] = archive.extractfile(member).read()
-    return files
-
-
-def git_files(rev):
-    root = next(CARGO.glob(f"git/checkouts/*/{rev[:7]}"))
-    license_file = next(p for p in root.iterdir() if NOTICE.match(p.name))
-    files = {p.name: p.read_bytes().replace(b"\r\n", b"\n")
-             for p in (root / "Cargo.toml", license_file)}
-    if hashlib.sha256(b"".join(files.values())).hexdigest() != GIT[rev]:
-        raise ValueError(f"Unexpected Git input for {rev}")
     return files
 
 
@@ -88,16 +72,13 @@ Rust packages
         if "source" not in pkg:
             continue
         name, version = pkg["name"], pkg["version"]
-        if pkg["source"].startswith("git+"):
-            url, rev = pkg["source"][4:].split("#")
-            files = git_files(rev)
-            url = url.split("?")[0].removesuffix(".git") + "/tree/" + rev
-        else:
-            archive = f"{name}-{version}.crate"
-            if archive not in crates:
-                raise ValueError(f"Missing {archive}; run cargo fetch --locked for all targets")
-            files = read_archive(crates[archive], pkg["checksum"])
-            url = f"https://crates.io/crates/{name}/{version}"
+        if not pkg["source"].startswith("registry+"):
+            raise ValueError(f"Review license and source verification for {name}")
+        archive = f"{name}-{version}.crate"
+        if archive not in crates:
+            raise ValueError(f"Missing {archive}; run cargo fetch --locked for all targets")
+        files = read_archive(crates[archive], pkg["checksum"])
+        url = f"https://crates.io/crates/{name}/{version}"
         meta = tomllib.loads(files.pop("Cargo.toml").decode())["package"]
         if (name, version) != (meta["name"], meta["version"]):
             raise ValueError(f"Manifest mismatch for {name}")
