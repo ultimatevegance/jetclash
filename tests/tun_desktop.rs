@@ -8,6 +8,7 @@ mod fixture;
 mod recovery;
 
 use anyhow::{Context, Result, bail, ensure};
+use fixture::exchange;
 use jetclash::{
     controller::{Controller, RuleTable},
     data::{Profile, State, Store},
@@ -24,7 +25,7 @@ use jetclash_tun::{
 use serde_json::json;
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read},
     net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     sync::Arc,
@@ -66,35 +67,6 @@ fn profile(port: u16, domain: &str) -> String {
         "proxy-groups":[{"name":"Local","type":"select","proxies":["REJECT","Echo"]}],
         "rules":[format!("DOMAIN,{domain},REJECT"),"IP-CIDR,127.0.0.1/32,Local,no-resolve","MATCH,REJECT"]
     }).to_string()
-}
-
-// Check the same mixed listener through a non-default, explicitly selected
-// proxy. The destination stays bound but must never be dialed directly.
-fn exchange(mixed: u16, proxy: &TcpListener) -> Result<()> {
-    let target = TcpListener::bind((HOST, 0))?;
-    let port = target.local_addr()?.port();
-    let mut stream = TcpStream::connect_timeout(&(HOST, mixed).into(), WAIT)?;
-    stream.set_read_timeout(Some(WAIT))?;
-    stream.set_write_timeout(Some(WAIT))?;
-    stream.write_all(&[5, 1, 0])?;
-    let mut greeting = [0; 2];
-    stream.read_exact(&mut greeting)?;
-    ensure!(greeting == [5, 0]);
-    let mut nonce = *Uuid::new_v4().as_bytes();
-    stream.write_all(&fixture::address([5, 1, 0], port))?;
-    stream.write_all(&nonce)?;
-    let _upstream = fixture::respond(proxy, None, port, nonce)?;
-    let mut reply = [0; 10];
-    stream.read_exact(&mut reply)?;
-    ensure!(reply[..4] == [5, 0, 0, 1]);
-    let mut data = [0; 16];
-    stream.read_exact(&mut data)?;
-    nonce.reverse();
-    ensure!(data == nonce);
-    drop(stream);
-    target.set_nonblocking(true)?;
-    ensure!(matches!(target.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock));
-    Ok(())
 }
 
 struct Desktop {

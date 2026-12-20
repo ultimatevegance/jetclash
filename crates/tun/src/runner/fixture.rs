@@ -18,7 +18,13 @@ pub(crate) fn guard(system: &str) -> Result<()> {
         sha.len() == 40
             && matches!(
                 scope,
-                "service" | "adapter" | "resolver" | "desktop" | "takeover" | "installed"
+                "service"
+                    | "adapter"
+                    | "resolver"
+                    | "desktop"
+                    | "takeover"
+                    | "installed"
+                    | "window"
             )
             && sha.bytes().all(|b| b.is_ascii_hexdigit())
             && matches!(
@@ -179,6 +185,37 @@ pub(crate) fn address(prefix: [u8; 3], port: u16) -> [u8; 10] {
     let [a, b, c] = prefix;
     let [hi, lo] = port.to_be_bytes();
     [a, b, c, 1, 127, 0, 0, 1, hi, lo]
+}
+
+// Test the desktop's mixed proxy via our own loopback SOCKS server. The
+// destination stays bound throughout and must never be dialed directly.
+pub(crate) fn exchange(mixed: u16, proxy: &TcpListener) -> Result<()> {
+    use std::net::Ipv4Addr;
+    let wait = Duration::from_secs(5);
+    let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = target.local_addr()?.port();
+    let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, mixed).into(), wait)?;
+    stream.set_read_timeout(Some(wait))?;
+    stream.set_write_timeout(Some(wait))?;
+    stream.write_all(&[5, 1, 0])?;
+    let mut greeting = [0; 2];
+    stream.read_exact(&mut greeting)?;
+    ensure!(greeting == [5, 0]);
+    let mut nonce = *uuid::Uuid::new_v4().as_bytes();
+    stream.write_all(&address([5, 1, 0], port))?;
+    stream.write_all(&nonce)?;
+    let _upstream = respond(proxy, None, port, nonce)?;
+    let mut reply = [0; 10];
+    stream.read_exact(&mut reply)?;
+    ensure!(reply[..4] == [5, 0, 0, 1]);
+    let mut data = [0; 16];
+    stream.read_exact(&mut data)?;
+    nonce.reverse();
+    ensure!(data == nonce);
+    drop(stream);
+    target.set_nonblocking(true)?;
+    ensure!(matches!(target.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock));
+    Ok(())
 }
 
 /// A loopback SOCKS responder. Never dial or forward to the target.

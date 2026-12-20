@@ -3,7 +3,7 @@
 use super::*;
 use crate::runner::installed::{self, Probe};
 
-fn absent(install: &Installation) -> Result<()> {
+pub(super) fn absent(install: &Installation) -> Result<()> {
     ensure!(Service::open(true)?.is_none());
     for name in ["service-data", ".service-maintenance"] {
         ensure!(!install.root.join(name).try_exists()?);

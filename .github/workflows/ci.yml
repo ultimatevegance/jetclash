@@ -13,7 +13,7 @@ on:
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, service, adapter, resolver, desktop, takeover, installed]
+        options: [check, package, assemble, service, adapter, resolver, desktop, takeover, installed, window]
       vm_default_route:
         description: "Takeover only: allow temporary default routing and system DNS on disposable hosted VMs"
         type: boolean
@@ -67,7 +67,8 @@ jobs:
       - run: python -m unittest discover -s packaging
 
   # Manual and branch-only. No secrets, signing, artifacts or user profiles.
-  # Installed uses release ZIPs and never activates TUN. Adapter, resolver
+  # Installed and window use release ZIPs and never activate TUN. The native
+  # macOS window check runs separately on a Metal-capable Mac. Adapter, resolver
   # and desktop route only synthetic ranges. Takeover
   # requires separate consent. Only resolver and takeover register VM DNS.
   service:
@@ -75,24 +76,18 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' ||
-       inputs.scope == 'desktop' || inputs.scope == 'installed' ||
+       inputs.scope == 'desktop' || inputs.scope == 'installed' || inputs.scope == 'window' ||
        (inputs.scope == 'takeover' && inputs.vm_default_route == true)) &&
       github.repository == 'ultimatevegance/jetclash' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
+        os: ${{ fromJSON(inputs.scope == 'window' && '["windows-2025"]' || '["macos-15","macos-15-intel","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.scope == 'installed' && 120 || inputs.scope == 'desktop' && 75 || 30 }}
+    timeout-minutes: ${{ inputs.scope == 'installed' && 120 || (inputs.scope == 'desktop' || inputs.scope == 'window') && 75 || 30 }}
     env:
-      NATIVE_TARGET: ${{ matrix.target }}
+      NATIVE_TARGET: ${{ matrix.os == 'macos-15' && 'aarch64-apple-darwin' || matrix.os == 'macos-15-intel' && 'x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -111,15 +106,15 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
       - uses: ./.github/actions/desktop-tools
-        if: inputs.scope == 'desktop' || inputs.scope == 'installed'
+        if: inputs.scope == 'desktop' || inputs.scope == 'installed' || inputs.scope == 'window'
       - name: Prepare the native desktop dependencies for offline tests
-        if: inputs.scope == 'desktop' || inputs.scope == 'installed'
+        if: inputs.scope == 'desktop' || inputs.scope == 'installed' || inputs.scope == 'window'
         shell: bash
         run: |
           cargo fetch --locked --target "$NATIVE_TARGET"
           python -I scripts/ci-native.py setup
       - run: python -I scripts/prepare-engines.py
-      - name: Exercise service registration, identity, repair and removal
+      - name: Run the selected isolated lifecycle test
         env:
           CARGO_NET_OFFLINE: 'true'
           JETCLASH_SERVICE_CI: ${{ github.sha }}
@@ -131,7 +126,8 @@ jobs:
     needs: checks
     if: >-
       inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' &&
-      inputs.scope != 'desktop' && inputs.scope != 'takeover' && inputs.scope != 'installed'
+      inputs.scope != 'desktop' && inputs.scope != 'takeover' && inputs.scope != 'installed' &&
+      inputs.scope != 'window'
     strategy:
       fail-fast: false
       matrix:

@@ -12,6 +12,15 @@ pub(crate) fn generation(desktop: &Path) -> Result<Generation> {
     let generation =
         option_env!("JETCLASH_TEST_GENERATION").context("Missing package generation")?;
     ensure!(std::env::var("JETCLASH_TEST_GENERATION").as_deref() == Ok(generation));
+    verify_desktop(desktop)?;
+    match generation {
+        "previous" => Ok(Generation::Previous),
+        "upgrade" => Ok(Generation::Upgrade),
+        _ => bail!("Invalid package generation"),
+    }
+}
+
+pub(crate) fn verify_desktop(desktop: &Path) -> Result<()> {
     let pin = option_env!("JETCLASH_TEST_DESKTOP").context("Missing desktop pin")?;
     let mut digest = Sha256::new();
     ensure!(std::env::current_exe()? != desktop);
@@ -20,11 +29,7 @@ pub(crate) fn generation(desktop: &Path) -> Result<Generation> {
         format!("{:x}", digest.finalize()) == pin,
         "Wrong packaged desktop"
     );
-    match generation {
-        "previous" => Ok(Generation::Previous),
-        "upgrade" => Ok(Generation::Upgrade),
-        _ => bail!("Invalid package generation"),
-    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

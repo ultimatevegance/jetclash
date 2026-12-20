@@ -4,6 +4,7 @@ pub(crate) mod desktop;
 pub(crate) mod fixture;
 pub(crate) mod installed;
 pub(crate) mod recovery;
+pub(crate) mod window;
 use crate::hosted::{Adapter, Policy, Reservation, Session, interrupted};
 use anyhow::{Context, Result, ensure};
 pub(crate) use fixture::{guard, port_pair};

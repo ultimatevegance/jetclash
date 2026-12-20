@@ -1,7 +1,7 @@
 """Manual installation fixture for disposable GitHub-hosted VMs only.
 
-The helper is a normal release build. The installed scope uses the packaged
-desktop with an external coordinator. Other scopes authorize a libtest client.
+The helper is a normal release build. The installed and window scopes use the
+packaged desktop with an external coordinator. Other scopes authorize a libtest client.
 Neither test binaries nor grants leave the VM.
 """
 
@@ -37,7 +37,8 @@ def guard():
             and os.environ.get("GITHUB_REPOSITORY") == "ultimatevegance/jetclash"
             and os.environ.get("GITHUB_REF") in ("refs/heads/feat/authorized-tun", "refs/heads/main")
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and scope in ("service", "adapter", "resolver", "desktop", "takeover", "installed")
+            and (scope in ("service", "adapter", "resolver", "desktop", "takeover", "installed")
+                 or (scope == "window" and sys.platform == "win32"))
             and os.environ.get("JETCLASH_TEST_TAKEOVER", "") == (revision if scope == "takeover" else "")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
@@ -52,10 +53,12 @@ def client(service, mac, generation, *, worker=False, core_pin=None, packaged=No
     for key in (PKG["LOCAL_MODE"], PKG["CORE_PIN"], PKG["SERVICE_PIN"],
                 "JETCLASH_TEST_GENERATION", "JETCLASH_TEST_DESKTOP"):
         env.pop(key, None)
-    if (packaged is not None) != (env.get("JETCLASH_TEST_SCOPE") == "installed"):
-        raise ValueError("Packaged desktop required only for the installed scope")
+    scope = env.get("JETCLASH_TEST_SCOPE")
+    if (packaged is not None) != (scope in ("installed", "window")):
+        raise ValueError("Packaged desktop required only for the installed or window scope")
     if packaged is not None:
-        if worker or core_pin is not None or generation not in ("previous", "upgrade"):
+        allowed = (None,) if scope == "window" else ("previous", "upgrade")
+        if worker or core_pin is not None or generation not in allowed:
             raise ValueError("Invalid package coordinator build")
         env["JETCLASH_TEST_DESKTOP"] = PKG["digest"](packaged)
     if generation is not None:
@@ -133,7 +136,7 @@ def check_result(result, generation=None):
     # A mistyped exact test filter otherwise returns success with zero tests.
     summaries = [s for s in result.stdout.splitlines() if s.startswith("test result:")]
     if result.returncode or len(summaries) != 1 or not summaries[0].startswith("test result: ok. 1 passed; 0 failed;"):
-        raise ValueError("The service lifecycle test did not pass")
+        raise ValueError("The selected lifecycle test did not pass")
     scope = os.environ.get("JETCLASH_TEST_SCOPE")
     reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]
     takeovers = [s for s in reports if s.startswith("PASS: default routes:")]
@@ -165,6 +168,18 @@ def check_result(result, generation=None):
         return
     if takeovers:
         raise ValueError("Unexpected VM default route test")
+    if scope == "window":
+        expected = [
+            "hidden packaged desktop routed loopback traffic",
+            "second launch showed the primary native window and kept the ordinary proxy",
+            "forced exit released the runtime file, lock and listeners",
+            "relaunch replaced the stale launch record and restored loopback traffic",
+            "normal quit saved window size and removed the launch record and runtime file",
+        ]
+        if (generation is not None or [s for s in reports if s.startswith("PASS: ")]
+                != ["PASS: " + s for s in expected]):
+            raise ValueError("Incomplete packaged window results")
+        return
     if scope == "installed":
         expected = {
             "previous": [
@@ -298,11 +313,12 @@ $fw = (New-Object -ComObject HNetCfg.FwPolicy2).Rules
         timeout=60, stderr=subprocess.DEVNULL))
 
 
-def restored(before, after):
+def restored(before, after, *, local=False):
     changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
+    host = "Local" if local else "VM"
     if changed:
-        raise ValueError("Changed VM state: " + ", ".join(changed))
-    print("PASS: VM proxy, DNS, interface and routing baseline restored", flush=True)
+        raise ValueError(f"Changed {host} state: " + ", ".join(changed))
+    print(f"PASS: {host} proxy, DNS, interface and routing baseline restored", flush=True)
 
 
 def replace_build(install, previous, upgrade, mac):
@@ -343,25 +359,30 @@ def replace_build(install, previous, upgrade, mac):
         PKG["check_signatures"](install)
 
 
-def exercise(executable, test, before, mac, generation):
+def exercise(executable, test, before, mac, generation, *, cwd=None):
     env = os.environ.copy()
     if env["JETCLASH_TEST_SCOPE"] == "installed":
         if generation not in ("previous", "upgrade") or not test.endswith("::package::installed_package"):
             raise ValueError("Expected a package coordinator")
         env["JETCLASH_TEST_GENERATION"] = generation
+    if env["JETCLASH_TEST_SCOPE"] == "window":
+        expected = ("runner::window::macos::packaged_window" if mac
+                    else "windows::scm::runner::window::packaged_window")
+        if generation is not None or test != expected or mac != (cwd is not None):
+            raise ValueError("Expected the packaged window test")
     try:
         result = subprocess.run([executable, "--ignored", "--exact", test, "--nocapture",
                                  "--test-threads=1", "--color=never"], timeout=420, text=True,
-                                encoding="utf-8", errors="replace", stdout=subprocess.PIPE, env=env)
+                                encoding="utf-8", errors="replace", stdout=subprocess.PIPE, env=env, cwd=cwd)
         print(result.stdout, end="")
     finally:
-        restored(before, baseline(mac))
+        restored(before, baseline(mac), local=cwd is not None)
     check_result(result, generation)
 
 
 def package_env(generation):
     """Build ordinary distribution binaries, without any of the fixture flags."""
-    if generation not in ("previous", "upgrade") or "CARGO_PROFILE_RELEASE_OPT_LEVEL" in os.environ:
+    if generation not in ("previous", "upgrade", "window") or "CARGO_PROFILE_RELEASE_OPT_LEVEL" in os.environ:
         raise ValueError("Unexpected package generation or build override")
     env = {k: v for k, v in os.environ.items() if not k.startswith("JETCLASH_")}
     if generation == "previous":
@@ -371,7 +392,8 @@ def package_env(generation):
 
 def packaged(tmp, generation, target, mac):
     """Only the contents of the verified archive will enter the installation."""
-    if guard() != target or os.environ["JETCLASH_TEST_SCOPE"] != "installed":
+    scope = "window" if generation == "window" else "installed"
+    if guard() != target or os.environ["JETCLASH_TEST_SCOPE"] != scope:
         raise ValueError("Not an installed package run")
     env = package_env(generation)
     system = "macos" if mac else "windows"
@@ -400,11 +422,12 @@ def packaged(tmp, generation, target, mac):
     ext = "" if mac else ".exe"
     desktop, service = (files / (name + ext) for name in ("jetclash", "jetclash-service"))
     for file in (desktop, service):
-        for marker in ("JETCLASH_SERVICE_CI", "JETCLASH_TEST_", "::runner::package::installed_package"):
+        for marker in ("JETCLASH_SERVICE_CI", "JETCLASH_TEST_", "::runner::package::installed_package",
+                       "::window::packaged_window", "::window::macos::packaged_window"):
             if PKG["contains_pin"](file, marker):
                 raise ValueError("Unexpected test fixture in a packaged executable")
         print(f"{generation} {file.name} SHA-256: {PKG['digest'](file)}", flush=True)
-    binary = client(service, mac, generation, packaged=desktop)
+    binary = client(service, mac, None if scope == "window" else generation, packaged=desktop)
     if not binary.resolve().is_relative_to((ROOT / "target").resolve()):
         raise ValueError("Expected a separate package coordinator")
     # Cargo can reuse this path for the next coordinator. Keep each copy
@@ -471,6 +494,20 @@ def installed_packages(tmp, target, mac, install, test):
     print("PASS: installed bytes matched both verified archives", flush=True)
 
 
+def windows_window(tmp, target, install):
+    if (guard() != target or os.environ["JETCLASH_TEST_SCOPE"] != "window"
+            or target != "x86_64-pc-windows-msvc" or os.path.lexists(install)
+            or os.path.lexists(ROOT / "dist")):
+        raise ValueError("Expected a clean Windows package test VM")
+    source, coordinator = packaged(tmp, "window", target, False)
+    shutil.copytree(source, install, copy_function=shutil.copy)
+    check_copy(source, install)
+    exercise(coordinator, "windows::scm::runner::window::packaged_window", baseline(False), False, None)
+    check_copy(source, install)
+    shutil.rmtree(install)
+    print("PASS: window test left the verified package unchanged", flush=True)
+
+
 def main():
     target = guard()
     os.chdir(ROOT)
@@ -491,6 +528,9 @@ def main():
     if os.path.lexists(install):
         raise ValueError("Refusing to touch an existing installation")
     with tempfile.TemporaryDirectory(prefix="service-ci-") as tmp:
+        if os.environ["JETCLASH_TEST_SCOPE"] == "window":
+            windows_window(Path(tmp), target, install)
+            return
         if os.environ["JETCLASH_TEST_SCOPE"] == "installed":
             installed_packages(Path(tmp), target, mac, install, test)
             return

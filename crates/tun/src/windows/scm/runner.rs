@@ -2,6 +2,7 @@
 //! the production maintenance helper and a separate standard client.
 mod package;
 mod standard;
+mod window;
 use super::*;
 use crate::{
     Status,

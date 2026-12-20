@@ -22,6 +22,15 @@ class ServiceFixtureTests(unittest.TestCase):
                        CARGO_NET_OFFLINE="true", NATIVE_TARGET=target, JETCLASH_TEST_SCOPE="service")
             with patch.dict(os.environ, env, clear=True), patch("sys.platform", system):
                 self.assertEqual(S["guard"](), target)
+                with patch.dict(os.environ, JETCLASH_TEST_SCOPE="window"):
+                    if system == "win32":
+                        self.assertEqual(S["guard"](), target)
+                    else:
+                        with self.assertRaises(ValueError):
+                            S["guard"]()
+                    with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"]), \
+                            self.assertRaises(ValueError):
+                        S["guard"]()
                 for scope in ["adapter", "resolver", "desktop", "installed"]:
                     with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope):
                         self.assertEqual(S["guard"](), target)
@@ -85,7 +94,7 @@ class ServiceFixtureTests(unittest.TestCase):
                               [*lines[:-4], strict, normal, *lines[-2:]]]:
                     with self.assertRaisesRegex(ValueError, "takeover results"):
                         S["check_result"](result(*items))
-                for scope in ["service", "adapter", "resolver", "desktop", "installed"]:
+                for scope in ["service", "adapter", "resolver", "desktop", "installed", "window"]:
                     with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope), self.assertRaises(ValueError):
                         S["check_result"](valid)
 

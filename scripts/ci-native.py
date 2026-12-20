@@ -109,6 +109,8 @@ def tun_native():
         if sys.platform == "darwin":
             binary = Path(tmp) / "tun-tests"
             cmd = ["xcrun", "clang", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-fblocks"]
+            subprocess.run([*cmd, "-mmacosx-version-min=13.0", "-fsyntax-only",
+                            ROOT / "packaging/window-observer.m"], check=True)
             subprocess.run([*cmd, "-mmacosx-version-min=13.0", "-fsyntax-only", "daemon.m"],
                            cwd=source / "macos", check=True)
             subprocess.run([*cmd, "-mmacosx-version-min=10.15", "-DJC_TEST_OLD_SDK",

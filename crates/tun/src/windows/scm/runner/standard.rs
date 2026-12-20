@@ -194,6 +194,24 @@ impl Station {
             Ok(station)
         }
     }
+
+    pub(super) fn on_desktop(&mut self, test: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("window"));
+        // SAFETY: the coordinator runs just one test on this thread. Both
+        // borrowed USER handles remain open; the console is never switched.
+        unsafe {
+            let station = GetProcessWindowStation();
+            let desktop = GetThreadDesktop(GetCurrentThreadId());
+            ensure!(!station.is_null() && !desktop.is_null());
+            succeeded(SetProcessWindowStation(self.handle))?;
+            let result = succeeded(SetThreadDesktop(self.desktop))
+                .context("Enter private test desktop")
+                .and_then(|()| test(self));
+            succeeded(SetProcessWindowStation(station)).context("Restore process station")?;
+            succeeded(SetThreadDesktop(desktop)).context("Restore test thread desktop")?;
+            result
+        }
+    }
 }
 
 pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
@@ -208,6 +226,7 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         Some(pipe),
         &format!("--ignored --exact {test} --test-threads=1 --color=never"),
         station,
+        None,
     )
 }
 
@@ -216,10 +235,20 @@ pub(super) fn packaged(
     station: &mut Station,
 ) -> Result<(OwnedHandle, u32)> {
     ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("installed"));
-    launch(None, &probe.args().join(" "), station)
+    launch(None, &probe.args().join(" "), station, None)
 }
 
-fn launch(pipe: Option<&str>, args: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
+pub(super) fn window(home: &Path, station: &mut Station) -> Result<(OwnedHandle, u32)> {
+    ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("window"));
+    launch(None, "", station, Some(home))
+}
+
+fn launch(
+    pipe: Option<&str>,
+    args: &str,
+    station: &mut Station,
+    home: Option<&Path>,
+) -> Result<(OwnedHandle, u32)> {
     let token = restricted(&station.acl).context("Restrict the CI runner's own token")?;
     let root = identity::program_dir()?;
     let exe = root.join("jetclash.exe");
@@ -262,6 +291,9 @@ fn launch(pipe: Option<&str>, args: &str, station: &mut Station) -> Result<(Owne
             continue;
         }
         let value = match key {
+            "JETCLASH_HOME" if home.is_some() => {
+                home.context(INVALID)?.to_str().context(INVALID)?.to_owned()
+            }
             "JETCLASH_HOME" if pipe.is_none() => {
                 root.join("unused").to_str().context(INVALID)?.to_owned()
             }
