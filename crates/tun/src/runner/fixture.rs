@@ -18,7 +18,7 @@ pub(crate) fn guard(system: &str) -> Result<()> {
         sha.len() == 40
             && matches!(
                 scope,
-                "service" | "adapter" | "resolver" | "desktop" | "takeover"
+                "service" | "adapter" | "resolver" | "desktop" | "takeover" | "installed"
             )
             && sha.bytes().all(|b| b.is_ascii_hexdigit())
             && matches!(

@@ -1,7 +1,8 @@
 """Manual installation fixture for disposable GitHub-hosted VMs only.
 
-The helper is a normal release build. Its administrator-approved client is a
-separate libtest executable. Neither test binaries nor grants leave the VM.
+The helper is a normal release build. The installed scope uses the packaged
+desktop with an external coordinator. Other scopes authorize a libtest client.
+Neither test binaries nor grants leave the VM.
 """
 
 import json
@@ -11,6 +12,7 @@ import plistlib
 import re
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,7 +37,7 @@ def guard():
             and os.environ.get("GITHUB_REPOSITORY") == "ultimatevegance/jetclash"
             and os.environ.get("GITHUB_REF") in ("refs/heads/feat/authorized-tun", "refs/heads/main")
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and scope in ("service", "adapter", "resolver", "desktop", "takeover")
+            and scope in ("service", "adapter", "resolver", "desktop", "takeover", "installed")
             and os.environ.get("JETCLASH_TEST_TAKEOVER", "") == (revision if scope == "takeover" else "")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
@@ -45,10 +47,17 @@ def guard():
     return target
 
 
-def client(service, mac, generation, *, worker=False, core_pin=None):
+def client(service, mac, generation, *, worker=False, core_pin=None, packaged=None):
     env = os.environ.copy()
-    for key in (PKG["LOCAL_MODE"], PKG["CORE_PIN"], PKG["SERVICE_PIN"], "JETCLASH_TEST_GENERATION"):
+    for key in (PKG["LOCAL_MODE"], PKG["CORE_PIN"], PKG["SERVICE_PIN"],
+                "JETCLASH_TEST_GENERATION", "JETCLASH_TEST_DESKTOP"):
         env.pop(key, None)
+    if (packaged is not None) != (env.get("JETCLASH_TEST_SCOPE") == "installed"):
+        raise ValueError("Packaged desktop required only for the installed scope")
+    if packaged is not None:
+        if worker or core_pin is not None or generation not in ("previous", "upgrade"):
+            raise ValueError("Invalid package coordinator build")
+        env["JETCLASH_TEST_DESKTOP"] = PKG["digest"](packaged)
     if generation is not None:
         env["JETCLASH_TEST_GENERATION"] = generation
     if mac:
@@ -76,8 +85,9 @@ def client(service, mac, generation, *, worker=False, core_pin=None):
                 and "ui-driver" not in item["features"]):
             artifacts.append(Path(item["executable"]))
     if (len(artifacts) != 1 or not PKG["contains_pin"](artifacts[0], pin)
+            or (packaged is not None and not PKG["contains_pin"](artifacts[0], env["JETCLASH_TEST_DESKTOP"]))
             or (core_pin and not PKG["contains_pin"](artifacts[0], core_pin))):
-        raise ValueError("Expected one test client bound to the sealed service")
+        raise ValueError("Expected one test executable bound to the sealed programs")
     return artifacts[0]
 
 
@@ -155,6 +165,24 @@ def check_result(result, generation=None):
         return
     if takeovers:
         raise ValueError("Unexpected VM default route test")
+    if scope == "installed":
+        expected = {
+            "previous": [
+                "first package verified its service and ordinary core",
+                "first package left an idle registration for replacement",
+            ],
+            "upgrade": [
+                "upgraded desktop rejected the old grant and required repair",
+                "upgraded package verified the replacement service and ordinary core",
+                "upgraded desktop verified service removal",
+                "fresh installation of the new package verified service and ordinary core",
+                "service, authorization and private workspace removed",
+            ],
+        }
+        if (generation not in expected or [s for s in reports if s.startswith("PASS: ")]
+                != ["PASS: " + s for s in expected[generation]]):
+            raise ValueError("Incomplete installed package results")
+        return
     if scope == "desktop":
         expected = [
             "stale and unapproved requests preserved the ordinary proxy",
@@ -316,14 +344,131 @@ def replace_build(install, previous, upgrade, mac):
 
 
 def exercise(executable, test, before, mac, generation):
+    env = os.environ.copy()
+    if env["JETCLASH_TEST_SCOPE"] == "installed":
+        if generation not in ("previous", "upgrade") or not test.endswith("::package::installed_package"):
+            raise ValueError("Expected a package coordinator")
+        env["JETCLASH_TEST_GENERATION"] = generation
     try:
         result = subprocess.run([executable, "--ignored", "--exact", test, "--nocapture",
                                  "--test-threads=1", "--color=never"], timeout=420, text=True,
-                                encoding="utf-8", errors="replace", stdout=subprocess.PIPE)
+                                encoding="utf-8", errors="replace", stdout=subprocess.PIPE, env=env)
         print(result.stdout, end="")
     finally:
         restored(before, baseline(mac))
     check_result(result, generation)
+
+
+def package_env(generation):
+    """Build ordinary distribution binaries, without any of the fixture flags."""
+    if generation not in ("previous", "upgrade") or "CARGO_PROFILE_RELEASE_OPT_LEVEL" in os.environ:
+        raise ValueError("Unexpected package generation or build override")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JETCLASH_")}
+    if generation == "previous":
+        env["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "2"
+    return env
+
+
+def packaged(tmp, generation, target, mac):
+    """Only the contents of the verified archive will enter the installation."""
+    if guard() != target or os.environ["JETCLASH_TEST_SCOPE"] != "installed":
+        raise ValueError("Not an installed package run")
+    env = package_env(generation)
+    system = "macos" if mac else "windows"
+    arch = "arm64" if target.startswith("aarch64-") else "x86_64"
+    dist = ROOT / "dist"
+    subprocess.run([sys.executable, "-I", "scripts/package-jetclash.py"], check=True, env=env)
+    smoke = runpy.run_path(str(ROOT / "scripts/smoke-package.py"))
+    verify = smoke["VERIFY"]
+    staged = verify["verify"](dist, system, arch, target, release=mac)
+    archive = dist / f"JetClash-{system}-{arch}.zip"
+    digest = PKG["digest"](archive)
+    extracted = tmp / generation
+    extracted.mkdir()
+    verify["check_zip"](staged, archive, extract_to=extracted)
+    smoke["check_copy"](extracted, system, arch, target, archive)
+    if generation == "upgrade" and mac:
+        dmg = runpy.run_path(str(ROOT / "scripts/package-dmg.py"))
+        image = dmg["build"](dist, system, arch, target)
+        print(f"{image.name} SHA-256: {PKG['digest'](image)}", flush=True)
+    app = extracted / staged.name
+    verify["check_zip"](app, archive)
+    if digest != PKG["digest"](archive):
+        raise ValueError("Archive changed during package verification")
+    print(f"{generation} {archive.name} SHA-256: {digest}", flush=True)
+    files = app / "Contents/MacOS" if mac else app
+    ext = "" if mac else ".exe"
+    desktop, service = (files / (name + ext) for name in ("jetclash", "jetclash-service"))
+    for file in (desktop, service):
+        for marker in ("JETCLASH_SERVICE_CI", "JETCLASH_TEST_", "::runner::package::installed_package"):
+            if PKG["contains_pin"](file, marker):
+                raise ValueError("Unexpected test fixture in a packaged executable")
+        print(f"{generation} {file.name} SHA-256: {PKG['digest'](file)}", flush=True)
+    binary = client(service, mac, generation, packaged=desktop)
+    if not binary.resolve().is_relative_to((ROOT / "target").resolve()):
+        raise ValueError("Expected a separate package coordinator")
+    # Cargo can reuse this path for the next coordinator. Keep each copy
+    # outside the ZIP tree and never re-sign an installed executable.
+    coordinator = tmp / (generation + "-coordinator" + ext)
+    PKG["copy"](binary, coordinator, True)
+    return app, coordinator
+
+
+def check_copy(source, install, *, journal=False):
+    """Allow only the known Windows owner lock between the two transactions."""
+    def snapshot(root, allow_owner):
+        files = {}
+        pending = [root]
+        owner = False
+        while pending:
+            path = pending.pop()
+            entry = path.lstat()
+            relative = path.relative_to(root)
+            if (stat.S_ISLNK(entry.st_mode)
+                    or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError("Unexpected link in installation")
+            if stat.S_ISDIR(entry.st_mode):
+                pending.extend(path.iterdir())
+                if not (allow_owner and relative == Path("service-data")):
+                    files[relative] = None
+                continue
+            if path == root or not stat.S_ISREG(entry.st_mode):
+                raise ValueError("Unexpected package entry")
+            if allow_owner and relative == Path("service-data/owner"):
+                owner = True
+                continue
+            if entry.st_nlink != 1:
+                raise ValueError("Unexpected link in installation")
+            files[relative] = stat.S_IMODE(entry.st_mode), PKG["digest"](path)
+        if allow_owner and not owner:
+            raise ValueError("Missing service owner lock")
+        return files
+    if snapshot(source, False) != snapshot(install, journal):
+        raise ValueError("Installed package differs from the verified ZIP")
+
+
+def installed_packages(tmp, target, mac, install, test):
+    if guard() != target or os.environ["JETCLASH_TEST_SCOPE"] != "installed":
+        raise ValueError("Expected the isolated package scope")
+    if os.path.lexists(ROOT / "dist") or os.path.lexists(install):
+        raise ValueError("Expected a clean workspace and no installation")
+    previous, first = packaged(tmp, "previous", target, mac)
+    # Release dependencies for two optimization levels can exhaust a hosted
+    # VM's disk. The first verified package and coordinator are outside target.
+    subprocess.run(["cargo", "clean", "--locked", "--profile", "release"], check=True)
+    current, second = packaged(tmp, "upgrade", target, mac)
+    test = test.removesuffix("installed_service") + "package::installed_package"
+    shutil.copytree(previous, install, copy_function=shutil.copy)
+    check_copy(previous, install)
+    before = baseline(mac)
+    exercise(first, test, before, mac, "previous")
+    check_copy(previous, install, journal=not mac)
+    replace_build(install, previous, current, mac)
+    check_copy(current, install, journal=not mac)
+    exercise(second, test, before, mac, "upgrade")
+    check_copy(current, install)
+    shutil.rmtree(install)
+    print("PASS: installed bytes matched both verified archives", flush=True)
 
 
 def main():
@@ -346,6 +491,9 @@ def main():
     if os.path.lexists(install):
         raise ValueError("Refusing to touch an existing installation")
     with tempfile.TemporaryDirectory(prefix="service-ci-") as tmp:
+        if os.environ["JETCLASH_TEST_SCOPE"] == "installed":
+            installed_packages(Path(tmp), target, mac, install, test)
+            return
         app = Path(tmp) / "current" / install.name
         upgrading = os.environ["JETCLASH_TEST_SCOPE"] == "service"
         if upgrading:

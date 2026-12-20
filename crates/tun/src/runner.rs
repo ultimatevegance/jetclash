@@ -2,6 +2,7 @@
 pub(crate) mod adapter;
 pub(crate) mod desktop;
 pub(crate) mod fixture;
+pub(crate) mod installed;
 pub(crate) mod recovery;
 use crate::hosted::{Adapter, Policy, Reservation, Session, interrupted};
 use anyhow::{Context, Result, ensure};

@@ -8,6 +8,8 @@ use crate::runner::{
 use anyhow::Context;
 use std::{fs, os::unix::fs::MetadataExt, time::Instant};
 
+mod package;
+
 fn maintenance(action: Action, grant: &Grant, success: bool) -> Result<()> {
     let script = bootstrap(action, grant)?;
     execute(&script, success).with_context(|| format!("Maintenance: {action:?}"))

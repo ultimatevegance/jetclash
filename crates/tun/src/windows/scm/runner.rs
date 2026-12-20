@@ -1,5 +1,6 @@
 //! Manually dispatched disposable Windows VM. The elevated runner launches
 //! the production maintenance helper and a separate standard client.
+mod package;
 mod standard;
 use super::*;
 use crate::{
@@ -496,6 +497,20 @@ fn administrator() -> Result<(Installation, u32)> {
     Ok((install, session))
 }
 
+fn park(install: &Installation) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+
+    let old = install.verify_server(running(install)?)?;
+    let service = Service::open(true)?.context(INVALID)?;
+    service.quiesce()?;
+    // SAFETY: the original service process handle remains pinned here.
+    ensure!(unsafe { WaitForSingleObject(old.as_raw_handle(), 10_000) } == WAIT_OBJECT_0);
+    service.configure(None, true)?;
+    ensure!(service.current(install)? && service.status()?.dwCurrentState == SERVICE_STOPPED);
+    Ok(())
+}
+
 #[test]
 #[ignore = "launches the installed desktop test on a disposable Windows VM"]
 fn installed_desktop() -> Result<()> {
@@ -561,22 +576,13 @@ fn installed_service() -> Result<()> {
         helper(&install, client, Action::Install, true).context("Install")?;
     }
     if generation == Generation::Previous {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::{
-            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
-        };
-
-        let old = install.verify_server(running(&install)?)?;
         send(&mut ch, "registered")?;
         expect(&mut ch, "ready")?;
-        let service = Service::open(true)?.context(INVALID)?;
-        service.quiesce()?;
-        // SAFETY: the original service process handle remains pinned here.
-        ensure!(unsafe { WaitForSingleObject(old.as_raw_handle(), 10_000) } == WAIT_OBJECT_0);
-        service.configure(None, true)?;
+        park(&install)?;
         send(&mut ch, "stopped")?;
         expect(&mut ch, "parked")?;
         standard::exited(process)?;
+        let service = Service::open(true)?.context(INVALID)?;
         ensure!(service.current(&install)? && service.status()?.dwCurrentState == SERVICE_STOPPED);
         println!("PASS: previous generation idle and registered for upgrade");
         return Ok(());

@@ -304,6 +304,12 @@ recovery, repair and removal in isolated test environments on the target OSes.
 
    The [isolated VM checks](TUN.md) use existing administrator rights and
    publish no artifacts. `service` tests upgrades and recovery with TUN off.
+   `installed` extracts two verified release ZIPs built from one commit. A
+   separate test process handles administration while the packaged desktop
+   checks its service and runs the offline core check as a standard user.
+   The second build uses the default release profile. The test verifies
+   same-path upgrade, refusal of the old grant, repair, removal and a clean
+   reinstall. It does not activate TUN or operate any authentication prompts.
    `adapter`, `resolver` and `desktop` route only synthetic ranges. `resolver`
    also tests system DNS. Only `takeover` may replace VM default routes; it
    requires the independent `vm_default_route` checkbox. Leave that checkbox

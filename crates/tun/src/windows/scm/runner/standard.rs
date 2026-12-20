@@ -197,19 +197,33 @@ impl Station {
 }
 
 pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
-    let token = restricted(&station.acl).context("Restrict the CI runner's own token")?;
-    let exe = identity::program_dir()?.join("jetclash.exe");
     let test = if option_env!("JETCLASH_TEST_SCOPE") == Some("desktop") {
         crate::runner::fixture::desktop_only()?;
         "installed_desktop"
     } else {
-        ensure!(exe == std::env::current_exe()?);
+        ensure!(identity::program_dir()?.join("jetclash.exe") == std::env::current_exe()?);
         "windows::scm::runner::standard_client"
     };
-    let mut command = wide(format!(
-        r#""{}" --ignored --exact {test} --test-threads=1 --color=never"#,
-        exe.display()
-    ));
+    launch(
+        Some(pipe),
+        &format!("--ignored --exact {test} --test-threads=1 --color=never"),
+        station,
+    )
+}
+
+pub(super) fn packaged(
+    probe: crate::runner::installed::Probe,
+    station: &mut Station,
+) -> Result<(OwnedHandle, u32)> {
+    ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("installed"));
+    launch(None, &probe.args().join(" "), station)
+}
+
+fn launch(pipe: Option<&str>, args: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
+    let token = restricted(&station.acl).context("Restrict the CI runner's own token")?;
+    let root = identity::program_dir()?;
+    let exe = root.join("jetclash.exe");
+    let mut command = wide(format!(r#""{}" {args}"#, exe.display()));
     let mut env = Vec::new();
     for key in [
         "CARGO_NET_OFFLINE",
@@ -218,6 +232,7 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         "GITHUB_REF",
         "GITHUB_REPOSITORY",
         "GITHUB_SHA",
+        "JETCLASH_HOME",
         "JETCLASH_SERVICE_CI",
         "JETCLASH_TEST_PARENT",
         "JETCLASH_TEST_PIPE",
@@ -232,9 +247,27 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         "USERPROFILE",
         "windir",
     ] {
+        if pipe.is_none()
+            && !matches!(
+                key,
+                "JETCLASH_HOME"
+                    | "ProgramFiles"
+                    | "SystemRoot"
+                    | "TEMP"
+                    | "TMP"
+                    | "USERPROFILE"
+                    | "windir"
+            )
+        {
+            continue;
+        }
         let value = match key {
+            "JETCLASH_HOME" if pipe.is_none() => {
+                root.join("unused").to_str().context(INVALID)?.to_owned()
+            }
+            "JETCLASH_HOME" => continue,
             "JETCLASH_TEST_PARENT" => std::process::id().to_string(),
-            "JETCLASH_TEST_PIPE" => pipe.to_owned(),
+            "JETCLASH_TEST_PIPE" => pipe.context(INVALID)?.to_owned(),
             "JETCLASH_TEST_TAKEOVER" if option_env!("JETCLASH_TEST_SCOPE") != Some("takeover") => {
                 continue;
             }
@@ -249,7 +282,7 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
-    // SAFETY: one fixed test, a freshly restricted primary token, no inherited
+    // SAFETY: fixed arguments, a freshly restricted primary token, no inherited
     // handles or console. The sorted UTF-16 environment is double terminated.
     unsafe {
         succeeded(CreateProcessAsUserW(
@@ -275,12 +308,19 @@ pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u
 }
 
 pub(super) fn exited(process: OwnedHandle) -> Result<()> {
+    exit_code(process, 10_000, 0)
+}
+
+pub(super) fn exit_code(process: OwnedHandle, timeout: u32, expected: u32) -> Result<()> {
     let mut code = 1;
     // SAFETY: the test owns this child handle for the entire wait.
     unsafe {
-        ensure!(WaitForSingleObject(process.as_raw_handle(), 10_000) == WAIT_OBJECT_0);
+        ensure!(WaitForSingleObject(process.as_raw_handle(), timeout) == WAIT_OBJECT_0);
         succeeded(GetExitCodeProcess(process.as_raw_handle(), &mut code))?;
     }
-    ensure!(code == 0, "Standard client failed: {code}");
+    ensure!(
+        code == expected,
+        "Standard client returned {code}, expected {expected}"
+    );
     Ok(())
 }

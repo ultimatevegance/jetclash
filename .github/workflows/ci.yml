@@ -13,7 +13,7 @@ on:
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, service, adapter, resolver, desktop, takeover]
+        options: [check, package, assemble, service, adapter, resolver, desktop, takeover, installed]
       vm_default_route:
         description: "Takeover only: allow temporary default routing and system DNS on disposable hosted VMs"
         type: boolean
@@ -67,14 +67,16 @@ jobs:
       - run: python -m unittest discover -s packaging
 
   # Manual and branch-only. No secrets, signing, artifacts or user profiles.
-  # Adapter, resolver and desktop route only synthetic ranges. Takeover
+  # Installed uses release ZIPs and never activates TUN. Adapter, resolver
+  # and desktop route only synthetic ranges. Takeover
   # requires separate consent. Only resolver and takeover register VM DNS.
   service:
     needs: checks
     if: >-
       github.event_name == 'workflow_dispatch' &&
       (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' ||
-       inputs.scope == 'desktop' || (inputs.scope == 'takeover' && inputs.vm_default_route == true)) &&
+       inputs.scope == 'desktop' || inputs.scope == 'installed' ||
+       (inputs.scope == 'takeover' && inputs.vm_default_route == true)) &&
       github.repository == 'ultimatevegance/jetclash' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
     strategy:
@@ -88,7 +90,7 @@ jobs:
           - os: windows-2025
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.scope == 'desktop' && 75 || 30 }}
+    timeout-minutes: ${{ inputs.scope == 'installed' && 120 || inputs.scope == 'desktop' && 75 || 30 }}
     env:
       NATIVE_TARGET: ${{ matrix.target }}
       GIT_CONFIG_COUNT: '1'
@@ -109,9 +111,9 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
       - uses: ./.github/actions/desktop-tools
-        if: inputs.scope == 'desktop'
+        if: inputs.scope == 'desktop' || inputs.scope == 'installed'
       - name: Prepare the native desktop dependencies for offline tests
-        if: inputs.scope == 'desktop'
+        if: inputs.scope == 'desktop' || inputs.scope == 'installed'
         shell: bash
         run: |
           cargo fetch --locked --target "$NATIVE_TARGET"
@@ -129,7 +131,7 @@ jobs:
     needs: checks
     if: >-
       inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' &&
-      inputs.scope != 'desktop' && inputs.scope != 'takeover'
+      inputs.scope != 'desktop' && inputs.scope != 'takeover' && inputs.scope != 'installed'
     strategy:
       fail-fast: false
       matrix:
