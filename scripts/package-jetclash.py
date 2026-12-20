@@ -10,6 +10,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,8 @@ SYSTEMS = {"apple-darwin": "macos", "unknown-linux-gnu": "linux", "pc-windows-ms
 CORE_PIN = "JETCLASH_PACKAGED_MIHOMO"
 SERVICE_PIN = "JETCLASH_PACKAGED_SERVICE"
 SERVICE = "jetclash-service"
+SHADERS = ("quad", "opaque_quad", "shadow", "path_tile", "underline", "monochrome_sprite",
+           "subpixel_sprite", "polychrome_sprite")
 ICON_SIZES = (16, 32, 128, 256, 512)
 ICON_SHA256 = "b780ce40101089644cb12cf5141a515041c89af94af93033aebf7052fb69be70"
 
@@ -44,6 +47,48 @@ def host():
     if cpu not in ("x86_64", "aarch64") or suffix not in SYSTEMS:
         raise ValueError(f"Unsupported Rust host: {target}")
     return target, SYSTEMS[suffix], "arm64" if cpu == "aarch64" else cpu
+
+
+def shader_profile(data):
+    """Read the shader model from a DXBC program chunk produced by the Windows SDK."""
+    if len(data) < 36 or data[:4] != b"DXBC":
+        return None
+    size, count = struct.unpack_from("<II", data, 24)
+    if size != len(data) or not 1 <= count <= (size - 32) // 4:
+        return None
+    profile = None
+    for i in range(count):
+        offset, = struct.unpack_from("<I", data, 32 + i * 4)
+        if offset < 32 + count * 4 or offset + 8 > size:
+            return None
+        kind, length = struct.unpack_from("<4sI", data, offset)
+        if length > size - offset - 8:
+            return None
+        if kind in (b"SHDR", b"SHEX"):
+            if profile is not None or length < 8:
+                return None
+            profile, words = struct.unpack_from("<II", data, offset + 8)
+            if words * 4 != length:
+                return None
+    return profile
+
+
+def check_shaders(binary, outputs):
+    # GPUI's cross-host debug build emits empty .cso placeholders. A successful
+    # PE link or a headless --verify-install doesn't exercise Direct3D at all.
+    if len(outputs) != 1:
+        raise ValueError("Expected one GPUI Direct3D shader build from this Cargo invocation")
+    folder = outputs[0]
+    with binary.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        for module in SHADERS:
+            for stage, profile in (("vs", 0x10041), ("ps", 0x41)):
+                path = folder / f"{module}_{stage}.cso"
+                if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 16 << 20:
+                    raise ValueError(f"Missing or invalid GPUI shader: {path.name}")
+                code = path.read_bytes()
+                if shader_profile(code) != profile or image.find(code) < 0:
+                    raise ValueError(f"Invalid or missing embedded GPUI shader: {path.name}")
+    print(f"Verified {2 * len(SHADERS)} embedded GPUI shaders (vs_4_1, ps_4_1)")
 
 
 def build(debug, system, pin=None, *, service=False, service_pin=None):
@@ -60,6 +105,9 @@ def build(debug, system, pin=None, *, service=False, service_pin=None):
     env = os.environ.copy()
     env.pop(CORE_PIN, None)
     env.pop(SERVICE_PIN, None)
+    if system == "windows":
+        # Packaging is native: only use the local Windows SDK compiler.
+        env.pop("GPUI_SHADERS_DIR", None)
     if service and system == "macos":
         env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
     if pin is not None:
@@ -67,12 +115,18 @@ def build(debug, system, pin=None, *, service=False, service_pin=None):
     if service_pin is not None:
         env[SERVICE_PIN] = service_pin
     result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, check=True, env=env)
+    shaders = []
     for line in result.stdout.splitlines():
         event = json.loads(line)
+        if (event.get("reason") == "build-script-executed"
+                and event["package_id"].endswith("#gpui_renderer_d3d11@0.3.0")):
+            shaders.append(Path(event["out_dir"]))
         if (event.get("reason") == "compiler-artifact"
                 and event.get("executable") and Path(event["executable"]) == binary):
             if "ui-driver" in event["features"]:
                 raise ValueError("Refusing to package a ui-driver build")
+            if system == "windows" and not service:
+                check_shaders(binary, shaders)
             return binary
     raise ValueError(f"Cargo did not report {binary}; use the default native Cargo output path")
 

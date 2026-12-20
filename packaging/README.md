@@ -60,6 +60,11 @@ Native system libraries remain prerequisites. Windows includes
 `jetclash-service.exe` next to `jetclash.exe`. Build the service first:
 the desktop embeds the SHA-256 of the exact service executable. Changing the
 helper, including its signature, requires rebuilding and rechecking the desktop.
+Native packaging ignores `GPUI_SHADERS_DIR` and builds with the Windows SDK.
+Set `GPUI_FXC_PATH` if the compiler is outside the normal SDK path. The build
+checks all 16 Direct3D shader objects from this Cargo invocation, including
+their shader model and exact bytes in the desktop executable. Verify actual
+rendering in an interactive Windows session separately.
 For TUN, install the complete verified directory as `%ProgramFiles%\JetClash`
 with administrator ownership and standard users limited to read and execute.
 Start the desktop without elevation. Installing the service requires UAC

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import plistlib
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,11 @@ import zipfile
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package-jetclash.py"
 pkg = runpy.run_path(str(SCRIPT))
 IDENTITY = "Developer ID Application: Example (TEST123456)"
+
+
+def shader(profile, index):
+    return b"DXBC" + bytes(16) + struct.pack("<IIII4sIIII", 1, 56, 1, 36, b"SHDR",
+                                             12, profile, 3, index)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS iconutil")
@@ -70,7 +76,21 @@ class PackageTests(unittest.TestCase):
             pin = env.get(pkg["CORE_PIN"], "") + env.get(pkg["SERVICE_PIN"], "")
             binary.write_bytes(b"fixture:" + name.encode() + pin.encode())
             event = {"reason": "compiler-artifact", "executable": str(binary), "features": []}
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(event).encode())
+            events = [event]
+            if binary.name == "jetclash.exe":
+                self.assertNotIn("GPUI_SHADERS_DIR", env)
+                out = self.root / "shaders"
+                out.mkdir(exist_ok=True)
+                events.insert(0, {"reason": "build-script-executed",
+                                  "package_id": "registry+fixture#gpui_renderer_d3d11@0.3.0",
+                                  "out_dir": str(out)})
+                with binary.open("ab") as f:
+                    for i, module in enumerate(pkg["SHADERS"]):
+                        for stage, profile in (("vs", 0x10041), ("ps", 0x41)):
+                            code = shader(profile, i)
+                            (out / f"{module}_{stage}.cso").write_bytes(code)
+                            f.write(code)
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(map(json.dumps, events)).encode())
         self.assertNotIn(Path(cmd[0]).name, {"brew", "iconutil", "rsvg-convert", "clang"})
         if "--sign" in cmd:
             self.signers[cmd[-1]] = cmd[cmd.index("--sign") + 1]
@@ -354,6 +374,29 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(archive.namelist(), sorted(archive.namelist()))
                 self.assertIn(app.name + "/engines/mihomo" + exe, archive.namelist())
         self.assertEqual(self.run.call_count, 5)
+
+    def test_windows_package_needs_all_sixteen_matching_compiled_shaders(self):
+        self.binary = self.binary.with_suffix(".exe")
+        with patch.dict(os.environ, GPUI_SHADERS_DIR="untrusted"):
+            binary = pkg["build"](False, "windows")
+        out = self.root / "shaders"
+        self.assertEqual(len(list(out.glob("*.cso"))), 16)
+        for folders in ([], [out, out]):
+            with self.assertRaisesRegex(ValueError, "one GPUI"):
+                pkg["check_shaders"](binary, folders)
+        path = out / "shadow_vs.cso"
+        original = path.read_bytes()
+        for data in [b"", bytes(len(original)), original[:-1], original + b"extra",
+                     shader(0x41, 2), shader(0x10041, 99),
+                     original[:32] + bytes([255] * 4) + original[36:],
+                     original[:40] + bytes([255] * 4) + original[44:],
+                     original[:48] + bytes(4) + original[52:]]:
+            path.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "shadow_vs.cso"):
+                pkg["check_shaders"](binary, [out])
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "shadow_vs.cso"):
+            pkg["check_shaders"](binary, [out])
 
     def test_cargo_profiles_and_driver_guard(self):
         self.run.side_effect = None
