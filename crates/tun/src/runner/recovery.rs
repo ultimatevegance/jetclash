@@ -154,6 +154,49 @@ pub(crate) enum Loss {
 
 pub(crate) const LOSSES: [Loss; 2] = [Loss::Core, Loss::Service];
 
+// Invalidate the existing grant while its core is running. This is a test
+// of the production authorization checks, independent of process loss or
+// user interaction with the administrator sheet. Do not enable TUN here.
+pub(crate) fn revoked(
+    status: Status,
+    mut invalidate: impl FnMut(bool) -> Result<()>,
+) -> Result<()> {
+    guard(if cfg!(windows) { "Windows" } else { "macOS" })?;
+    ensure!(generation()? == Generation::Upgrade);
+    let adapter = Adapter::settings(
+        json!({"auto-route":false,"dns-mode":"disabled","dns-hijack":[]}),
+        "mixed",
+    )?;
+    exercise(adapter, false, |session, _| {
+        let old = session.access();
+        ensure!(old.alive() && crate::status() == Status::Busy);
+        invalidate(true)?;
+        let revoked = (|| -> Result<()> {
+            ensure!(crate::status() == status, "Invalid grant was accepted");
+            let end = Instant::now() + Duration::from_secs(10);
+            while session.healthy() {
+                ensure!(
+                    Instant::now() < end,
+                    "Grant revocation did not stop the lease"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            ensure!(!old.alive());
+            session.stop().context("Revoked grant cleanup")?;
+            ensure!(old.exited() && crate::status() == status);
+            Ok(())
+        })();
+        invalidate(false)?;
+        revoked?;
+        ensure!(!old.alive() && !session.healthy());
+        ensure!(
+            old.request("GET", "/configs", None, Duration::from_secs(1))
+                .is_err()
+        );
+        Ok(())
+    })
+}
+
 pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()>) -> Result<()> {
     require_adapter()?;
     let desktop = tempfile::tempdir()?;

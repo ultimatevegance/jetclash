@@ -64,7 +64,13 @@ class ServiceFixtureTests(unittest.TestCase):
     def test_exactly_one_executed_test(self):
         previous = "test fixture ... PASS: previous generation idle and registered for upgrade\n"
         upgrade = ("PASS: upgrade rejected stale authorization and bound both new binaries\n"
+                   "PASS: grant revocation stopped the core and retired the lease\n"
                    "PASS: explicit repair restored an interrupted registration\n")
+        with patch("sys.platform", "win32"):
+            result = subprocess.CompletedProcess([], 0, stdout=upgrade + "test result: ok. 1 passed; 0 failed;")
+            with self.assertRaisesRegex(ValueError, "failed demand start"):
+                S["check_result"](result, "upgrade")
+        upgrade += "PASS: failed demand start preserved the owner lock and registration\n"
         for status, passed, failed in [(0, 0, 0), (0, 1, 1), (1, 1, 0), (0, 2, 0), (0, 1, 0)]:
             line = f"test result: ok. {passed} passed; {failed} failed; 0 ignored"
             for generation, reports in [("previous", previous), ("upgrade", upgrade)]:

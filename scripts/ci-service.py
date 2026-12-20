@@ -107,8 +107,11 @@ def check_result(result, generation=None):
         required = {
             "previous": ["previous generation idle and registered for upgrade"],
             "upgrade": ["upgrade rejected stale authorization and bound both new binaries",
+                        "grant revocation stopped the core and retired the lease",
                         "explicit repair restored an interrupted registration"],
         }
+        if sys.platform == "win32":
+            required["upgrade"].append("failed demand start preserved the owner lock and registration")
         if generation not in required:
             raise ValueError("Missing service generation")
         reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]

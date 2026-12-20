@@ -37,25 +37,28 @@ fn expired(grant: &Grant) -> Result<()> {
 
 // The only extra ACL in this fixture *denies* writes. Even this conservative
 // change must invalidate the grant. Remove exactly the entry we added.
+fn change_acl(invalidate: bool) -> Result<()> {
+    crate::runner::guard("macOS")?;
+    let record = Path::new(DIR).join(GRANT);
+    let flag = if invalidate { "+a" } else { "-a" };
+    let (code, _) = utility::run(
+        Command::new("/usr/bin/sudo")
+            .args(["-n", "/bin/chmod", flag, "everyone deny write"])
+            .arg(&record),
+        Duration::from_secs(5),
+    )?;
+    ensure!(code == 0, "Could not change the test grant ACL");
+    Ok(())
+}
+
 fn changed_acl(grant: &Grant) -> Result<()> {
     ensure!(grant.current());
-    let record = Path::new(DIR).join(GRANT);
-    let chmod = |flag: &str| -> Result<()> {
-        let (code, _) = utility::run(
-            Command::new("/usr/bin/sudo")
-                .args(["-n", "/bin/chmod", flag, "everyone deny write"])
-                .arg(&record),
-            Duration::from_secs(5),
-        )?;
-        ensure!(code == 0, "Could not change the test grant ACL");
-        Ok(())
-    };
-    chmod("+a")?;
+    change_acl(true)?;
     let result = (|| -> Result<()> {
         ensure!(!grant.current() && status() == Status::Untrusted && peer().is_err());
         maintenance(Action::Repair, grant, false)
     })();
-    chmod("-a")?;
+    change_acl(false)?;
     result?;
     ready(grant)?;
     Ok(())
@@ -211,6 +214,12 @@ fn installed_service() -> Result<()> {
             Ok(())
         })?;
         println!("PASS: disabled service core, maintenance exclusion and clean stop");
+        if generation == Generation::Upgrade {
+            ready(&grant)?;
+            recovery::revoked(Status::Untrusted, change_acl)?;
+            ready(&grant)?;
+            println!("PASS: grant revocation stopped the core and retired the lease");
+        }
         if let Some((scope, cases)) = adapter::selected() {
             for case in cases {
                 ready(&grant)?;

@@ -92,9 +92,40 @@ fn client(ch: &mut Channel) -> Result<()> {
         }
     }
     if generation == Generation::Upgrade {
+        expect(ch, "lease")?;
+        recovery::revoked(Status::NeedsRepair, |invalidate| {
+            if invalidate {
+                send(ch, "revoke")?;
+                expect(ch, "revoked")
+            } else {
+                send(ch, "restore")?;
+                expect(ch, "restored")
+            }
+        })?;
+        ensure!(crate::status() == Status::Ready);
+        send(ch, "retired")?;
+        expect(ch, "contended")?;
+        let service = Service::open(false)?.context(INVALID)?;
+        ensure!(
+            service.start(&install).is_err(),
+            "Started with the owner lock held"
+        );
+        let stopped = service.status()?;
+        ensure!(
+            stopped.dwCurrentState == SERVICE_STOPPED
+                && stopped.dwWin32ExitCode
+                    == windows_sys::Win32::Foundation::ERROR_SERVICE_SPECIFIC_ERROR
+                && stopped.dwServiceSpecificExitCode != 0,
+            "Unexpected failed start: {}/{}/{}",
+            stopped.dwCurrentState,
+            stopped.dwWin32ExitCode,
+            stopped.dwServiceSpecificExitCode
+        );
+        ensure!(crate::status() == Status::NeedsRepair);
+        ensure!(service.status()?.dwCurrentState == SERVICE_STOPPED);
+        send(ch, "failed")?;
         expect(ch, "disabled")?;
         ensure!(crate::status() == Status::NeedsRepair);
-        let service = Service::open(false)?.context(INVALID)?;
         ensure!(
             service.start(&install).is_err() && service.status()?.dwCurrentState == SERVICE_STOPPED
         );
@@ -369,6 +400,18 @@ fn installed_service() -> Result<()> {
         let before_repair = running(&install)?;
         let _previous = install.verify_server(before_repair)?;
         if generation == Generation::Upgrade {
+            send(&mut ch, "lease")?;
+            expect(&mut ch, "revoke")?;
+            ensure!(running(&install)? == before_repair);
+            service.configure(None, false)?;
+            send(&mut ch, "revoked")?;
+            expect(&mut ch, "restore")?;
+            ensure!(service.status()?.dwProcessId == before_repair && !service.current(&install)?);
+            service.configure(None, true)?;
+            send(&mut ch, "restored")?;
+            expect(&mut ch, "retired")?;
+            ensure!(running(&install)? == before_repair && fs::read_dir(&data)?.count() == 1);
+            println!("PASS: grant revocation stopped the core and retired the lease");
             let maintenance = File::options()
                 .write(true)
                 .create_new(true)
@@ -378,6 +421,28 @@ fn installed_service() -> Result<()> {
             helper(&install, client, Action::Repair, false).context("Competing maintenance")?;
             ensure!(running(&install)? == before_repair);
             drop(maintenance);
+            // Model a former child that still holds the private workspace
+            // lock. Neither a demand start nor maintenance may adopt it.
+            service.quiesce()?;
+            let held_owner = File::options()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(data.join("owner"))?;
+            identity::private_file(&held_owner)?;
+            service.configure(None, true)?;
+            send(&mut ch, "contended")?;
+            expect(&mut ch, "failed")?;
+            helper(&install, client, Action::Repair, false).context("Repair with live owner")?;
+            helper(&install, client, Action::Uninstall, false)
+                .context("Uninstall with live owner")?;
+            ensure!(
+                service.status()?.dwCurrentState == SERVICE_STOPPED && service.current(&install)?
+            );
+            ensure!(fs::read_dir(&data)?.count() == 1);
+            drop(held_owner);
+            println!("PASS: failed demand start preserved the owner lock and registration");
             // Interrupt after disabling demand start. A probe must leave
             // the registration disabled until the explicit repair below.
             service.quiesce()?;

@@ -27,7 +27,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_CANCELLED, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        ERROR_CANCELLED, ERROR_SERVICE_SPECIFIC_ERROR, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     System::{
         Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
         Services::{SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STOP_PENDING, SERVICE_STOPPED},
@@ -65,6 +67,9 @@ fn inspect(install: &Installation) -> Result<Status> {
     Ok(match state.dwCurrentState {
         // Inspection never starts a stopped service. A new authorized lease
         // or an explicit attempt to recover a journal may demand-start it.
+        SERVICE_STOPPED if state.dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR => {
+            Status::NeedsRepair
+        }
         SERVICE_STOPPED => Status::Ready,
         SERVICE_START_PENDING | SERVICE_STOP_PENDING => Status::Busy,
         SERVICE_RUNNING => probe(install, state.dwProcessId).unwrap_or(Status::NeedsRepair),
