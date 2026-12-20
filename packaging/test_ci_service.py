@@ -37,11 +37,15 @@ class ServiceFixtureTests(unittest.TestCase):
 
     def test_adapter_requires_its_own_result_and_private_baselines(self):
         line = "test result: ok. 1 passed; 0 failed; 0 ignored"
+        reports = ["PASS: isolated adapter matrix",
+                   "PASS: desktop termination and explicit recovery, armed=false",
+                   "PASS: desktop termination and explicit recovery, armed=true"]
         with patch.dict(os.environ, JETCLASH_TEST_SCOPE="adapter"):
-            with self.assertRaisesRegex(ValueError, "adapter results"):
-                S["check_result"](subprocess.CompletedProcess([], 0, stdout=line))
-            S["check_result"](subprocess.CompletedProcess(
-                [], 0, stdout="PASS: isolated adapter matrix\n" + line))
+            for item in reports:
+                for partial in (reports + [item], [r for r in reports if r != item]):
+                    with self.assertRaisesRegex(ValueError, "adapter results"):
+                        S["check_result"](subprocess.CompletedProcess([], 0, stdout="\n".join(partial + [line])))
+            S["check_result"](subprocess.CompletedProcess([], 0, stdout="\n".join(reports + [line])))
         with self.assertRaises(ValueError) as error:
             S["restored"]({"DNS": "private", "Proxy": "private"}, {"DNS": "other"})
         self.assertEqual(str(error.exception), "Changed VM state: DNS, Proxy")

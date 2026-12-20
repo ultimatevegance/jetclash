@@ -76,7 +76,7 @@ pub(crate) const CASES: &[Case] = &[
 ];
 
 impl Case {
-    fn settings(self) -> Result<Adapter> {
+    pub(super) fn settings(self) -> Result<Adapter> {
         let mut cuts = Vec::new();
         if self.auto {
             cuts = exclusions(V4_POOL.parse()?)?;
@@ -120,7 +120,7 @@ pub(crate) fn enabled() -> bool {
         && std::env::var("JETCLASH_TEST_SCOPE").as_deref() == Ok("adapter")
 }
 
-fn exchange(ipv6: bool) -> Result<()> {
+pub(super) fn exchange(ipv6: bool) -> Result<()> {
     // A single A query for ci.jetclash.test. Expect the same fake IPv4 on
     // each transport, including DNS over an IPv6 tunnel.
     let query = b"\x72\x26\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x02ci\x08jetclash\x04test\x00\x00\x01\x00\x01";

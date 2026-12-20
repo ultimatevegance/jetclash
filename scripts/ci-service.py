@@ -99,9 +99,12 @@ def check_result(result):
     # A mistyped exact test filter otherwise returns success with zero tests.
     if result.returncode or not re.search(r"^test result: ok\. 1 passed; 0 failed;", result.stdout, re.M):
         raise ValueError("The service lifecycle test did not pass")
-    if os.environ.get("JETCLASH_TEST_SCOPE") == "adapter" and \
-            "PASS: isolated adapter matrix" not in result.stdout:
-        raise ValueError("No adapter results")
+    if os.environ.get("JETCLASH_TEST_SCOPE") == "adapter":
+        for report in ("isolated adapter matrix",
+                       "desktop termination and explicit recovery, armed=false",
+                       "desktop termination and explicit recovery, armed=true"):
+            if result.stdout.splitlines().count("PASS: " + report) != 1:
+                raise ValueError("Incomplete adapter results: " + report)
 
 
 def baseline(mac):

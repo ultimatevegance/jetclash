@@ -55,6 +55,11 @@ fn client(ch: &mut Channel) -> Result<()> {
             case.run()?;
             send(ch, "released")?;
         }
+        for armed in [false, true] {
+            expect(ch, "terminate")?;
+            crate::runner::recovery::lost_desktop(armed)?;
+            send(ch, "recovered")?;
+        }
     }
     expect(ch, "repaired")?;
     ensure!(crate::status() == Status::Ready);
@@ -185,6 +190,12 @@ fn installed_service() -> Result<()> {
                 println!("PASS: {case:?}");
             }
             println!("PASS: isolated adapter matrix");
+            for armed in [false, true] {
+                send(&mut ch, "terminate")?;
+                expect(&mut ch, "recovered")?;
+                ensure!(fs::read_dir(&data)?.count() == 1);
+                println!("PASS: desktop termination and explicit recovery, armed={armed}");
+            }
         }
         helper(&install, client, Action::Repair, true).context("Repair")?;
         ensure!(running(&install)? != active);

@@ -1,10 +1,12 @@
 //! Compiled only into the libtest client used by scripts/ci-service.py.
 pub(crate) mod adapter;
+pub(crate) mod recovery;
 use crate::hosted::{Adapter, Policy, Reservation, Session, interrupted};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     net::{TcpListener, UdpSocket},
+    path::Path,
     time::Duration,
 };
 
@@ -40,11 +42,20 @@ pub(crate) fn guard(system: &str) -> Result<()> {
 }
 
 fn exercise(
-    mut adapter: Adapter,
+    adapter: Adapter,
     ipv6: bool,
     run: impl FnOnce(&Session, &Value) -> Result<()>,
 ) -> Result<()> {
     let desktop = tempfile::tempdir()?;
+    exercise_at(desktop.path(), adapter, ipv6, run)
+}
+
+fn exercise_at(
+    root: &Path,
+    mut adapter: Adapter,
+    ipv6: bool,
+    run: impl FnOnce(&Session, &Value) -> Result<()>,
+) -> Result<()> {
     let tcp = TcpListener::bind(("127.0.0.1", 0))?;
     let addr = tcp.local_addr()?;
     let udp = UdpSocket::bind(addr)?;
@@ -61,18 +72,18 @@ fn exercise(
     if ipv6 {
         document["dns"]["fake-ip-range6"] = "fdfe:dcba:9876::1/64".into();
     }
-    let lease = Reservation::new(document.clone(), desktop.path()).context("Reservation")?;
+    let lease = Reservation::new(document.clone(), root).context("Reservation")?;
     drop((tcp, udp));
     let mut session = lease.launch().context("Disabled core launch")?;
     let access = session.access();
-    ensure!(interrupted(desktop.path()));
+    ensure!(interrupted(root));
     let result = check(&session, &document, false).and_then(|_| run(&session, &document));
     let stop = session.stop();
     if let Err(e) = result {
         return Err(e.context(format!("Cleanup confirmed: {}", stop.is_ok())));
     }
     stop.context("Stop receipt")?;
-    ensure!(access.exited() && !access.alive() && !interrupted(desktop.path()));
+    ensure!(access.exited() && !access.alive() && !interrupted(root));
     drop((TcpListener::bind(addr)?, UdpSocket::bind(addr)?));
     Ok(())
 }
