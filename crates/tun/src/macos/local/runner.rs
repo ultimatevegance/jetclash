@@ -298,7 +298,7 @@ fn installed_service() -> Result<()> {
         if let Some((scope, cases)) = adapter::selected() {
             for case in cases {
                 ready(&grant)?;
-                case.report(&case.run()?)?;
+                case.report(case.run()?)?;
             }
             println!("PASS: isolated {scope} matrix");
         }

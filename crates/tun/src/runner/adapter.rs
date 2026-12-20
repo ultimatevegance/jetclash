@@ -145,10 +145,10 @@ impl Case {
         Ok(adapter)
     }
 
-    pub(crate) fn run(self) -> Result<Vec<[bool; 2]>> {
+    pub(crate) fn run(self) -> Result<usize> {
         super::guard(if cfg!(windows) { "Windows" } else { "macOS" })?;
         ensure!(selected().is_some_and(|(_, cases)| cases.contains(&self)));
-        let mut owners = Vec::new();
+        let mut verified = 0;
         exercise(self.settings()?, self.ipv6, |session, doc| {
             session.commit().context("Native activation")?;
             check(session, doc, true)?;
@@ -158,7 +158,7 @@ impl Case {
                 self.verify_traffic().context("Traffic after reload")?;
             }
             if self.auto && self.dns == "disabled" {
-                owners =
+                verified =
                     traffic::run(session, doc, self.ipv6).context("TUN application traffic")?;
             }
             // Exercise a full lease renewal after activation.
@@ -166,23 +166,19 @@ impl Case {
             check(session, doc, true).context("Active controller after heartbeat")
         })
         .with_context(|| format!("{self:?}"))?;
-        Ok(owners)
+        Ok(verified)
     }
 
-    pub(crate) fn report(self, owners: &[[bool; 2]]) -> Result<()> {
-        let tested = self.auto && self.dns == "disabled";
-        ensure!(
-            owners.len()
-                == if tested {
-                    1 + usize::from(self.ipv6)
-                } else {
-                    0
-                }
-        );
-        for (i, [tcp, udp]) in owners.iter().enumerate() {
-            let family = if i == 0 { "IPv4" } else { "IPv6" };
+    pub(crate) fn report(self, verified: usize) -> Result<()> {
+        let families = if self.auto && self.dns == "disabled" {
+            1 + usize::from(self.ipv6)
+        } else {
+            0
+        };
+        ensure!(verified == 3 * families);
+        for family in ["IPv4", "IPv6"].into_iter().take(families) {
             println!(
-                "PASS: {} {family} TCP/UDP loopback SOCKS, rule and chain; process observed: tcp={tcp}, udp={udp}",
+                "PASS: {} {family} TCP/UDP loopback SOCKS, chain, DOMAIN, PROCESS-NAME and PROCESS-PATH",
                 self.stack
             );
         }

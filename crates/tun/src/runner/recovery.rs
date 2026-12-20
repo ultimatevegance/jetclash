@@ -154,6 +154,55 @@ pub(crate) enum Loss {
 
 pub(crate) const LOSSES: [Loss; 2] = [Loss::Core, Loss::Service];
 
+#[cfg(windows)]
+pub(crate) enum Proof {
+    HoldAndStopCore(u32),
+    Release,
+}
+
+// Only the administrator side of the disposable fixture can hold open the
+// service's sealed Commit record. The standard client sees the same failure
+// as a real user: process exit is confirmed, but network cleanup is not.
+#[cfg(windows)]
+pub(crate) fn unavailable_proof(mut step: impl FnMut(Proof) -> Result<()>) -> Result<()> {
+    use crate::windows::network;
+    require_adapter()?;
+    ensure!(matches!(adapter::selected(), Some(("adapter", _))));
+    let desktop = tempfile::tempdir()?;
+    let root = desktop.path();
+    let case = adapter::interruption(true)?;
+    exercise_at(root, case.settings()?, true, |session, doc| {
+        session.commit()?;
+        check(session, doc, true)?;
+        case.verify_traffic()?;
+        let policy = Policy::check(doc)?;
+        let device = network::live_device(&policy)?;
+        let old = session.access();
+        step(Proof::HoldAndStopCore(old.pid()))?;
+        ensure!(session.stop().is_err() && old.exited() && !old.alive());
+        blocked(root, true)?;
+        let end = Instant::now() + Duration::from_secs(5);
+        while network::unplugged(&policy).ok() != Some(device) {
+            ensure!(Instant::now() < end, "Missing unplugged test device");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        ensure!(crate::status() == Status::Busy && session.retry_cleanup().is_err());
+        blocked(root, true)?;
+        ensure!(network::unplugged(&policy)? == device);
+        step(Proof::Release)?;
+        // Lock release alone does not clear either journal or re-enable
+        // admission. A fresh, explicit audit must remove this very device.
+        ensure!(network::unplugged(&policy)? == device && crate::status() == Status::Busy);
+        blocked(root, true)?;
+        session
+            .retry_cleanup()
+            .context("Retry after proof release")?;
+        network::check_device(&policy, false)?;
+        ensure!(!interrupted(root) && crate::status() == Status::Ready);
+        Ok(())
+    })
+}
+
 // Invalidate the existing grant while its core is running. This is a test
 // of the production authorization checks, independent of process loss or
 // user interaction with the administrator sheet. Do not enable TUN here.

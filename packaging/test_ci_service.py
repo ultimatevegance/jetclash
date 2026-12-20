@@ -38,6 +38,7 @@ class ServiceFixtureTests(unittest.TestCase):
                     with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
                         S["guard"]()
 
+    @patch("sys.platform", "darwin")
     def test_adapter_requires_its_own_result_and_private_baselines(self):
         line = "test result: ok. 1 passed; 0 failed; 0 ignored"
         for scope in ("adapter", "resolver"):
@@ -48,10 +49,22 @@ class ServiceFixtureTests(unittest.TestCase):
                        "PASS: Service termination and verified cleanup"]
             if scope == "adapter":
                 reports += [
-                    f"PASS: {stack} IPv{family} TCP/UDP loopback SOCKS, rule and chain; "
-                    "process observed: tcp=true, udp=false"
+                    'PASS: Case { stack: "mixed", auto: false, ipv6: false, strict: false, dns: "disabled" }',
+                    'PASS: Case { stack: "mixed", auto: true, ipv6: false, strict: false, dns: "disabled" }',
+                    'PASS: Case { stack: "gvisor", auto: true, ipv6: true, strict: false, dns: "disabled" }',
+                    'PASS: Case { stack: "system", auto: true, ipv6: true, strict: true, dns: "disabled" }',
+                    'PASS: Case { stack: "mips", auto: true, ipv6: true, strict: false, dns: "disabled" }',
+                ]
+                reports += [
+                    f"PASS: {stack} IPv{family} TCP/UDP loopback SOCKS, chain, DOMAIN, PROCESS-NAME and PROCESS-PATH"
                     for stack in ("mixed", "gvisor", "system", "mips")
                     for family in (4, 6) if family == 4 or stack != "mixed"
+                ]
+            else:
+                reports += [
+                    'PASS: Case { stack: "mixed", auto: true, ipv6: false, strict: false, dns: "" }',
+                    'PASS: Case { stack: "mixed", auto: true, ipv6: true, strict: true, dns: "hijack" }',
+                    'PASS: Case { stack: "mixed", auto: true, ipv6: false, strict: false, dns: "native" }',
                 ]
             with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope):
                 for item in reports:
@@ -63,6 +76,16 @@ class ServiceFixtureTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"{scope} results"):
                     S["check_result"](subprocess.CompletedProcess(
                         [], 0, stdout="\n".join(reports + [line]).replace(scope, other)))
+                with patch("sys.platform", "win32"):
+                    withheld = "PASS: unreadable Wintun proof blocked cleanup and maintenance until explicit retry"
+                    for count in range(3):
+                        output = "\n".join(reports + [withheld] * count + [line])
+                        result = subprocess.CompletedProcess([], 0, stdout=output)
+                        if count == int(scope == "adapter"):
+                            S["check_result"](result)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "Wintun recovery"):
+                                S["check_result"](result)
         with self.assertRaises(ValueError) as error:
             S["restored"]({"DNS": "private", "Proxy": "private"}, {"DNS": "other"})
         self.assertEqual(str(error.exception), "Changed VM state: DNS, Proxy")

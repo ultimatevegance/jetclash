@@ -7,7 +7,7 @@ use crate::{
     hosted::wire::{self, Channel},
     runner::{
         Generation, adapter, generation,
-        recovery::{self, Loss},
+        recovery::{self, Loss, Proof},
     },
     windows::{Pipe, identity::Desktop, pipe, probe},
 };
@@ -72,9 +72,9 @@ fn client(ch: &mut Channel) -> Result<()> {
     if let Some((_, cases)) = adapter::selected() {
         for case in cases {
             expect(ch, "adapter")?;
-            let owners = case.run()?;
+            let verified = case.run()?;
             send(ch, "released")?;
-            wire::write(ch, &owners, 1024)?;
+            wire::write(ch, &verified, 1024)?;
         }
     }
     if adapter::enabled() {
@@ -88,6 +88,20 @@ fn client(ch: &mut Channel) -> Result<()> {
             recovery::lost_process(which, |pid| {
                 send(ch, &format!("active {pid}"))?;
                 expect(ch, "interrupted")
+            })?;
+            send(ch, "recovered")?;
+        }
+        if matches!(adapter::selected(), Some(("adapter", _))) {
+            expect(ch, "interrupt")?;
+            recovery::unavailable_proof(|step| match step {
+                Proof::HoldAndStopCore(pid) => {
+                    send(ch, &format!("active {pid}"))?;
+                    expect(ch, "interrupted")
+                }
+                Proof::Release => {
+                    send(ch, "blocked")?;
+                    expect(ch, "unlocked")
+                }
             })?;
             send(ch, "recovered")?;
         }
@@ -193,7 +207,12 @@ fn running(install: &Installation) -> Result<u32> {
     Ok(pid)
 }
 
-fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()> {
+fn interrupt(
+    install: &Installation,
+    ch: &mut Channel,
+    which: Loss,
+    withhold_for: Option<u32>,
+) -> Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
 
@@ -227,7 +246,21 @@ fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()
     }
     let image = work.context("No live session")?.join("mihomo.exe");
     identity::private_file(&File::open(&image)?)?;
-    identity::private_file(&File::open(image.with_file_name("wintun.json"))?)?;
+    let record = image.with_file_name("wintun.json");
+    identity::private_file(&File::open(&record)?)?;
+    let held = if let Some(client) = withhold_for {
+        ensure!(which == Loss::Core && matches!(adapter::selected(), Some(("adapter", _))));
+        let file = File::options()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&record)?;
+        identity::private_file(&file)?;
+        ensure!(File::open(&record).is_err());
+        Some((client, file))
+    } else {
+        None
+    };
     let open = |pid: u32, expected: &Path, target: Loss| -> Result<OwnedHandle> {
         let mut access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
         if which == target {
@@ -261,6 +294,19 @@ fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()
     }
     drop((child, service, _service));
     send(ch, "interrupted")?;
+    if let Some((client, file)) = held {
+        expect(ch, "blocked")?;
+        ensure!(!image.with_file_name("config.yaml").try_exists()?);
+        for name in ["device.json", "network.pending", "wfp.pending", "wfp.json"] {
+            identity::private_file(&File::open(image.with_file_name(name))?)?;
+        }
+        helper(install, client, Action::Repair, false)?;
+        helper(install, client, Action::Uninstall, false)?;
+        ensure!(running(install)? == server && File::open(&record).is_err());
+        drop(file);
+        identity::private_file(&File::open(&record)?)?;
+        send(ch, "unlocked")?;
+    }
     expect(ch, "recovered").inspect_err(|_| {
         // Only report presence bits for the disposable session we verified.
         if let Some(dir) = image.parent() {
@@ -381,8 +427,7 @@ fn installed_service() -> Result<()> {
                 send(&mut ch, "adapter")?;
                 expect(&mut ch, "released")?;
                 ensure!(fs::read_dir(&data)?.count() == 1);
-                let owners: Vec<[bool; 2]> = wire::read(&mut ch, 1024)?;
-                case.report(&owners)?;
+                case.report(wire::read(&mut ch, 1024)?)?;
             }
             println!("PASS: isolated {scope} matrix");
         }
@@ -394,11 +439,19 @@ fn installed_service() -> Result<()> {
                 println!("PASS: desktop termination and explicit recovery, armed={armed}");
             }
             for which in recovery::LOSSES {
-                interrupt(&install, &mut ch, which)?;
+                interrupt(&install, &mut ch, which, None)?;
                 ensure!(fs::read_dir(&data)?.count() == 1);
                 let current = running(&install)?;
                 ensure!((current != active) == (which == Loss::Service));
                 println!("PASS: {which:?} termination and verified cleanup");
+            }
+            if matches!(adapter::selected(), Some(("adapter", _))) {
+                let server = running(&install)?;
+                interrupt(&install, &mut ch, Loss::Core, Some(client))?;
+                ensure!(running(&install)? == server && fs::read_dir(&data)?.count() == 1);
+                println!(
+                    "PASS: unreadable Wintun proof blocked cleanup and maintenance until explicit retry"
+                );
             }
         }
         let before_repair = running(&install)?;

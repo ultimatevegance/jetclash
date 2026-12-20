@@ -131,13 +131,34 @@ def check_result(result, generation=None):
                         "Service termination and verified cleanup"):
             if result.stdout.splitlines().count("PASS: " + report) != 1:
                 raise ValueError(f"Incomplete {scope} results: " + report)
-        expected = (["mixed IPv4", "gvisor IPv4", "gvisor IPv6", "system IPv4",
-                     "system IPv6", "mips IPv4", "mips IPv6"] if scope == "adapter" else [])
-        observed = re.findall(
-            r"^PASS: (\w+ IPv[46]) TCP/UDP loopback SOCKS, rule and chain; process observed: "
-            r"tcp=(?:true|false), udp=(?:true|false)$", result.stdout, re.M)
-        if sorted(observed) != sorted(expected):
+        cases = {
+            "adapter": [("mixed", False, False, False, "disabled"),
+                        ("mixed", True, False, False, "disabled"),
+                        ("gvisor", True, True, False, "disabled"),
+                        ("system", True, True, True, "disabled"),
+                        ("mips", True, True, False, "disabled")],
+            "resolver": [("mixed", True, False, False, ""),
+                         ("mixed", True, True, True, "hijack"),
+                         ("mixed", True, False, False, "native")],
+        }[scope]
+        expected = [
+            f'PASS: Case {{ stack: "{stack}", auto: {json.dumps(auto)}, ipv6: {json.dumps(v6)}, '
+            f'strict: {json.dumps(strict)}, dns: "{dns}" }}'
+            for stack, auto, v6, strict, dns in cases
+        ]
+        lines = result.stdout.splitlines()
+        if sorted(line for line in lines if line.startswith("PASS: Case ")) != sorted(expected):
+            raise ValueError(f"Incomplete {scope} results: adapter settings")
+        expected = [
+            f"PASS: {stack} IPv{family} TCP/UDP loopback SOCKS, chain, DOMAIN, PROCESS-NAME and PROCESS-PATH"
+            for stack, auto, v6, _, dns in cases if auto and dns == "disabled"
+            for family in ((4, 6) if v6 else (4,))
+        ]
+        if sorted(line for line in lines if "TCP/UDP loopback" in line) != sorted(expected):
             raise ValueError(f"Incomplete {scope} results: application traffic")
+        report = "PASS: unreadable Wintun proof blocked cleanup and maintenance until explicit retry"
+        if lines.count(report) != int(sys.platform == "win32" and scope == "adapter"):
+            raise ValueError(f"Incomplete {scope} results: Wintun recovery")
 
 
 def baseline(mac):
