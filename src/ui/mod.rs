@@ -601,7 +601,9 @@ impl JetClash {
                 tray = true;
             }
             Event::Core(status) => {
-                if status.tun_unknown || status.instance != self.core.instance {
+                if tun::unknown(&status) != tun::unknown(&self.core)
+                    || status.instance != self.core.instance
+                {
                     self.tun_service.status = None;
                 }
                 if status.usable_port().is_none() || status.instance != self.core.instance {

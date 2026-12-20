@@ -1408,6 +1408,9 @@ impl JetClash {
             && glyph != Icon::Log
             && !(glyph == Icon::Connections && self.inspect.history)
         {
+            if tun::unknown(&self.core) {
+                return empty(Icon::Warning, tun::unknown_label(), self.tun_hint(), p);
+            }
             empty(
                 glyph,
                 t("内核未运行", "Core stopped"),

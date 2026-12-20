@@ -52,18 +52,16 @@ enum Control {
     Detail(String),
 }
 
-pub(super) fn unknown_tun_hint() -> Label {
-    t(
-        "无法确认虚拟网卡状态。可尝试关闭 TUN。",
-        "Adapter status unknown. You can try turning TUN off.",
-    )
-}
-
-fn tun_control(core: &CoreStatus) -> Control {
+fn tun_control(core: &CoreStatus) -> (Label, Icon, Label, Control) {
     if tun::unknown(core) {
-        Control::Detail(t("未知", "Unknown").into())
+        ("tun-recover", Icon::Warning, tun::retry_label(), "".into())
     } else {
-        Control::Toggle(tun::active(core))
+        (
+            "tun",
+            Icon::Shield,
+            t("TUN 模式", "TUN mode"),
+            tun::active(core).into(),
+        )
     }
 }
 
@@ -359,19 +357,14 @@ impl JetClash {
                         ),
                         ""
                     );
-                    setting!(
-                        "tun",
-                        Shield,
-                        t("TUN 模式", "TUN mode"),
-                        self.tun_hint(),
-                        tun_control(core)
-                    );
+                    let (key, glyph, title, value) = tun_control(core);
+                    add(key, glyph, title, self.tun_hint().into(), value);
                     if tun::MANAGED {
                         setting!(
                             "tun-check",
                             Search,
                             t("JetClash TUN 服务", "JetClash TUN service"),
-                            self.tun_service.hint(),
+                            self.tun_service.hint(core),
                             t("检查", "Check")
                         );
                         if self.can_manage_tun() {
@@ -450,24 +443,32 @@ impl JetClash {
                     );
                 }
                 Section::Core => {
-                    setting!(
-                        "run",
-                        Power,
-                        t("运行内核", "Run core"),
-                        updates::running_description(core),
-                        core.running
-                    );
-                    setting!(
-                        "restart",
-                        Refresh,
-                        t("重启内核", "Restart Mihomo"),
-                        if core.tun || core.tun_unknown {
-                            tun::restart_hint()
-                        } else {
+                    if !core.running && tun::unknown(core) {
+                        setting!(
+                            "run-recover",
+                            Warning,
+                            tun::retry_label(),
+                            self.tun_hint(),
                             ""
-                        },
-                        ""
-                    );
+                        );
+                    } else {
+                        setting!(
+                            "run",
+                            Power,
+                            t("运行内核", "Run core"),
+                            updates::running_description(core),
+                            core.running
+                        );
+                    }
+                    if !tun::unknown(core) {
+                        setting!(
+                            "restart",
+                            Refresh,
+                            t("重启内核", "Restart Mihomo"),
+                            if core.tun { tun::restart_hint() } else { "" },
+                            ""
+                        );
+                    }
                     setting!(
                         "restart-automatically",
                         History,
@@ -809,10 +810,10 @@ impl JetClash {
     }
     pub(super) fn tun_hint(&self) -> Label {
         if tun::unknown(&self.core) {
-            unknown_tun_hint()
+            tun::unknown_hint(&self.core)
         } else if tun::MANAGED {
             if self.tun_service.busy() {
-                self.tun_service.hint()
+                self.tun_service.hint(&self.core)
             } else if self.core.control_unavailable {
                 t(
                     "内核连接已断开。请先停止并重新启动内核。",
@@ -843,18 +844,31 @@ impl JetClash {
             expected: Box::new(self.core.clone()),
         }
     }
-    pub(super) fn toggle_tun(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.modal() || !self.pending.is_empty() {
+    pub(super) fn retry_tun_cleanup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // A recovery action can outlive the menu or panel that displayed it.
+        // It must never fall through to installation, enabling or startup.
+        if !tun::unknown(&self.core) || self.modal() || !self.pending.is_empty() {
             return;
         }
+        let title = if self.core.running {
+            t("尝试关闭 TUN？", "Try turning TUN off?")
+        } else {
+            tun::unknown_label()
+        };
+        self.confirm(
+            title.into(),
+            self.tun_hint().into(),
+            self.tun_request(false),
+            w,
+            cx,
+        );
+    }
+    pub(super) fn toggle_tun(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if tun::unknown(&self.core) {
-            return self.confirm(
-                t("尝试关闭 TUN？", "Try turning TUN off?").into(),
-                self.tun_hint().into(),
-                self.tun_request(false),
-                w,
-                cx,
-            );
+            return self.retry_tun_cleanup(w, cx);
+        }
+        if self.modal() || !self.pending.is_empty() {
+            return;
         }
         if self.core.tun {
             return self.send(self.tun_request(false), cx);
@@ -902,6 +916,7 @@ impl JetClash {
             ),
             "host" => self.probe(Probe::HostProxy, cx),
             "tun" => self.toggle_tun(w, cx),
+            "tun-recover" | "run-recover" => self.retry_tun_cleanup(w, cx),
             "tun-check" => self.request_tun_service(None, tun::Intent::Manage, w, cx),
             "tun-install" | "tun-repair" | "tun-approve" | "tun-uninstall" => {
                 if let Some(&action) = self
@@ -923,6 +938,9 @@ impl JetClash {
             "update" => self.probe(Probe::CoreRelease, cx),
             "rollback-core" => self.confirm_core_rollback(w, cx),
             "reset-core" => self.confirm_core_reset(w, cx),
+            "run" if !self.core.running && tun::unknown(&self.core) => {
+                self.retry_tun_cleanup(w, cx)
+            }
             "run" => self.send(
                 if self.core.running {
                     Command::Stop
@@ -993,11 +1011,24 @@ mod tests {
     #[test]
     fn tun_control_reflects_only_the_current_session() {
         let mut core = CoreStatus::default();
-        assert!(matches!(tun_control(&core), Control::Toggle(false)));
+        assert!(matches!(
+            tun_control(&core),
+            ("tun", _, _, Control::Toggle(false))
+        ));
         core.running = true;
         core.tun = true;
-        assert!(matches!(tun_control(&core), Control::Toggle(true)));
+        assert!(matches!(
+            tun_control(&core),
+            ("tun", _, _, Control::Toggle(true))
+        ));
         core.tun_unknown = true;
-        assert!(matches!(tun_control(&core), Control::Detail(s) if s == "Unknown"));
+        for running in [true, false] {
+            core.running = running;
+            core.tun = running;
+            assert!(matches!(
+                tun_control(&core),
+                ("tun-recover", _, "Retry TUN cleanup", Control::Detail(_))
+            ));
+        }
     }
 }

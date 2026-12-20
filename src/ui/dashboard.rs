@@ -164,10 +164,7 @@ fn speed(n: u64) -> (String, String) {
 
 fn tun_scope(core: &CoreStatus) -> Option<(&'static str, &'static str)> {
     if tun::unknown(core) {
-        return Some((
-            t("TUN 状态未知", "TUN status unknown"),
-            super::settings::unknown_tun_hint(),
-        ));
+        return Some((tun::unknown_label(), tun::unknown_hint(core)));
     }
     tun::active(core).then(|| {
         (
@@ -197,6 +194,11 @@ impl JetClash {
                 ),
             );
         }
+        if (tun::unknown(core) || core.usable_port().is_some())
+            && let Some(scope) = tun_scope(core)
+        {
+            return scope;
+        }
         if !core.running {
             return (
                 t("本地代理已停止", "Local proxy offline"),
@@ -211,9 +213,6 @@ impl JetClash {
                 t("无法确认内核状态", "Cannot confirm core status"),
                 t("请先停止正在运行的内核", "Stop the current core first"),
             );
-        }
-        if let Some(scope) = tun_scope(core) {
-            return scope;
         }
         // The lease records our last write. Other apps or a network change
         // can alter the effective OS settings without releasing the lease.
@@ -594,25 +593,53 @@ impl JetClash {
                 s.on_click(cx.listener(|app, _, w, cx| app.setting("system", w, cx)))
             })
         };
-        let tun = toggle(
-            "toggle-tun",
-            t("TUN 模式", "TUN mode"),
-            Icon::Shield,
-            tun::active(core),
-            if tun::unknown(core) {
-                t("未知", "Unknown").into()
-            } else if self.tun_service.busy() {
-                t("处理中", "Working").into()
-            } else if !tun::MANAGED {
-                t("不可用", "Unavailable").into()
-            } else {
-                net.tun_stack.to_uppercase()
-            },
-            self.tun_hint(),
-        )
-        .when(!busy, |s| {
-            s.on_click(cx.listener(|app, _, w, cx| app.toggle_tun(w, cx)))
-        });
+        let tun = if tun::unknown(core) {
+            let hint = self.tun_hint();
+            p.hit("retry-tun", tun::retry_label())
+                .min_h(px(45.))
+                .when(!horizontal, |s| s.max_h(px(56.)))
+                .flex_1()
+                .min_w_0()
+                .px(px(8.))
+                .rounded(px(p.radius.row))
+                .gap(px(7.))
+                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                .bg(p.amber.alpha(0.11))
+                .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                .child(icon(Icon::Warning, 18., p.amber))
+                .child(
+                    strong(tun::retry_label(), 13., p.ink)
+                        .min_w_0()
+                        .flex_1()
+                        .line_height(px(17.))
+                        .whitespace_normal()
+                        .when(i18n::rtl(), |s| s.text_right()),
+                )
+                .child(chevron(p))
+                .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                .when(!busy, |s| {
+                    s.hover(move |s| s.bg(p.amber.alpha(0.18)))
+                        .on_click(cx.listener(|app, _, w, cx| app.retry_tun_cleanup(w, cx)))
+                })
+        } else {
+            toggle(
+                "toggle-tun",
+                t("TUN 模式", "TUN mode"),
+                Icon::Shield,
+                tun::active(core),
+                if self.tun_service.busy() {
+                    t("处理中", "Working").into()
+                } else if !tun::MANAGED {
+                    t("不可用", "Unavailable").into()
+                } else {
+                    net.tun_stack.to_uppercase()
+                },
+                self.tun_hint(),
+            )
+            .when(!busy, |s| {
+                s.on_click(cx.listener(|app, _, w, cx| app.toggle_tun(w, cx)))
+            })
+        };
         let modes = col()
             .min_w_0()
             .gap(px(8.))
@@ -680,7 +707,9 @@ impl JetClash {
             return browser;
         }
         let displayed = chain.last().copied();
-        let name = if !self.core.running {
+        let name = if !self.core.running && tun::unknown(&self.core) {
+            t("不可用", "Unavailable")
+        } else if !self.core.running {
             t("内核已停止", "Core stopped")
         } else if self.state.network.mode == Mode::Direct {
             t("直连模式", "Direct mode")
@@ -910,9 +939,12 @@ impl JetClash {
     ) -> Div {
         let core = &self.core;
         let running = core.running;
+        let cleanup = tun::unknown(core);
         let busy = !self.pending.is_empty();
         let label = if core.recovery {
             t("需要恢复系统代理", "Proxy recovery needed")
+        } else if cleanup {
+            tun::unknown_label()
         } else if core.control_unavailable {
             t("无法确认内核状态", "Cannot confirm core status")
         } else if running {
@@ -920,7 +952,7 @@ impl JetClash {
         } else {
             t("内核已停止", "Core stopped")
         };
-        let color = if core.recovery || core.control_unavailable {
+        let color = if core.recovery || core.control_unavailable || cleanup {
             p.amber
         } else if running {
             p.green
@@ -953,7 +985,24 @@ impl JetClash {
                         )
                     })
                     .on_click(cx.listener(|app, _, _, cx| app.probe(Probe::System, cx))),
-            )
+            );
+        if cleanup && !running {
+            return strip.child(spacer()).child(
+                action(
+                    "core-recover",
+                    tun::retry_label(),
+                    Some(Icon::Refresh),
+                    true,
+                    p,
+                )
+                .h(px(30.))
+                .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                .when(!busy, |s| {
+                    s.on_click(cx.listener(|app, _, w, cx| app.retry_tun_cleanup(w, cx)))
+                }),
+            );
+        }
+        strip = strip
             .child(
                 tool(
                     "toggle-core",
@@ -972,7 +1021,11 @@ impl JetClash {
                 action("start-core", power, Some(Icon::Play), true, p)
                     .h(px(30.))
                     .when(!busy, |s| {
-                        s.on_click(cx.listener(|app, _, _, cx| app.send(Command::Start, cx)))
+                        s.on_click(cx.listener(|app, _, w, cx| {
+                            if !app.core.running {
+                                app.setting("run", w, cx);
+                            }
+                        }))
                     }),
             );
         }
@@ -1122,9 +1175,17 @@ mod tun_tests {
             core.tun_unknown = true;
             for enabled in [false, true] {
                 core.tun = enabled;
-                let (title, detail) = tun_scope(&core).unwrap();
-                assert_eq!(title, "TUN status unknown");
-                assert!(detail.contains("turning TUN off"));
+                for running in [true, false] {
+                    core.running = running;
+                    let (title, detail) = tun_scope(&core).unwrap();
+                    assert_eq!(title, "TUN status unknown");
+                    assert!(detail.contains(if running {
+                        "turning TUN off"
+                    } else {
+                        "Retry cleanup before starting"
+                    }));
+                    assert_eq!(JetClash::network_scope(&core, false), (title, detail));
+                }
             }
         }
     }

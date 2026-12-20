@@ -826,6 +826,7 @@ impl JetClash {
         }
         let label = match &cmd {
             Command::Tun { enabled: true, .. } => t("开启 TUN", "Enable TUN"),
+            Command::Tun { enabled: false, .. } => tun::retry_label(),
             Command::Forwards(snapshot, forwards) => {
                 let before = &snapshot.network.forwards;
                 if forwards.len() < before.len() {

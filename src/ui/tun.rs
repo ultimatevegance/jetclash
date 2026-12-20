@@ -12,6 +12,28 @@ pub(super) fn unknown(core: &CoreStatus) -> bool {
     core.tun_unknown || (core.tun && (!core.running || core.control_unavailable))
 }
 
+pub(super) fn retry_label() -> &'static str {
+    t("重试清理 TUN", "Retry TUN cleanup")
+}
+
+pub(super) fn unknown_label() -> &'static str {
+    t("TUN 状态未知", "TUN status unknown")
+}
+
+pub(super) fn unknown_hint(core: &CoreStatus) -> &'static str {
+    if !core.running {
+        t(
+            "无法确认上次 TUN 会话已结束。请先重试清理，再启动内核。",
+            "JetClash couldn't confirm that the last TUN session ended. Retry cleanup before starting the core.",
+        )
+    } else {
+        t(
+            "无法确认虚拟网卡状态。可尝试关闭 TUN。",
+            "Adapter status unknown. You can try turning TUN off.",
+        )
+    }
+}
+
 pub(super) fn config_locked(core: &CoreStatus) -> bool {
     MANAGED && (core.tun || core.tun_unknown)
 }
@@ -76,11 +98,11 @@ impl Service {
         }
     }
 
-    pub fn hint(&self) -> &'static str {
+    pub fn hint(&self, core: &CoreStatus) -> &'static str {
         if self.busy() {
             t("正在处理服务请求…", "Working on the service request…")
         } else if let Some(status) = self.status {
-            message(status)
+            inspection(status, core)
         } else {
             t(
                 "只读检查，不会更改网络设置。",
@@ -99,6 +121,19 @@ impl Service {
             Some(Status::Incompatible) => &[Action::Uninstall],
             _ => &[],
         }
+    }
+}
+
+fn inspection(status: Status, core: &CoreStatus) -> &'static str {
+    // A healthy service can coexist with a missing desktop cleanup receipt.
+    // A probe must never suggest that the user can already start a new lease.
+    if status == Status::Ready && unknown(core) {
+        t(
+            "服务已就绪，仍需重试清理 TUN。",
+            "Service ready. Retry TUN cleanup.",
+        )
+    } else {
+        message(status)
     }
 }
 
@@ -398,12 +433,15 @@ impl JetClash {
                 cx,
             ),
             Next::Report => {
-                let text = if unchanged {
-                    report(request.action, status)
-                } else {
+                let text = if !unchanged {
                     t("状态已变化，请重新检查 TUN 服务。", "State changed. Check the TUN service again.")
+                } else if request.action.is_none() {
+                    inspection(status, &self.core)
+                } else {
+                    report(request.action, status)
                 };
-                let kind = report_kind(request.action, status, unchanged);
+                let ready_for_use = !(status == Status::Ready && unknown(&self.core));
+                let kind = report_kind(request.action, status, unchanged && ready_for_use);
                 self.show_notice(text.into(), kind, cx);
             }
         }
@@ -474,6 +512,22 @@ mod tests {
         assert_eq!(service.actions(), &[Action::Uninstall]);
         service.status = Some(Status::Cancelled);
         assert!(service.actions().is_empty());
+    }
+
+    #[test]
+    fn ready_service_does_not_imply_a_cleanup_receipt() {
+        let mut core = CoreStatus::default();
+        let service = Service {
+            status: Some(Status::Ready),
+            ..Default::default()
+        };
+        assert!(service.hint(&core).contains("TUN switch"));
+        core.tun_unknown = true;
+        for running in [true, false] {
+            core.running = running;
+            assert!(service.hint(&core).contains("cleanup"));
+            assert!(!service.hint(&core).contains("TUN switch"));
+        }
     }
 
     #[test]

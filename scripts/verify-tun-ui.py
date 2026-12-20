@@ -72,6 +72,51 @@ def network(app):
     return data
 
 
+def interrupted_session(app, width, height):
+    # The actual Worker reports an unreadable receipt even with auto-start
+    # off. Never submit a recovery action to an installed service.
+    marker = app.state.parent / "tun-recovery.json"
+    label = visible(app, "core-recover", width, height)["label"]
+
+    def retry(source):
+        if source in ("f8", "f9"):
+            app.run(f"key ctrl-alt-shift-{source}")
+        else:
+            assert visible(app, source, width, height)["label"] == label
+            app.click(source)
+        assert consent(app, "cleanup-" + source, width, height) == label
+        app.cancel()
+        assert marker.read_bytes() == b"{"
+        assert not (app.state.parent / "runtime/config.yaml").exists()
+        network(app)
+
+    for key in ("start-core", "toggle-core", "toggle-tun"):
+        app.element(key, False)
+    app.shot("cleanup-overview")
+    for key in ("core-recover", "retry-tun", "f8", "f9"):
+        retry(key)
+    app.run("key ctrl-alt-shift-f10")
+    app.run("key ctrl-alt-shift-f8")
+    app.run("wait 350")
+    app.element("submit", False)
+    app.run("key ctrl-alt-shift-f11")
+    assert consent(app, "cleanup-resume", width, height) == label
+    app.cancel()
+    app.click("proxies")
+    app.element("proxy-start", False)
+    retry("proxy-recover")
+    settings(app)
+    app.element("tun", False)
+    retry("tun-recover")
+    check(app)
+    for name in ("tun-install", "tun-repair", "tun-uninstall", "tun-approve"):
+        app.element(name, False)
+    app.click("section-2")
+    app.element("run", False)
+    app.element("restart", False)
+    retry("run-recover")
+
+
 def edit(app, legacy):
     before = network(app)
     app.click("tun-config")
@@ -183,7 +228,9 @@ def exercise(app, mode, narrow):
     if narrow:
         app.run(f"resize {width} {height}")
         app.run("wait 350")
-    if mode == "install":
+    if mode == "interrupted":
+        interrupted_session(app, width, height)
+    elif mode == "install":
         # The tray and shortcut converge on the same desktop action. The
         # driver delivers that action locally without invoking a window manager.
         app.run("key ctrl-alt-shift-f9")
@@ -231,6 +278,11 @@ def exercise(app, mode, narrow):
         app.element("tun-install")
         edit(app, True)
     elif mode == "ready":
+        # A queued recovery event from a previous menu must be inert.
+        app.run("key ctrl-alt-shift-f8")
+        app.run("wait 560")
+        app.element("submit", False)
+        assert not app.element("toggle-tun")["checked"]
         app.click("toggle-tun")
         app.click("settings")
         app.run("wait 600")
@@ -306,6 +358,8 @@ def main():
                 parser.error("Rebuild the native debug ui-driver")
         for lang in LANGUAGES if args.all else args.lang:
             cases = ["install", "untrusted", "relocate"]
+            if sys.platform in ("darwin", "win32"):
+                cases.append("interrupted")
             if lang in ("en", "zh-CN", "ar", "fa"):
                 cases.extend(["cancel", "ready", "incompatible", "repair"])
                 if sys.platform == "darwin":
@@ -315,9 +369,14 @@ def main():
             for case in cases:
                 home = Path(temp) / f"{lang}-{case}"
                 seed(home, case == "cancel")
-                with patch.dict(os.environ, JETCLASH_DRIVER_TUN=case), \
+                if case == "interrupted":
+                    (home / "tun-recovery.json").write_bytes(b"{")
+                status = "ready" if case == "interrupted" else case
+                with patch.dict(os.environ, JETCLASH_DRIVER_TUN=status), \
                         UI["Driver"](home, lang, folder, program) as app:
-                    exercise(app, case, lang != "en" and case in ("install", "untrusted", "relocate"))
+                    exercise(app, case, lang != "en" and case in ("install", "untrusted", "relocate", "interrupted"))
+                if case == "interrupted":
+                    assert (home / "tun-recovery.json").read_bytes() == b"{"
                 print("PASS", lang, case, flush=True)
 
 

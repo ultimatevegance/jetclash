@@ -22,6 +22,8 @@ pub enum Action {
     CheckUpdates,
     ToggleSystem,
     ToggleTun,
+    /// An old menu event must never become a request to start a new session.
+    RetryTunCleanup,
     ToggleCore,
     Restart,
     RestartApp,
@@ -50,6 +52,7 @@ pub struct State {
     pub lightweight: bool,
     pub system: bool,
     pub tun: bool,
+    pub tun_unknown: bool,
     pub mode: String,
     /// Empty hides the macOS menu-bar title.
     pub speed: String,

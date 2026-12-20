@@ -128,6 +128,7 @@ fn visible(s: &State, key: &str) -> bool {
 fn same_layout(a: &State, b: &State) -> bool {
     a.switch_failed == b.switch_failed
         && a.running == b.running
+        && a.tun_unknown == b.tun_unknown
         && a.restart_blocked == b.restart_blocked
         && a.lightweight == b.lightweight
         && a.language == b.language
@@ -385,6 +386,9 @@ fn rows(s: &State) -> Vec<Row> {
     let mut result = Vec::new();
     for key in order {
         let key = key.strip_prefix("tray_").unwrap_or(key);
+        if s.tun_unknown && (key == "tun_mode" || (key == "toggle_core" && !s.running)) {
+            continue;
+        }
         if key == "separator" && !result.is_empty() && !matches!(result.last(), Some(Separator)) {
             result.push(Separator);
         }
@@ -419,6 +423,16 @@ fn rows(s: &State) -> Vec<Row> {
                     "切換失敗，開啟 JetClash 查看",
                 ),
                 Show,
+            ),
+        );
+    }
+    if s.tun_unknown {
+        result.insert(0, Separator);
+        result.insert(
+            0,
+            item(
+                t("Retry TUN cleanup", "重试清理 TUN", "重試清理 TUN"),
+                RetryTunCleanup,
             ),
         );
     }
@@ -790,6 +804,39 @@ fn label(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconfirmed_adapter_has_one_explicit_recovery_route_even_in_a_custom_menu() {
+        for running in [false, true] {
+            for menu in [
+                vec![],
+                vec!["exit".into()],
+                vec!["tun_mode".into(), "toggle_core".into()],
+            ] {
+                let mut s = State {
+                    running,
+                    restart_blocked: true,
+                    tray_menu: menu,
+                    ..Default::default()
+                };
+                let normal = s.clone();
+                s.tun_unknown = true;
+                assert_eq!(Status::from(&s), Status::Warning);
+                assert!(!same_layout(&normal, &s) && !same_layout(&s, &normal));
+                let menu = rows(&s);
+                assert!(
+                    matches!(&menu[0], Row::Item(name, Action::RetryTunCleanup, None, true)
+                    if name == "Retry TUN cleanup")
+                );
+                assert!(!menu[1..].iter().any(|row| {
+                    matches!(
+                        row,
+                        Row::Item(_, Action::RetryTunCleanup | Action::ToggleTun, ..)
+                    ) || (!running && matches!(row, Row::Item(_, Action::ToggleCore, ..)))
+                }));
+            }
+        }
+    }
 
     #[test]
     fn warning_rebuilds_and_preserves_custom_routes() {

@@ -265,10 +265,59 @@ pub(super) struct Integration {
     handle: Option<Desktop>,
     state: TrayState,
     hidden_since: Option<Instant>,
+    tun_prompt: Option<TunPrompt>,
     lightweight: bool,
     restart: Restart,
     hotkeys: BTreeMap<String, String>,
     observed_hotkeys_enabled: bool,
+}
+
+// Window activation is asynchronous, in particular after ShowWindowAsync on
+// Windows. Only carry the offer to show a confirmation across that boundary.
+struct TunPrompt {
+    expires: Instant,
+    state: std::sync::Weak<State>,
+    core: CoreStatus,
+}
+
+impl TunPrompt {
+    fn new(state: &Arc<State>, core: &CoreStatus) -> Self {
+        Self {
+            expires: Instant::now() + Duration::from_secs(3),
+            state: Arc::downgrade(state),
+            core: core.clone(),
+        }
+    }
+
+    fn current(&self, state: &Arc<State>, core: &CoreStatus) -> bool {
+        Instant::now() < self.expires
+            && self.state.ptr_eq(&Arc::downgrade(state))
+            && self.core == *core
+            && !tun::active(core)
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_prompts_expire_and_never_target_a_different_session() {
+    let state = Arc::new(State::default());
+    let core = CoreStatus {
+        tun_unknown: true,
+        control_unavailable: true,
+        ..Default::default()
+    };
+    let mut prompt = TunPrompt::new(&state, &core);
+    assert!(prompt.current(&state, &core));
+    assert!(!prompt.current(&Arc::new((*state).clone()), &core));
+    assert!(!prompt.current(&state, &CoreStatus::default()));
+    prompt.expires = Instant::now();
+    assert!(!prompt.current(&state, &core));
+    let live = CoreStatus {
+        running: true,
+        tun: true,
+        ..Default::default()
+    };
+    assert!(!TunPrompt::new(&state, &live).current(&state, &live));
 }
 
 #[derive(Default, Clone, Copy)]
@@ -470,6 +519,7 @@ impl JetClash {
         w.minimize_window();
         let _ = cx;
         self.suspended = true;
+        self.desktop.tun_prompt = None;
         self.desktop.hidden_since = Some(Instant::now());
         self.watch(w);
         true
@@ -586,6 +636,7 @@ impl JetClash {
             lightweight: self.desktop.lightweight,
             system: self.core.system,
             tun: tun::active(&self.core),
+            tun_unknown: tun::unknown(&self.core),
             mode: self.state.network.mode.as_str().into(),
             language: i18n::language().into(),
             active: self.state.active.to_string(),
@@ -672,6 +723,17 @@ impl JetClash {
             }
         }
         self.finish_restart(cx);
+        if let Some(prompt) = self.desktop.tun_prompt.take()
+            && prompt.current(&self.state, &self.core)
+            && !self.modal()
+            && self.pending.is_empty()
+        {
+            if self.suspended || (!driven() && !w.is_visible()) {
+                self.desktop.tun_prompt = Some(prompt);
+            } else {
+                self.toggle_tun(w, cx);
+            }
+        }
         if self.suspended {
             let minutes = self.state.preferences.auto_lite_minutes;
             if minutes > 0
@@ -723,9 +785,11 @@ impl JetClash {
             return false;
         }
         match key.key.as_str() {
-            "f9" if !self.suspended => self.desktop_action(Action::ToggleTun, w, cx),
+            "f8" => self.desktop_action(Action::RetryTunCleanup, w, cx),
+            "f9" => self.desktop_action(Action::ToggleTun, w, cx),
             "f10" if !self.suspended => {
                 self.tun_service.dismiss_followup();
+                self.desktop.tun_prompt = None;
                 self.suspended = true;
                 self.watch(w);
                 self.release_caches(cx);
@@ -784,6 +848,7 @@ impl JetClash {
         }
     }
     fn desktop_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.desktop.tun_prompt = None;
         match action {
             Action::Quit => {
                 self.desktop.restart = Restart::Idle;
@@ -838,20 +903,22 @@ impl JetClash {
                     );
                 }
             }
-            Action::ToggleCore => self.send(
-                if self.core.running {
-                    Command::Stop
-                } else {
-                    Command::Start
-                },
-                cx,
-            ),
+            Action::RetryTunCleanup if !tun::unknown(&self.core) => {}
+            Action::ToggleCore if self.core.running || !tun::unknown(&self.core) => {
+                self.setting("run", w, cx)
+            }
             Action::ToggleSystem => self.send(Command::System(!self.core.system), cx),
-            Action::ToggleTun => {
+            Action::ToggleTun | Action::RetryTunCleanup | Action::ToggleCore => {
                 if !driven() {
                     show_window(w, cx);
                 }
-                self.toggle_tun(w, cx);
+                if !tun::active(&self.core) && (self.suspended || (!driven() && !w.is_visible())) {
+                    if !self.modal() && self.pending.is_empty() {
+                        self.desktop.tun_prompt = Some(TunPrompt::new(&self.state, &self.core));
+                    }
+                } else {
+                    self.toggle_tun(w, cx);
+                }
             }
             Action::Restart => {
                 if self.core.running && !self.core.control_unavailable {

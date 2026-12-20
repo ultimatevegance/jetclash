@@ -420,29 +420,50 @@ impl JetClash {
         }
         page = page.child(bar);
         if !self.core.running {
+            let cleanup = tun::unknown(&self.core);
+            let (glyph, title, detail, id, label) = if cleanup {
+                (
+                    Icon::Warning,
+                    tun::unknown_label(),
+                    self.tun_hint(),
+                    "proxy-recover",
+                    tun::retry_label(),
+                )
+            } else {
+                (
+                    Icon::Power,
+                    t("内核未运行", "Core is offline"),
+                    t(
+                        "启动内核以查看策略组并测试延迟。",
+                        "Start the core to browse groups and test latency.",
+                    ),
+                    "proxy-start",
+                    t("启动内核", "Start core"),
+                )
+            };
             return page.child(
                 card(p)
                     .flex_1()
-                    .child(empty(
-                        Icon::Power,
-                        t("内核未运行", "Core is offline"),
-                        t(
-                            "启动内核以查看策略组并测试延迟。",
-                            "Start the core to browse groups and test latency.",
-                        ),
-                        p,
-                    ))
+                    .child(empty(glyph, title, detail, p))
                     .child(
                         center().pb(px(24.)).child(
                             action(
-                                "proxy-start",
-                                t("启动内核", "Start core"),
-                                Some(Icon::Power),
+                                id,
+                                label,
+                                Some(if cleanup { Icon::Refresh } else { Icon::Power }),
                                 true,
                                 p,
                             )
                             .when(i18n::rtl(), |s| s.flex_row_reverse())
-                            .on_click(cx.listener(|app, _, _, cx| app.send(Command::Start, cx))),
+                            .on_click(cx.listener(
+                                move |app, _, w, cx| {
+                                    if cleanup {
+                                        app.retry_tun_cleanup(w, cx);
+                                    } else if !app.core.running {
+                                        app.setting("run", w, cx);
+                                    }
+                                },
+                            )),
                         ),
                     ),
             );

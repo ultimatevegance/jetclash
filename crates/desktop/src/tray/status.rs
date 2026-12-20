@@ -13,7 +13,7 @@ pub(super) enum Status {
 
 impl From<&State> for Status {
     fn from(state: &State) -> Self {
-        if state.switch_failed {
+        if state.switch_failed || state.tun_unknown {
             return Self::Warning;
         }
         match (state.running, state.system, state.tun) {

@@ -276,8 +276,13 @@ impl JetClash {
         .size_full();
         let down = selected.map_or(self.metrics.down, |(s, _)| s.down);
         let up = selected.map_or(self.metrics.up, |(s, _)| s.up);
+        let offline = if tun::unknown(&self.core) {
+            t("不可用", "Unavailable")
+        } else {
+            t("内核已停止", "Core stopped")
+        };
         let label = if !self.core.running && selected.is_none() {
-            t("内核已停止", "Core stopped").to_owned()
+            offline.to_owned()
         } else {
             format!(
                 "{} · {} {} · {} {}",
@@ -309,7 +314,7 @@ impl JetClash {
                             if self.core.running {
                                 t("等待流量", "Waiting for traffic")
                             } else {
-                                t("内核已停止", "Core stopped")
+                                offline
                             },
                             12.,
                             p.dim,

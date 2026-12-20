@@ -44,6 +44,11 @@ fn malformed_receipt_survives_shutdown_and_blocks_new_workers() -> Result<()> {
     fs::write(&path, b"{")?;
     for _ in 0..2 {
         let mut desktop = blocked(root.path())?;
+        ensure!(
+            desktop
+                .refused(desktop.request(false))?
+                .contains(UNCONFIRMED)
+        );
         ensure!(desktop.refused(Command::Stop)?.contains(UNCONFIRMED));
         desktop.shutdown.stop();
         ensure!(fs::read(&path)? == b"{");
@@ -127,9 +132,31 @@ pub(super) fn lost_worker(root: &Path, ch: &mut Channel, proxy: &TcpListener) ->
     drop(desktop);
     let mut reopened = blocked(root)?;
     ensure!(reopened.marker()? == marker);
+    for stale in [
+        Command::Tun {
+            enabled: false,
+            snapshot: reopened.state.clone(),
+            expected: Box::default(),
+        },
+        Command::Tun {
+            enabled: false,
+            snapshot: Arc::new((*reopened.state).clone()),
+            expected: Box::new(reopened.core.clone()),
+        },
+    ] {
+        ensure!(
+            reopened
+                .refused(stale)?
+                .contains("State changed; confirm again")
+        );
+        ensure!(reopened.marker()? == marker);
+    }
     reopened.recovering = false;
-    reopened.run(Command::Stop)?;
+    // The GPUI recovery button confirms this exact snapshot. Success clears
+    // the receipt but still requires a separate explicit ordinary startup.
+    reopened.run(reopened.request(false))?;
     ensure!(!interrupted(root) && reopened.core == CoreStatus::default());
+    ensure!(!root.join("runtime/config.yaml").try_exists()?);
     reopened.run(Command::Start)?;
     reopened.verify(false, BEFORE, proxy)?;
     Ok(reopened)

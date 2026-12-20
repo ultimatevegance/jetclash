@@ -112,6 +112,8 @@ pub(super) fn engine_label(core: &CoreStatus, selected: Option<&update::Status>)
 fn diagnostic_versions(core: &CoreStatus, selected: Option<&update::Status>) -> String {
     let running = if core.running {
         engine_label(core, selected)
+    } else if tun::unknown(core) {
+        t("无法确认内核状态", "Cannot confirm core status").into()
     } else {
         t("内核已停止", "Core stopped").into()
     };
