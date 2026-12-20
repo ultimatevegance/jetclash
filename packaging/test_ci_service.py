@@ -44,8 +44,24 @@ class ServiceFixtureTests(unittest.TestCase):
                     with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"]):
                         self.assertEqual(S["guard"](), target)
                 for scope in ("service", "adapter", "resolver", "desktop", "takeover", "window", "installed"):
+                    approval = env["GITHUB_SHA"] if scope == "takeover" else ""
+                    digest = "d" * 64
+                    selection = {S["SERVICE_SOURCE"]: "712:345:" + digest, S["SERVICE_MANIFEST"]: digest}
+                    with patch.dict(os.environ, selection, JETCLASH_TEST_SCOPE=scope, JETCLASH_TEST_TAKEOVER=approval):
+                        if scope in ("installed", "window"):
+                            with self.assertRaises(ValueError):
+                                S["guard"]()
+                        else:
+                            self.assertEqual(S["guard"](), target)
+                            self.assertEqual(S["service_manifest"](), digest)
+                        for key, value in ((S["CANDIDATE"], digest), (S["SERVICE_MANIFEST"], ""),
+                                           (S["SERVICE_MANIFEST"], "f" * 64), (S["SERVICE_SOURCE"], ""),
+                                           (S["SERVICE_SOURCE"], "1:-3:" + digest),
+                                           ("JETCLASH_TEST_TAKEOVER", "" if approval else env["GITHUB_SHA"])):
+                            with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
+                                S["guard"]()
                     with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope,
-                                    JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"] if scope == "takeover" else "",
+                                    JETCLASH_TEST_TAKEOVER=approval,
                                     JETCLASH_TEST_CANDIDATE_SHA256="a" * 64):
                         if scope == "installed" or (system == "win32" and scope == "window"):
                             self.assertEqual(S["guard"](), target)

@@ -28,9 +28,24 @@ TARGETS = {
     "x86_64-pc-windows-msvc": ("win32", "Windows"),
 }
 CANDIDATE = "JETCLASH_TEST_CANDIDATE_SHA256"
+SERVICE_SOURCE = "JETCLASH_TEST_SERVICE_SOURCE"
+SERVICE_MANIFEST = "JETCLASH_TEST_SERVICE_SHA256"
+
+
+def service_manifest():
+    source = os.environ.get(SERVICE_SOURCE, "")
+    digest = os.environ.get(SERVICE_MANIFEST, "")
+    if not source and not digest:
+        return None
+    selected = re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*:([0-9a-f]{64})", source)
+    if (not selected or selected[1] != digest or CANDIDATE in os.environ
+            or os.environ.get("JETCLASH_TEST_SCOPE") not in ("service", "adapter", "resolver", "desktop", "takeover")):
+        raise ValueError("Expected the selected service candidate and its original manifest")
+    return digest
 
 
 def guard():
+    service_manifest()
     target = os.environ.get("NATIVE_TARGET")
     revision = os.environ.get("GITHUB_SHA", "")
     scope = os.environ.get("JETCLASH_TEST_SCOPE")
@@ -98,25 +113,52 @@ def client(service, mac, generation, *, worker=False, core_pin=None, packaged=No
     return artifacts[0]
 
 
-def stage(app, mac, generation=None):
+def service_from_zip(tmp, mac):
+    """Extract the original application separately. Never stage its desktop as a test driver."""
+    target = guard()
+    if not service_manifest() or mac != (sys.platform == "darwin"):
+        raise ValueError("Expected a native service candidate")
+    verify = runpy.run_path(str(ROOT / "scripts/verify-package.py"))
+    system = "macos" if mac else "windows"
+    arch = "arm64" if target.startswith("aarch64-") else "x86_64"
+    archive = ROOT / "candidate" / f"JetClash-{system}-{arch}.zip"
+    digest = candidate_digests()[archive.name]
+    dest = tmp / "verified"
+    dest.mkdir()
+    original = verify["unpack_candidate"](archive, digest, dest, system, arch, target)
+    print(f"Service source {archive.name} SHA-256: {digest}", flush=True)
+    return original
+
+
+def stage(app, mac, generation=None, *, original=None):
+    if (original is not None) != (service_manifest() is not None and generation != "previous"):
+        raise ValueError("Missing or unexpected original service package")
     files = app / "Contents/MacOS" if mac else app
     data = app / "Contents/Resources/engines" if mac else app / "engines"
     ext = "" if mac else ".exe"
     core = (files if mac else data) / ("mihomo" + ext)
     service = files / ("jetclash-service" + ext)
     desktop = files / ("jetclash" + ext)
-    for name in PKG["DATA"]:
-        PKG["copy"](ROOT / "engines" / name, data / name)
-    PKG["copy"](ROOT / "engines" / core.name, core, True)
+    databases = [data / name for name in PKG["DATA"]]
+    if original is not None:
+        # Only the client is a libtest fixture. Keep the exact signed Mach-O
+        # or PE files, core and databases from the reviewed distribution.
+        for path in (service, core, *databases):
+            PKG["copy"](original / path.relative_to(app), path, path in (service, core))
+    else:
+        for path in (*databases, core):
+            PKG["copy"](ROOT / "engines" / path.name, path, path == core)
     pin = None
     if mac:
         sign = ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--timestamp=none"]
-        upstream = PKG["digest"](core)
-        subprocess.run([*sign, "--identifier", PKG["APP_ID"] + ".mihomo", core], check=True)
+        upstream = PKG["digest"](ROOT / "engines" / core.name)
+        if original is None:
+            subprocess.run([*sign, "--identifier", PKG["APP_ID"] + ".mihomo", core], check=True)
         pin = f"jetclash-mihomo:{upstream}:{PKG['digest'](core)}"
-        PKG["copy"](PKG["build"](False, "macos", pin, service=True, local=True), service, True)
-        subprocess.run([*sign, "--identifier", PKG["TUN_ID"], service], check=True)
-    else:
+        if original is None:
+            PKG["copy"](PKG["build"](False, "macos", pin, service=True, local=True), service, True)
+            subprocess.run([*sign, "--identifier", PKG["TUN_ID"], service], check=True)
+    elif original is None:
         PKG["copy"](PKG["build"](False, "windows", service=True), service, True)
     worker = os.environ["JETCLASH_TEST_SCOPE"] == "desktop"
     binary = client(service, mac, generation, worker=worker, core_pin=pin if worker else None)
@@ -128,6 +170,11 @@ def stage(app, mac, generation=None):
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         subprocess.run([*sign, app], check=True)
         PKG["check_signatures"](app)
+    if original is not None:
+        for path in (service, core, *databases):
+            if PKG["digest"](path) != PKG["digest"](original / path.relative_to(app)):
+                raise ValueError("Service, core or database differs from the candidate")
+        print("Tested Mihomo SHA-256:", PKG["digest"](core), flush=True)
     print("Tested helper SHA-256:", PKG["digest"](service), flush=True)
     # The separate coordinator stays outside the application. Only the
     # standard user's Worker client may receive or use a service grant.
@@ -397,12 +444,12 @@ def package_env(generation):
 
 
 def candidate_digests():
-    """Only the verified, complete assembly produced in this workflow run."""
+    """Only the complete assembly selected for this guest."""
     guard()
     release = runpy.run_path(str(ROOT / "scripts/release-assets.py"))
     folder = ROOT / "candidate"
     manifest = folder / release["SUMS"]
-    expected = os.environ[CANDIDATE]
+    expected = service_manifest() or os.environ[CANDIDATE]
     if release["verify"](folder, release["ASSETS"]) != expected:
         raise ValueError("Candidate manifest changed in transit")
     data = manifest.read_bytes()
@@ -563,7 +610,8 @@ def main():
         test = "windows::scm::runner::installed_service"
     if os.path.lexists(install):
         raise ValueError("Refusing to touch an existing installation")
-    if CANDIDATE in os.environ:
+    selected = service_manifest()
+    if CANDIDATE in os.environ or selected:
         candidate_digests()
     elif os.path.lexists(ROOT / "candidate"):
         raise ValueError("An assembled candidate requires the original manifest SHA-256")
@@ -579,6 +627,7 @@ def main():
                 print("PASS: tested assembled SHA256SUMS.txt", os.environ[CANDIDATE], flush=True)
             return
         app = Path(tmp) / "current" / install.name
+        original = service_from_zip(Path(tmp), mac) if selected else None
         upgrading = os.environ["JETCLASH_TEST_SCOPE"] == "service"
         if upgrading:
             # Two distinct optimized builds from this same checked-out SHA.
@@ -593,7 +642,7 @@ def main():
             finally:
                 del os.environ[key]
         generation = "upgrade" if upgrading else None
-        executable = stage(app, mac, generation)
+        executable = stage(app, mac, generation, original=original)
         # Copy into a newly created tree, inheriting the destination ACL.
         # On failure leave ambiguous state to VM disposal; no forced cleanup.
         shutil.copytree(previous if upgrading else app, install, copy_function=shutil.copy)
@@ -601,6 +650,8 @@ def main():
         if upgrading:
             exercise(install / old, test, before, mac, "previous")
             replace_build(install, previous, app, mac)
+        if selected:
+            check_copy(app, install, journal=upgrading and not mac)
         if os.environ["JETCLASH_TEST_SCOPE"] == "desktop":
             if not executable.resolve().is_relative_to((ROOT / "target").resolve()):
                 raise ValueError("Expected a separate desktop test coordinator")
@@ -608,7 +659,12 @@ def main():
         else:
             executable = install / executable
         exercise(executable, test, before, mac, generation)
+        if selected:
+            check_copy(app, install)
+            candidate_digests()
         shutil.rmtree(install)
+        if selected:
+            print("PASS: tested bundled service, core and databases from SHA256SUMS.txt", selected, flush=True)
 
 
 if __name__ == "__main__":

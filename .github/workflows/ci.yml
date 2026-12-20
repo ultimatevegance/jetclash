@@ -19,6 +19,11 @@ on:
         type: boolean
         required: false
         default: false
+      service_candidate:
+        description: "Optional tested service for service/adapter/resolver/desktop/takeover: run:artifact:manifest-sha256"
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -55,7 +60,11 @@ jobs:
         env:
           EXPECTED: ${{ inputs.scope == 'takeover' }}
           APPROVED: ${{ inputs.vm_default_route == true }}
-        run: test "$EXPECTED" = "$APPROVED"
+          SERVICE_SCOPE: ${{ contains(fromJSON('["service","adapter","resolver","desktop","takeover"]'), inputs.scope) }}
+          HAS_SOURCE: ${{ inputs.service_candidate != '' }}
+        run: |
+          test "$EXPECTED" = "$APPROVED"
+          test "$HAS_SOURCE" = false || test "$SERVICE_SCOPE" = true
       - id: publisher
         run: echo "sha256=$(sha256sum scripts/release-assets.py | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - id: policy
@@ -66,13 +75,17 @@ jobs:
       - run: python -m unittest discover -s scripts
       - run: python -m unittest discover -s packaging
 
-  # Manual and branch-only. No secrets, signing, artifacts or user profiles.
+  # Manual and branch-only. No signing credentials, uploads or user profiles.
+  # A prior candidate can supply the exact service, core and databases.
   # Installed and window use release ZIPs and never activate TUN. The native
   # macOS window check runs separately on a Metal-capable Mac. Adapter, resolver
   # and desktop route only synthetic ranges. Takeover
   # requires separate consent. Only resolver and takeover register VM DNS.
   service:
     needs: checks
+    permissions:
+      contents: read
+      actions: read
     if: >-
       github.event_name == 'workflow_dispatch' &&
       (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' ||
@@ -98,12 +111,36 @@ jobs:
       - uses: ./.github/actions/service-tools
         with:
           desktop: ${{ inputs.scope == 'desktop' || inputs.scope == 'installed' || inputs.scope == 'window' }}
+      - name: Require a successful candidate on this exact commit
+        id: source
+        if: inputs.service_candidate != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVICE_CANDIDATE: ${{ inputs.service_candidate }}
+          SERVICE_SCOPE: ${{ inputs.scope }}
+        shell: bash
+        run: |
+          test ! -e candidate
+          test ! -L candidate
+          python -I scripts/release-assets.py select-service-candidate
+      - name: Download the verified service and core from the original assembly
+        if: inputs.service_candidate != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: candidate
       - name: Run the selected isolated lifecycle test
         env:
           CARGO_NET_OFFLINE: 'true'
           JETCLASH_SERVICE_CI: ${{ github.sha }}
           JETCLASH_TEST_SCOPE: ${{ inputs.scope }}
           JETCLASH_TEST_TAKEOVER: ${{ inputs.vm_default_route && github.sha || '' }}
+          JETCLASH_TEST_SERVICE_SOURCE: ${{ inputs.service_candidate }}
+          JETCLASH_TEST_SERVICE_SHA256: ${{ steps.source.outputs.manifest }}
         run: python -I scripts/ci-service.py
 
   native:

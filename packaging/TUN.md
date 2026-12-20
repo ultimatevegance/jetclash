@@ -124,6 +124,10 @@ py -3.12 scripts/smoke-package.py
 
 前五个范围使用发行配置的服务和独立测试客户端。macOS 复用安装脚本并检查双向 XPC；Windows 使用 SCM、LocalSystem 和降为中等完整性的客户端。
 
+复验指定候选包时，在上述五个范围中填写 `service_candidate`：`<运行ID>:<产物ID>:<清单SHA-256>`。须先在同一提交上成功完成下文的 `candidate`。虚拟机核验原运行、产物和整份清单，将本机架构 ZIP 内的服务、Mihomo 和三个数据库按原字节复制到独立的测试目录，使用专用测试客户端。macOS 仅为该测试应用签名，不重新签署服务和核心。`service` 只重建升级前的对照服务。复核日志中的 ZIP、服务和核心摘要，以及卸载后 `PASS: tested bundled service, core and databases from SHA256SUMS.txt` 的清单摘要。
+
+留空时仍为开发测试，重新构建服务。指定来源后如校验失败则停止，禁止回退到重建。该参数不授予默认路由许可，不能用于 `installed`、`window` 或 `candidate`。这些服务测试没有操作正式桌面的管理员认证提示。
+
 ### 安装包与窗口
 
 `installed` 使用同一提交的两份优化版 ZIP，首份使用优化级别 2，第二份使用默认发行配置。安装目录外的测试程序绑定桌面和服务摘要，使用运行器已有的管理员权限执行维护。普通用户运行包内的 `--tun-service-status` 和 `--verify-install`。以下 SHA-256 仅供复核 `df00a554bd1944ed5c449acc923d84660abf1ca9` 的升级测试，不能用来校验其他构建。

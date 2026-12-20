@@ -114,6 +114,33 @@ class CandidateSourceTests(unittest.TestCase):
                 R["candidate_source"](RUN, bad, SHA)
         self.assertEqual(R["candidate_source"](RUN, ARTIFACT, SHA), self.digest)
 
+    def test_a_service_guest_may_only_read_a_verified_candidate_for_its_own_commit(self):
+        output = self.root / "selection"
+        selected = f"{RUN}:{ARTIFACT}:{self.manifest}"
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY=R["REPO"],
+                        GITHUB_REF="refs/heads/" + BRANCH, GITHUB_SHA=SHA, RUNNER_ENVIRONMENT="github-hosted",
+                        SERVICE_SCOPE="adapter", SERVICE_CANDIDATE=selected, GITHUB_OUTPUT=str(output)):
+            for key, bad in [
+                ("GITHUB_EVENT_NAME", "push"), ("GITHUB_REPOSITORY", "example/test"),
+                ("GITHUB_REF", "refs/tags/" + TAG), ("GITHUB_SHA", "c" * 40),
+                ("RUNNER_ENVIRONMENT", "self-hosted"), ("SERVICE_SCOPE", "installed"),
+                ("SERVICE_SCOPE", "candidate"), ("SERVICE_SCOPE", "window"), ("SERVICE_SCOPE", "check"),
+                ("SERVICE_CANDIDATE", ""), ("SERVICE_CANDIDATE", "0" + selected),
+                ("SERVICE_CANDIDATE", selected.upper()), ("SERVICE_CANDIDATE", selected + "\nrun=1"),
+            ]:
+                with self.subTest(key=key), patch.dict(os.environ, {key: bad}), self.assertRaises(ValueError):
+                    R["select_service_candidate"]()
+            with patch.dict(self.jobs[-1], conclusion="skipped"), self.assertRaisesRegex(ValueError, "job"):
+                R["select_service_candidate"]()
+            with patch.dict(self.item, expired=True), self.assertRaisesRegex(ValueError, "unexpired"):
+                R["select_service_candidate"]()
+            self.assertFalse(output.exists())
+            for scope in ("service", "adapter", "resolver", "desktop", "takeover"):
+                with patch.dict(os.environ, SERVICE_SCOPE=scope):
+                    R["select_service_candidate"]()
+                self.assertEqual(output.read_text(), f"run={RUN}\nartifact={ARTIFACT}\nmanifest={self.manifest}\n")
+                output.unlink()
+
     def test_missing_duplicate_skipped_or_truncated_jobs_fail(self):
         for job in self.jobs:
             for key, val in (("name", "skipped"), ("name", self.jobs[1]["name"] if job == self.jobs[0]

@@ -381,7 +381,16 @@ recovery, repair and removal in isolated test environments on the target OSes.
    and new acceptance records.
 
    The individual [isolated VM checks](TUN.md) use existing administrator
-   rights and publish no artifacts. `service` tests upgrades and recovery with TUN off.
+   rights and publish no artifacts. For `service`, `adapter`, `resolver`,
+   `desktop` and `takeover`, set **`service_candidate`** to
+   `<run-id>:<artifact-id>:<sha256-of-SHA256SUMS.txt>` from the successful
+   candidate on this commit. Each guest verifies the original assembly and
+   uses its exact service, Mihomo and databases with a separate test client.
+   Match the logged ZIP, service and core digests to that candidate. Leaving
+   this input empty builds a new service for development tests. `takeover`
+   still needs its own default-route approval.
+
+   `service` tests upgrades and recovery with TUN off.
    `installed` extracts two verified release ZIPs built from one commit. A
    separate test process handles administration while the packaged desktop
    checks its service and runs the offline core check as a standard user.

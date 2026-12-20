@@ -219,7 +219,23 @@ def select_candidate():
     require(MACOS_DISTRIBUTION == "local", "Cannot promote a local build for notarization")
     sha = os.environ["GITHUB_SHA"]
     tag = version_tag(Path("Cargo.toml").read_text("utf-8"), os.environ["GITHUB_REF"])
-    run, artifact, manifest = check_tag(tag, sha)
+    candidate_outputs(sha, *check_tag(tag, sha))
+
+
+def select_service_candidate():
+    """Read-only selection for a separate, explicitly dispatched VM test."""
+    require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_REPOSITORY") == REPO
+            and os.environ.get("GITHUB_REF") in ("refs/heads/main", "refs/heads/feat/authorized-tun")
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("SERVICE_SCOPE") in ("service", "adapter", "resolver", "desktop", "takeover"),
+            "Expected a manual service test on a disposable VM")
+    match = re.fullmatch(r"([1-9][0-9]*):([1-9][0-9]*):([0-9a-f]{64})", os.environ.get("SERVICE_CANDIDATE", ""))
+    require(match, "Expected candidate run:artifact:manifest-sha256")
+    candidate_outputs(os.environ["GITHUB_SHA"], *match.groups())
+
+
+def candidate_outputs(sha, run, artifact, manifest):
     archive = candidate_source(run, artifact, sha)
     print(f"Verified candidate run {run}, artifact {artifact}, {archive}, manifest {manifest}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -302,7 +318,8 @@ def publish(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=["check", "stage", "select-candidate", "assemble", "publish"])
+    parser.add_argument("task", choices=["check", "stage", "select-candidate", "select-service-candidate",
+                                         "assemble", "publish"])
     task = parser.parse_args().task
     if task == "check":
         ref = os.environ["GITHUB_REF"]
@@ -317,6 +334,8 @@ def main():
         stage(Path("dist"), Path("staged"), os.environ["NATIVE_TARGET"])
     elif task == "select-candidate":
         select_candidate()
+    elif task == "select-service-candidate":
+        select_service_candidate()
     elif task == "assemble":
         checksum = release_assembly(Path("incoming"), Path("release"))
         print(f"{SUMS} SHA-256: {checksum}")
