@@ -214,6 +214,10 @@ class ServiceFixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "failed demand start"):
             S["check_result"](result, "upgrade")
         upgrade += "PASS: failed demand start preserved the owner lock and registration\n"
+        with self.assertRaisesRegex(ValueError, "transient image lock"):
+            S["check_result"](subprocess.CompletedProcess(
+                [], 0, stdout=upgrade + "test result: ok. 1 passed; 0 failed;"), "upgrade")
+        upgrade += "PASS: transient image lock cleared and persistent database lock required explicit recovery\n"
         for status, passed, failed in [(0, 0, 0), (0, 1, 1), (1, 1, 0), (0, 2, 0), (0, 1, 0)]:
             line = f"test result: ok. {passed} passed; {failed} failed; 0 ignored"
             for generation, reports in [("previous", previous), ("upgrade", upgrade)]:

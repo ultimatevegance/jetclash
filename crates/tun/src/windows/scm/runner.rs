@@ -120,6 +120,19 @@ fn client(ch: &mut Channel) -> Result<()> {
         }
     }
     if generation == Generation::Upgrade {
+        for persistent in [false, true] {
+            expect(ch, "sharing")?;
+            recovery::sharing(persistent, |hold| {
+                if hold {
+                    send(ch, "active")?;
+                    expect(ch, "held")
+                } else {
+                    send(ch, "blocked")?;
+                    expect(ch, "unlocked")
+                }
+            })?;
+            send(ch, "clean")?;
+        }
         expect(ch, "lease")?;
         recovery::revoked(Status::NeedsRepair, |invalidate| {
             if invalidate {
@@ -299,6 +312,74 @@ fn challenge_record(install: &Installation, ch: &mut Channel, record: &Path) -> 
     rejected
 }
 
+fn workspace() -> Result<std::path::PathBuf> {
+    crate::runner::guard("Windows")?;
+    let mut work = None;
+    for entry in fs::read_dir(identity::private_root()?)? {
+        let entry = entry?;
+        if entry.file_name() == "owner" {
+            continue;
+        }
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("session-"))
+            .context(INVALID)?;
+        ensure!(
+            entry.file_type()?.is_dir() && uuid::Uuid::parse_str(id)?.simple().to_string() == id
+        );
+        ensure!(work.replace(entry.path()).is_none());
+    }
+    let work = work.context("No live session")?;
+    identity::private_directory(&work)?;
+    Ok(work)
+}
+
+fn sharing(install: &Installation, ch: &mut Channel, client: u32, persistent: bool) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    crate::runner::guard("Windows")?;
+    ensure!(generation()? == Generation::Upgrade);
+    send(ch, "sharing")?;
+    expect(ch, "active")?;
+    let dir = workspace()?;
+    let config = dir.join("config.yaml");
+    ensure!(config.is_file() && !dir.join("network.pending").try_exists()?);
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.join(if persistent {
+            "geoip.dat"
+        } else {
+            "mihomo.exe"
+        }))?;
+    identity::private_file(&file)?;
+    let server = running(install)?;
+    send(ch, "held")?;
+    if persistent {
+        expect(ch, "blocked")?;
+        ensure!(!config.try_exists()? && workspace()? == dir);
+        identity::private_file(&File::open(dir.join("device.json"))?)?;
+        helper(install, client, Action::Repair, false)?;
+        helper(install, client, Action::Uninstall, false)?;
+        drop(file);
+        send(ch, "unlocked")?;
+    } else {
+        // Start the overlap at the service's first deletion, independently
+        // of the time spent on the controller check and process exit.
+        let until = Instant::now() + Duration::from_secs(10);
+        while config.try_exists()? {
+            ensure!(Instant::now() < until, "Disabled core did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        drop(file);
+    }
+    expect(ch, "clean")?;
+    ensure!(running(install)? == server && fs::read_dir(identity::private_root()?)?.count() == 1);
+    Ok(())
+}
+
 fn interrupt(
     install: &Installation,
     ch: &mut Channel,
@@ -320,23 +401,7 @@ fn interrupt(
     let server = running(install)?;
     let _service = install.verify_server(server)?;
     ensure!(core > 4 && core != server);
-    let mut work = None;
-    for entry in fs::read_dir(identity::private_root()?)? {
-        let entry = entry?;
-        if entry.file_name() == "owner" {
-            continue;
-        }
-        let name = entry.file_name();
-        let id = name
-            .to_str()
-            .and_then(|n| n.strip_prefix("session-"))
-            .context(INVALID)?;
-        ensure!(
-            entry.file_type()?.is_dir() && uuid::Uuid::parse_str(id)?.simple().to_string() == id
-        );
-        ensure!(work.replace(entry.path()).is_none());
-    }
-    let image = work.context("No live session")?.join("mihomo.exe");
+    let image = workspace()?.join("mihomo.exe");
     identity::private_file(&File::open(&image)?)?;
     let record = image.with_file_name("wintun.json");
     identity::private_file(&File::open(&record)?)?;
@@ -597,6 +662,11 @@ fn installed_service() -> Result<()> {
         let before_repair = running(&install)?;
         let _previous = install.verify_server(before_repair)?;
         if generation == Generation::Upgrade {
+            sharing(&install, &mut ch, client, false).context("Transient image lock")?;
+            sharing(&install, &mut ch, client, true).context("Persistent database lock")?;
+            println!(
+                "PASS: transient image lock cleared and persistent database lock required explicit recovery"
+            );
             send(&mut ch, "lease")?;
             expect(&mut ch, "revoke")?;
             ensure!(running(&install)? == before_repair);

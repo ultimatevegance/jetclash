@@ -103,12 +103,15 @@ fn check(session: &Session, doc: &Value, active: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn disabled_session(while_busy: impl FnOnce() -> Result<()>) -> Result<()> {
-    let adapter = Adapter::settings(
+fn disabled() -> Result<Adapter> {
+    Adapter::settings(
         json!({"auto-route":false,"dns-mode":"disabled","dns-hijack":[]}),
         "mixed",
-    )?;
-    exercise(adapter, false, |session, doc| {
+    )
+}
+
+pub(crate) fn disabled_session(while_busy: impl FnOnce() -> Result<()>) -> Result<()> {
+    exercise(disabled()?, false, |session, doc| {
         while_busy()?;
         check(session, doc, false)
     })

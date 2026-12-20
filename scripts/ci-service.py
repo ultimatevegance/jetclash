@@ -180,6 +180,8 @@ def check_result(result, generation=None):
         }
         if sys.platform == "win32":
             required["upgrade"].append("failed demand start preserved the owner lock and registration")
+            required["upgrade"].append(
+                "transient image lock cleared and persistent database lock required explicit recovery")
         if sys.platform == "darwin":
             required["upgrade"].extend([
                 "maintenance and owner locks blocked repair and removal",

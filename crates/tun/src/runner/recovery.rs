@@ -178,6 +178,40 @@ pub(crate) fn unavailable_proof(mut step: impl FnMut(Proof) -> Result<()>) -> Re
     })
 }
 
+// Exercise the production Stop path while the administrator holds a file
+// without FILE_SHARE_DELETE. A persistent lock must leave both fences up.
+#[cfg(windows)]
+pub(crate) fn sharing(persistent: bool, mut held: impl FnMut(bool) -> Result<()>) -> Result<()> {
+    guard("Windows")?;
+    ensure!(generation()? == Generation::Upgrade);
+    let desktop = tempfile::tempdir()?;
+    let root = desktop.path();
+    exercise_at(root, disabled()?, false, |session, doc| {
+        let access = session.access();
+        blocked(root, false)?;
+        let start = Instant::now();
+        held(true)?;
+        check(session, doc, false)?;
+        let stopped = session.stop();
+        ensure!(access.exited() && !access.alive());
+        if persistent {
+            ensure!(stopped.is_err() && crate::status() == Status::Busy);
+            blocked(root, false)?;
+            held(false)?;
+            ensure!(crate::status() == Status::Busy && session.stop().is_err());
+            blocked(root, false)?;
+            session
+                .retry_cleanup()
+                .context("Retry after database release")?;
+        } else {
+            stopped.context("Stop while image briefly held")?;
+            ensure!(start.elapsed() >= Duration::from_millis(100));
+        }
+        ensure!(!interrupted(root) && crate::status() == Status::Ready);
+        Ok(())
+    })
+}
+
 // Invalidate the existing grant while its core is running. This is a test
 // of the production authorization checks, independent of process loss or
 // user interaction with the administrator sheet. Do not enable TUN here.
@@ -187,11 +221,7 @@ pub(crate) fn revoked(
 ) -> Result<()> {
     guard(if cfg!(windows) { "Windows" } else { "macOS" })?;
     ensure!(generation()? == Generation::Upgrade);
-    let adapter = Adapter::settings(
-        json!({"auto-route":false,"dns-mode":"disabled","dns-hijack":[]}),
-        "mixed",
-    )?;
-    exercise(adapter, false, |session, _| {
+    exercise(disabled()?, false, |session, _| {
         let old = session.access();
         ensure!(old.alive() && crate::status() == Status::Busy);
         invalidate(true)?;
