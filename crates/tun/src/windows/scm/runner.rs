@@ -140,7 +140,9 @@ fn installed_service() -> Result<()> {
     helper(&install, std::process::id(), Action::Install, false)?;
     ensure!(Service::open(true)?.is_none());
     println!("PASS: protected installation and elevated desktop rejected");
-    let (channel, process, client) = pipe::test_client(&install.owner, standard::spawn)?;
+    let mut station = standard::Station::create(&install.owner)?;
+    let (channel, process, client) =
+        pipe::test_client(&install.owner, |name| standard::spawn(name, &mut station))?;
     let mut ch = Channel::new(channel, TIMEOUT);
     expect(&mut ch, "standard")?;
     let desktop = Desktop::open(client)?;

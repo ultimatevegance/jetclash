@@ -6,9 +6,10 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 use windows_sys::Win32::{
-    Foundation::WAIT_OBJECT_0,
+    Foundation::{GENERIC_ALL, WAIT_OBJECT_0},
     Security::*,
-    System::{SystemServices::SE_GROUP_INTEGRITY, Threading::*},
+    System::{StationsAndDesktops::*, SystemServices::SE_GROUP_INTEGRITY, Threading::*},
+    UI::WindowsAndMessaging::CWF_CREATE_ONLY,
 };
 
 fn succeeded(result: i32) -> io::Result<()> {
@@ -80,7 +81,74 @@ fn restricted() -> Result<OwnedHandle> {
     }
 }
 
-pub(super) fn spawn(pipe: &str) -> Result<(OwnedHandle, u32)> {
+// USER32 initializes even in a console-only test. The hosted runner's own
+// window station can require the administrator SID we just disabled. Make a
+// private noninteractive pair in this session; never modify WinSta0's ACL.
+pub(super) struct Station {
+    handle: HWINSTA,
+    desktop: HDESK,
+    name: Vec<u16>,
+}
+
+impl Drop for Station {
+    fn drop(&mut self) {
+        // SAFETY: these are owned USER objects, not ordinary kernel handles.
+        unsafe {
+            if !self.desktop.is_null() {
+                CloseDesktop(self.desktop);
+            }
+            CloseWindowStation(self.handle);
+        }
+    }
+}
+
+impl Station {
+    pub(super) fn create(owner: &str) -> Result<Self> {
+        let name = format!("JetClash-{}", uuid::Uuid::new_v4().simple());
+        let acl = identity::Local::descriptor(&format!(
+            "D:P(A;;GA;;;SY)(A;;GA;;;{owner})S:(ML;;NW;;;ME)"
+        ))?;
+        let desktop = wide("Default");
+        // SAFETY: this test is run alone. Associate only this test process
+        // for the duration of CreateDesktopW, restoring its borrowed station
+        // on success and on failure. No calls to SwitchDesktop are made.
+        unsafe {
+            let original = GetProcessWindowStation();
+            ensure!(!original.is_null(), "No process window station");
+            let handle = CreateWindowStationW(
+                wide(&name).as_ptr(),
+                CWF_CREATE_ONLY,
+                GENERIC_ALL,
+                &acl.attributes(),
+            );
+            if handle.is_null() {
+                return Err(io::Error::last_os_error()).context("Create private window station");
+            }
+            let mut station = Self {
+                handle,
+                desktop: null_mut(),
+                name: wide(format!(r"{name}\Default")),
+            };
+            succeeded(SetProcessWindowStation(handle))?;
+            station.desktop = CreateDesktopW(
+                desktop.as_ptr(),
+                null(),
+                null(),
+                0,
+                GENERIC_ALL,
+                &acl.attributes(),
+            );
+            let error = io::Error::last_os_error();
+            succeeded(SetProcessWindowStation(original)).context("Restore window station")?;
+            if station.desktop.is_null() {
+                return Err(error).context("Create private desktop");
+            }
+            Ok(station)
+        }
+    }
+}
+
+pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
     let token = restricted().context("Restrict the CI runner's own token")?;
     let exe = std::env::current_exe()?;
     let mut command = wide(format!(
@@ -117,6 +185,7 @@ pub(super) fn spawn(pipe: &str) -> Result<(OwnedHandle, u32)> {
     env.push(0);
     let runtime = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: station.name.as_mut_ptr(),
         ..Default::default()
     };
     let mut info = PROCESS_INFORMATION::default();
