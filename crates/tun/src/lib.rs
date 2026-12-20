@@ -2,6 +2,8 @@
 //! service core. Linux delegates device setup and keeps a user-owned core.
 #[cfg(any(target_os = "macos", windows))]
 pub mod hosted;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod runner;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(all(test, target_os = "macos"))]

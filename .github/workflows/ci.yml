@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Check only, build and verify locally on each runner, or also upload and assemble"
+        description: "Check, verify packages, assemble artifacts, or test service installation in disposable VMs"
         type: choice
         required: true
         default: check
-        options: [check, package, assemble]
+        options: [check, package, assemble, service]
 
 permissions:
   contents: read
@@ -55,8 +55,55 @@ jobs:
       - run: python -m unittest discover -s scripts
       - run: python -m unittest discover -s packaging
 
+  # Manual and branch-only. No secrets, signing, artifacts, user profiles or
+  # network takeover. This job intentionally installs a temporary system job.
+  service:
+    needs: checks
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.scope == 'service' &&
+      github.repository == 'ultimatevegance/jetclash' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
+      - run: python -I scripts/prepare-engines.py
+      - name: Exercise service registration, identity, repair and removal
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          JETCLASH_SERVICE_CI: ${{ github.sha }}
+        run: python -I scripts/ci-service.py
+
   native:
     needs: checks
+    if: inputs.scope != 'service'
     strategy:
       fail-fast: false
       matrix:

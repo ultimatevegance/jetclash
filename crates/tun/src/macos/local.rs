@@ -5,6 +5,9 @@ use crate::{Action, Status, mac_install::*, utility};
 use anyhow::{Result, ensure};
 use std::{ffi::c_int, path::Path, process::Command, time::Duration};
 
+#[cfg(test)]
+mod runner;
+
 const INVALID: &str = "Unverified local TUN service";
 
 unsafe extern "C" {
