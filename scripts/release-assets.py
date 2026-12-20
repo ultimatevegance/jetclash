@@ -82,9 +82,13 @@ def sums(folder, names):
 def verify(folder, names):
     require(not folder.is_symlink() and {p.name for p in folder.iterdir()} == names | {SUMS},
             "Unexpected or missing release files")
-    checksum = digest(folder / SUMS)
-    require((folder / SUMS).read_bytes() == sums(folder, names), "Asset SHA-256 mismatch")
-    return checksum
+    path = folder / SUMS
+    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size < 4096,
+            "Invalid release manifest")
+    # Hash the same bytes we compare, including the final LF.
+    manifest = path.read_bytes()
+    require(manifest == sums(folder, names), "Asset SHA-256 mismatch")
+    return hashlib.sha256(manifest).hexdigest()
 
 
 def stage(dist, output, target):
@@ -241,6 +245,9 @@ def check_publication_source(tag, sha):
     if selected is not None:
         require(selected == (os.environ.get("CANDIDATE_RUN"), os.environ.get("CANDIDATE_ARTIFACT"),
                              os.environ["MANIFEST_SHA256"]), "Candidate changed since verification")
+        # Approval can wait for days. Do not publish a cached copy after the
+        # original run has been rerun or its artifact has expired or disappeared.
+        candidate_source(selected[0], selected[1], sha)
 
 
 def new_draft(tag, sha, notes):

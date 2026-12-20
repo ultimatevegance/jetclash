@@ -417,6 +417,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
     steps:
       # Only the publisher on main runs with a token. Treat tag files and
       # downloaded artifacts strictly as data, outside Python's import path.

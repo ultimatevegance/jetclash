@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -20,9 +21,12 @@ require = R["require"]
 
 def github(endpoint, *, output=subprocess.PIPE):
     # Keep GitHub credentials out of command lines, URLs and downloaded data.
-    return subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET",
-                           f"repos/{R['REPO']}/{endpoint}"], stdout=output, check=True,
-                          timeout=600).stdout
+    try:
+        return subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET",
+                               f"repos/{R['REPO']}/{endpoint}"], stdout=output, stderr=subprocess.DEVNULL,
+                              check=True, timeout=600).stdout
+    except subprocess.SubprocessError:
+        raise ValueError("GitHub download failed; check access, artifact expiry and connectivity") from None
 
 
 def unpack(archive, folder, digest, manifest):
@@ -43,23 +47,32 @@ def unpack(archive, folder, digest, manifest):
     require(R["verify"](folder, R["ASSETS"]) == manifest, "Candidate manifest SHA-256 mismatch")
 
 
+def check_destination(dist):
+    for directory in (dist.parent.parent, dist.parent):
+        if os.path.lexists(directory):
+            info = directory.lstat()
+            require(stat.S_ISDIR(info.st_mode)
+                    and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                    "Linked or invalid output directory")
+    require(not os.path.lexists(dist), "Candidate destination already exists")
+
+
 def review(commit, run, artifact, manifest):
     require(re.fullmatch("[0-9a-f]{64}", manifest), "Expected the original manifest SHA-256")
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
                                     text=True).strip() == commit, "Check out the exact candidate commit")
     digest = R["candidate_source"](run, artifact, commit, get=lambda url: json.loads(github(url)))
-    target = ROOT / "target"
-    parent = target / "candidates"
-    require(not target.is_symlink() and not parent.is_symlink(), "Linked output directory")
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = ROOT / "target/candidates"
     dist = parent / artifact
-    require(not dist.is_symlink() and not dist.exists(), "Candidate destination already exists")
+    check_destination(dist)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         scratch = Path(tmp)
         archive = scratch / "candidate.zip"
         with archive.open("xb") as out:
             github(f"actions/artifacts/{artifact}/zip", output=out)
         unpack(archive, scratch / "files", digest, manifest)
+        check_destination(dist)
         (scratch / "files").rename(dist)
     print(f"Verified {commit} run {run} artifact {artifact} {digest}")
     print(f"{R['SUMS']} SHA-256: {manifest}")

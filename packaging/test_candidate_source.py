@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -165,3 +166,57 @@ class CandidateSourceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 REVIEW["unpack"](archive, dest, "sha256:" + R["digest"](archive), self.manifest)
             self.assertFalse((self.root / "other").exists())
+
+    def test_duplicate_entries_fail_even_with_a_valid_inventory_and_digest(self):
+        dest = self.root / "files"
+        with zipfile.ZipFile(self.archive, "a") as package, self.assertWarns(UserWarning):
+            package.writestr(R["SUMS"], package.read(R["SUMS"]))
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            REVIEW["unpack"](self.archive, dest, "sha256:" + R["digest"](self.archive), self.manifest)
+        self.assertFalse(dest.exists())
+
+    def test_interrupted_download_or_destination_created_in_flight_leaves_no_partial_copy(self):
+        parent = self.root / "target/candidates"
+        dist = parent / ARTIFACT
+        for failure in ("interrupted", "truncated", "collision"):
+            def github(url, *, output=None):
+                if output is None:
+                    return json.dumps(self.responses[url])
+                if failure == "collision":
+                    dist.mkdir()
+                    (dist / "existing").write_bytes(b"unchanged")
+                    return output.write(self.archive.read_bytes())
+                output.write(self.archive.read_bytes()[:25])
+                if failure == "interrupted":
+                    raise subprocess.TimeoutExpired("gh", 600)
+
+            with self.subTest(failure=failure), patch.dict(REVIEW["review"].__globals__, ROOT=self.root,
+                                                            github=github), \
+                    patch("subprocess.check_output", return_value=SHA), \
+                    self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                REVIEW["review"](SHA, RUN, ARTIFACT, self.manifest)
+            if failure == "collision":
+                self.assertEqual(list(parent.iterdir()), [dist])
+                self.assertEqual((dist / "existing").read_bytes(), b"unchanged")
+            else:
+                self.assertEqual(list(parent.iterdir()), [])
+
+    def test_no_download_into_redirected_directories_or_dangling_links(self):
+        other = self.root / "other"
+        other.mkdir()
+        dest = self.root / "target/candidates" / ARTIFACT
+        for path in (dest.parent.parent, dest.parent, dest):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(other if path != dest else other / "missing", target_is_directory=True)
+            with self.subTest(link=path.name), self.assertRaises(ValueError):
+                REVIEW["check_destination"](dest)
+            path.unlink()
+        self.assertFalse(list(other.iterdir()))
+
+    def test_github_errors_do_not_echo_raw_download_output(self):
+        for error in (subprocess.CalledProcessError(1, "private"), subprocess.TimeoutExpired("private", 600)):
+            with patch("subprocess.run", side_effect=error) as request, \
+                    self.assertRaisesRegex(ValueError, "^GitHub download failed") as failure:
+                REVIEW["github"]("actions/runs/1")
+            self.assertNotIn("private", str(failure.exception))
+            self.assertEqual(request.call_args.kwargs["stderr"], subprocess.DEVNULL)

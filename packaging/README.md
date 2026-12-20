@@ -375,7 +375,8 @@ recovery, repair and removal in isolated test environments on the target OSes.
    This reads GitHub metadata, checks the workflow, commit and all ten
    required jobs, and verifies the outer archive and every file. It writes
    a new `target/candidates/<artifact-id>/` directory without installing or
-   executing the packages. Use that directory for the [Mac window test](#native-window-and-single-instance-behavior).
+   executing the packages. A failed download leaves no partial release in
+   that directory. Use it for the [Mac window test](#native-window-and-single-instance-behavior).
    A missing, expired or rerun candidate requires a fresh `candidate` run
    and new acceptance records.
 
@@ -419,9 +420,12 @@ recovery, repair and removal in isolated test environments on the target OSes.
    path builds and notarizes files on the tag and requires separate review
    of those final bytes. Leave release creation to the workflow: an
    existing release or draft for the tag stops publication.
-3. The workflow creates a draft, uploads and verifies the assets, then
-   publishes it. If an upload fails, inspect any remaining draft before
-   retrying. The publisher cannot resume an existing draft. Confirm that
+3. After approval the workflow creates a draft, uploads and verifies the
+   assets, then publishes it. Before creating the draft and again after the
+   upload, it checks `main`, the tag and, for local signing, the original
+   candidate run and artifact. If any check fails, publication stops.
+   Inspect any remaining draft before retrying. The publisher cannot resume
+   an existing draft. Confirm that
    it belongs to the failed run, is still unpublished and contains no
    independent work. With the maintainer's approval, delete only that
    draft in GitHub Releases, keeping the tested tag, then rerun the failed

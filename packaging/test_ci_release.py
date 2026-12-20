@@ -6,7 +6,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,6 +207,7 @@ class ReleaseTests(unittest.TestCase):
         self.run = "123456"
         self.artifact = "654321"
         self.annotation = {"tag": TAG, "message": ""}
+        self.candidate_source = Mock(return_value="sha256:" + "d" * 64)
         self.publisher = (ROOT / "scripts/release-assets.py").read_bytes().decode()
         self.draft = {"draft": True, "tag_name": TAG, "assets": [], "id": 42, "prerelease": False}
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
@@ -214,7 +215,7 @@ class ReleaseTests(unittest.TestCase):
                                      GITHUB_REF="refs/tags/" + TAG, CANDIDATE_RUN=self.run,
                                      CANDIDATE_ARTIFACT=self.artifact))
         self.enterContext(patch.dict(R["publish"].__globals__, api=self.api, RELEASE_REF="refs/tags/" + TAG,
-                                     text_at=self.text_at))
+                                     text_at=self.text_at, candidate_source=self.candidate_source))
 
     def text_at(self, path, sha):
         self.assertEqual(sha, SHA)
@@ -302,6 +303,7 @@ class ReleaseTests(unittest.TestCase):
             with patch.dict(R["publish"].__globals__, MACOS_DISTRIBUTION="developer-id"):
                 R["publish"](self.folder)
                 self.assertEqual(self.calls[-1], ("PATCH", "releases/42"))
+        self.candidate_source.assert_not_called()
 
     def test_tag_uses_only_the_verified_candidate_without_regenerating_any_files(self):
         self.assemble()
@@ -403,8 +405,37 @@ class ReleaseTests(unittest.TestCase):
             if path.name != R["SUMS"]:
                 self.assertEqual(path.read_bytes(), b"\x00\xff\r\n" + path.name.encode())
         R["publish"](self.folder)
+        self.assertEqual(self.candidate_source.call_args_list, [call(self.run, self.artifact, SHA)] * 2)
         self.assertEqual(len(self.draft["assets"]), 9)
         self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
+
+    def test_candidate_must_still_be_valid_after_approval_and_after_upload(self):
+        self.assemble()
+        self.candidate_source.side_effect = ValueError("expired")
+        with self.assertRaisesRegex(ValueError, "expired"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+        self.candidate_source.side_effect = ["sha256:" + "d" * 64, ValueError("rerun")]
+        with self.assertRaisesRegex(ValueError, "rerun"):
+            R["publish"](self.folder)
+        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+    def test_publisher_rejects_empty_large_or_linked_manifests(self):
+        self.assemble()
+        path = self.folder / R["SUMS"]
+        original = path.read_bytes()
+        for data in (b"", b"0" * 4096):
+            path.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "Invalid release manifest"):
+                R["publish"](self.folder)
+        path.unlink()
+        other = self.incoming / "other"
+        other.write_bytes(original)
+        path.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "Invalid release manifest"):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
 
     def test_corrupt_native_upload(self):
         next(self.incoming.rglob("*.zip")).write_bytes(b"changed")
