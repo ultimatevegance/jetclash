@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import plistlib
 import runpy
 import subprocess
 import sys
@@ -69,6 +70,38 @@ def crates():
                        check=True)
 
 
+def local_signatures(cmd, source, root):
+    """Exercise the direct distribution's exact validation on live temporary binaries."""
+    app = root / "JetClash.app"
+    contents = app / "Contents"
+    macos = contents / "MacOS"
+    macos.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleExecutable": "jetclash", "CFBundleIdentifier": "app.justus.JetClash",
+        "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+    }))
+    resource = contents / "Resources/probe"
+    resource.parent.mkdir()
+    resource.write_bytes(b"original")
+    binary = macos / "jetclash"
+    helper = macos / "jetclash-service"
+    subprocess.run([*cmd, "-mmacosx-version-min=13.0", "local-tests.m",
+                    "-framework", "Foundation", "-framework", "Security", "-o", binary],
+                   cwd=source, check=True)
+    helper.write_bytes(binary.read_bytes())
+    helper.chmod(0o755)
+    sign = ["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none"]
+    for runtime in (False, True):
+        flags = ["--options", "runtime"] if runtime else []
+        subprocess.run([*sign, *flags, "--identifier", "app.justus.JetClash.tun", helper], check=True)
+        subprocess.run([*sign, *flags, app], check=True)
+        for exe in (binary, helper):
+            subprocess.run([exe, "accept" if runtime else "reject"], check=True, timeout=15)
+    resource.write_bytes(b"changed")
+    subprocess.run([binary, "reject"], check=True, timeout=15)
+    print("PASS: ad-hoc runtime, nested code, live process, wrong identity and modified resource")
+
+
 def tun_native():
     """Exercise package-only native code without installing or authorizing anything."""
     source = ROOT / "crates/tun/native"
@@ -85,6 +118,7 @@ def tun_native():
                             "-framework", "ServiceManagement", "-o", binary],
                            cwd=source / "macos", check=True)
             subprocess.run([binary], cwd=source / "macos", check=True)
+            local_signatures(cmd, source / "macos", Path(tmp))
             snapshots = Path(tmp) / "network-tests"
             subprocess.run([*cmd, "-mmacosx-version-min=13.0", "network-tests.m",
                             "-framework", "Foundation", "-framework", "SystemConfiguration",
@@ -97,8 +131,8 @@ def tun_native():
                            cwd=source / "macos", check=True)
             # Use a temporary test identity even on Intel. Only anonymous,
             # process-local endpoints; this executable cannot register a job.
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier",
-                            "app.justus.JetClash.tests", transport], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                            "--identifier", "app.justus.JetClash", transport], check=True)
             subprocess.run([transport], cwd=source / "macos", check=True, timeout=30)
         elif sys.platform == "linux":
             program = source / "linux/authorize.rs"

@@ -245,6 +245,10 @@ pub(super) fn drain() -> bool {
 }
 
 pub(super) fn accept(stream: Stream, owner: Owner) -> bool {
+    #[cfg(target_os = "macos")]
+    let Ok(admission) = platform::admit() else {
+        return false;
+    };
     if halting()
         || WORKERS
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -258,6 +262,8 @@ pub(super) fn accept(stream: Stream, owner: Owner) -> bool {
     thread::Builder::new()
         .name("service-request".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            let _admission = admission;
             let _worker = worker;
             let mut ch = Channel::new(stream, REQUEST);
             let _ = dispatch(&mut ch, owner);

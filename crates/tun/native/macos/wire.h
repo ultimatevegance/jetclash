@@ -10,6 +10,8 @@
 #define JC_SERVICE JC_APP ".tun"
 #define JC_MAINTENANCE JC_SERVICE ".maintenance"
 #define JC_PLIST JC_SERVICE ".plist"
+#define JC_LOCAL JC_SERVICE ".local"
+#define JC_LOCAL_PLIST "/Library/LaunchDaemons/" JC_LOCAL ".plist"
 // 2..5 belonged to the retired device handoff protocol. Never reuse them.
 enum { Probe = 1, Maintain = 6, OpenChannel = 7 };
 enum { Missing, Approval, Ready, Broken, Unsupported, Untrusted, Location, Busy, Cancelled, Failed };
@@ -79,9 +81,9 @@ static inline int maintenanceResult(xpc_object_t reply, uint64_t time) {
         until - time <= JC_MAINTENANCE_NS ? Ready : Broken;
 }
 
-static BOOL hardened(NSDictionary *info) {
+static BOOL runtimeProtected(NSDictionary *info) {
     unsigned flags = [info[(__bridge id)kSecCodeInfoFlags] unsignedIntValue];
-    if (!(flags & kSecCodeSignatureRuntime) || (flags & kSecCodeSignatureAdhoc)) return NO;
+    if (!(flags & kSecCodeSignatureRuntime)) return NO;
     NSDictionary *e = info[(__bridge id)kSecCodeInfoEntitlementsDict];
     for (NSString *key in @[@"com.apple.security.get-task-allow",
                             @"com.apple.security.cs.allow-jit",
@@ -91,6 +93,11 @@ static BOOL hardened(NSDictionary *info) {
                             @"com.apple.security.cs.disable-executable-page-protection"])
         if ([e[key] boolValue]) return NO;
     return YES;
+}
+
+static BOOL hardened(NSDictionary *info) {
+    return runtimeProtected(info) &&
+        !([info[(__bridge id)kSecCodeInfoFlags] unsignedIntValue] & kSecCodeSignatureAdhoc);
 }
 
 static NSString *identity(NSString *team, NSString *identifier) {
@@ -140,6 +147,16 @@ static NSString *pin(NSString *requirement, NSString *hash) {
     return hash ? [requirement stringByAppendingFormat:@" and cdhash H\"%@\"", hash] : nil;
 }
 
+// The local distribution has no certificate identity shared across builds.
+// Its peer requirement is always one exact CodeDirectory, pinned by either
+// the administrator's installation record or the desktop's helper digest.
+static inline NSString *localPeer(BOOL helper, const uint8_t *bytes) {
+    if (!bytes) return nil;
+    NSString *identifier = helper ? @JC_SERVICE : @JC_APP;
+    return pin([NSString stringWithFormat:@"identifier \"%@\"", identifier],
+               codeHash([NSData dataWithBytes:bytes length:20]));
+}
+
 // Validate the installed sibling offline. Keep the original bundle location
 // and Team ID for the lifetime of the daemon, even across a Finder replacement.
 static NSString *installedHash(NSString *path, NSString *requirement, BOOL nested) {
@@ -157,6 +174,7 @@ static NSString *installedHash(NSString *path, NSString *requirement, BOOL neste
 
 typedef struct {
     __strong NSString *team, *root, *peer, *hash;
+    uid_t owner;
 } Package;
 
 // Pin the validated sibling's actual CodeDirectory as well as its signing identity.

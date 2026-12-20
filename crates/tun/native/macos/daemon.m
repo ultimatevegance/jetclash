@@ -47,8 +47,9 @@ static xpc_connection_t serve(BOOL maintenance, Package package, dispatch_queue_
                               AcceptChannel accept, Occupied occupied) {
     NSString *initial = maintenance ? identity(package.team, @JC_APP) : package.peer;
     dispatch_queue_t auth = dispatch_queue_create(JC_SERVICE ".auth", DISPATCH_QUEUE_SERIAL);
+    const char *name = package.owner ? JC_LOCAL : (maintenance ? JC_MAINTENANCE : JC_SERVICE);
     xpc_connection_t listener = xpc_connection_create_mach_service(
-        maintenance ? JC_MAINTENANCE : JC_SERVICE, auth, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+        name, auth, XPC_CONNECTION_MACH_SERVICE_LISTENER);
     if (!listener) return nil;
     if (xpc_connection_set_peer_code_signing_requirement(listener, initial.UTF8String)) {
         discardCreated(listener);
@@ -71,7 +72,7 @@ static xpc_connection_t serve(BOOL maintenance, Package package, dispatch_queue_
                 pid_t pid = xpc_connection_get_pid(peer);
                 xpc_object_t reply = xpc_dictionary_create_reply(msg);
                 if (stopping || !reply || !allowedRequest(msg, op, maintenance) ||
-                    pid <= 1 || !jc_service_console(uid)) {
+                    pid <= 1 || (package.owner && uid != package.owner) || !jc_service_console(uid)) {
                     xpc_connection_cancel(peer);
                     return;
                 }
@@ -87,12 +88,21 @@ static xpc_connection_t serve(BOOL maintenance, Package package, dispatch_queue_
     return listener;
 }
 
-int jc_service_run(AcceptChannel accept, Occupied occupied, Shutdown shutdown, Occupied boot) {
+int jc_service_run(AcceptChannel accept, Occupied occupied, Shutdown shutdown, Occupied boot,
+                   uid_t owner, const uint8_t *desktop) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
             Package package = {};
-            if (getuid() || geteuid() || getppid() != 1 || trust(YES, &package) != Ready)
+            if (getuid() || geteuid() || getppid() != 1) return 1;
+            if (owner) {
+                // Rust has already checked this root-owned installation,
+                // executable and grant. Never learn a new client from /Applications.
+                package.owner = owner;
+                package.peer = localPeer(NO, desktop);
+                if (!package.peer) return 1;
+            } else if (desktop || trust(YES, &package) != Ready) {
                 return 1;
+            }
             umask(0077);
             if (signal(SIGCHLD, SIG_DFL) == SIG_ERR) return 1;
             if (!boot()) return 1;
@@ -105,12 +115,12 @@ int jc_service_run(AcceptChannel accept, Occupied occupied, Shutdown shutdown, O
             });
             dispatch_activate(term);
             xpc_connection_t normal = serve(NO, package, serial, accept, occupied);
-            xpc_connection_t maintenance = serve(YES, package, serial, accept, occupied);
-            if (!normal || !maintenance) return 1;
+            xpc_connection_t maintenance = owner ? nil : serve(YES, package, serial, accept, occupied);
+            if (!normal || (!owner && !maintenance)) return 1;
             // dispatch_main never returns; keep the sources alive permanently.
             (void)CFBridgingRetain(term);
             (void)CFBridgingRetain(normal);
-            (void)CFBridgingRetain(maintenance);
+            if (maintenance) (void)CFBridgingRetain(maintenance);
             dispatch_main();
         }
         return 1;

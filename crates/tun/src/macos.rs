@@ -1,5 +1,6 @@
 //! Thin ownership boundary for the system ServiceManagement and XPC client.
 mod dns;
+mod local;
 
 use crate::{Action, Status, hosted::Policy};
 use anyhow::{Context, Result, ensure};
@@ -19,7 +20,7 @@ unsafe extern "C" {
     fn jc_service_approved() -> c_int;
 }
 
-fn decode(value: c_int) -> Status {
+pub(crate) fn decode(value: c_int) -> Status {
     match value {
         0 => Status::NotInstalled,
         1 => Status::ApprovalRequired,
@@ -35,11 +36,17 @@ fn decode(value: c_int) -> Status {
 }
 
 pub(crate) fn status() -> Status {
+    if crate::mac_install::local_build() {
+        return local::status();
+    }
     // SAFETY: no pointers, the native bridge checks system availability.
     decode(unsafe { jc_tun_status() })
 }
 
 pub(crate) fn manage(action: Action) -> Status {
+    if crate::mac_install::local_build() {
+        return local::manage(action);
+    }
     let request = match action {
         Action::Install => 1,
         Action::OpenSettings => 2,
@@ -50,12 +57,17 @@ pub(crate) fn manage(action: Action) -> Status {
     decode(unsafe { jc_tun_manage(request) })
 }
 
+enum Peer {
+    Developer(NonNull<c_void>),
+    Local(crate::mac_install::Grant),
+}
+
 pub(crate) struct Broker {
-    handle: NonNull<c_void>,
+    peer: Peer,
     dns: Mutex<Option<dns::Audit>>,
 }
 
-// SAFETY: the retained object is an immutable NSString. Each connection has
+// SAFETY: the pin is an immutable NSString or an owned hash. Each connection has
 // its own native dispatch state. DNS observations are serialized separately.
 unsafe impl Send for Broker {}
 unsafe impl Sync for Broker {}
@@ -67,11 +79,16 @@ impl Broker {
             .registers_dns()
             .then(|| dns::Audit::prepare(policy.ipv6))
             .transpose()?;
-        // SAFETY: on success the native bridge transfers one retained object.
-        let handle =
-            NonNull::new(unsafe { jc_service_peer() }).context("TUN service unavailable")?;
+        let peer = if crate::mac_install::local_build() {
+            Peer::Local(local::peer()?)
+        } else {
+            // SAFETY: on success the native bridge transfers one retained object.
+            Peer::Developer(
+                NonNull::new(unsafe { jc_service_peer() }).context("TUN service unavailable")?,
+            )
+        };
         Ok(Self {
-            handle,
+            peer,
             dns: Mutex::new(dns),
         })
     }
@@ -79,14 +96,20 @@ impl Broker {
     pub(crate) fn connect(&self) -> Result<UnixStream> {
         // SAFETY: the retained pin lives through this borrow. The bridge
         // transfers a fresh, connected, close-on-exec AF_UNIX stream.
-        let fd = unsafe { jc_service_channel(self.handle.as_ptr()) };
+        let fd = match &self.peer {
+            Peer::Developer(handle) => unsafe { jc_service_channel(handle.as_ptr()) },
+            Peer::Local(grant) => local::channel(&grant.service),
+        };
         ensure!(fd >= 0, "Could not authenticate TUN service");
         Ok(unsafe { UnixStream::from_raw_fd(fd) })
     }
 
     pub(crate) fn authorized(&self) -> bool {
         // SAFETY: bounded, read-only ServiceManagement status query.
-        unsafe { jc_service_approved() == 1 }
+        match &self.peer {
+            Peer::Developer(_) => unsafe { jc_service_approved() == 1 },
+            Peer::Local(grant) => local::approved(grant),
+        }
     }
 
     fn audit(&self, check: impl FnOnce(&mut dns::Audit) -> Result<()>) -> bool {
@@ -111,7 +134,9 @@ impl Broker {
 impl Drop for Broker {
     fn drop(&mut self) {
         // SAFETY: this is the single owner of the retained peer requirement.
-        unsafe { jc_service_release(self.handle.as_ptr()) }
+        if let Peer::Developer(handle) = self.peer {
+            unsafe { jc_service_release(handle.as_ptr()) }
+        }
     }
 }
 

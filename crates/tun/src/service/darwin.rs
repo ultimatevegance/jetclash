@@ -5,17 +5,21 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use ipnet::IpNet;
+use jetclash_tun::mac_install as install;
+#[path = "darwin/maintenance.rs"]
+mod maintenance;
+pub(super) use maintenance::admit;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     ffi::{CString, c_char, c_int},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            fs::{DirBuilderExt, PermissionsExt},
             net::UnixStream,
         },
     },
@@ -25,7 +29,9 @@ use std::{
 };
 
 const INVALID: &str = "Invalid system service";
-const ROOT: &str = "/private/var/run/jetclash";
+// /private/var/run is group-writable by daemon on stock macOS. Place both
+// the lifecycle lock and crash journal under a root-only writable parent.
+const ROOT: &str = "/private/var/db/jetclash";
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -41,6 +47,8 @@ unsafe extern "C" {
         occupied: extern "C" fn() -> c_int,
         shutdown: extern "C" fn(),
         boot: extern "C" fn() -> c_int,
+        owner: u32,
+        desktop: *const u8,
     ) -> c_int;
     fn jc_service_console(uid: u32) -> c_int;
     fn jc_interface(name: *const c_char, index: u32, mtu: c_int, ipv6: c_int, dns: c_int) -> c_int;
@@ -65,11 +73,23 @@ extern "C" fn shutdown() {
 }
 
 pub(super) fn run() -> Result<()> {
-    ensure!(std::env::args_os().len() == 1, INVALID);
+    let grant = if install::local_build() {
+        if std::env::args_os().len() != 1 {
+            return maintenance::manage();
+        }
+        Some(maintenance::daemon()?)
+    } else {
+        ensure!(std::env::args_os().len() == 1, INVALID);
+        None
+    };
+    let (owner, desktop) = grant
+        .as_ref()
+        .map_or((0, std::ptr::null()), |g| (g.uid, g.desktop.as_ptr()));
     // SAFETY: all callbacks have static lifetime. The bridge verifies the
-    // launchd job, root, package, and signing policy before calling boot.
+    // launchd parent and root. For the local job we have checked the grant
+    // and the bridge copies its 20-byte pin before installing any handler.
     ensure!(
-        unsafe { jc_service_run(accept, occupied, shutdown, boot) } == 0,
+        unsafe { jc_service_run(accept, occupied, shutdown, boot, owner, desktop) } == 0,
         INVALID
     );
     Ok(())
@@ -78,32 +98,48 @@ pub(super) fn run() -> Result<()> {
 pub(super) fn owner_present(owner: Owner) -> bool {
     // SAFETY: the signed XPC peer supplied the two integral identifiers.
     // Signal zero checks liveness; no signal is delivered.
-    unsafe { owner.1 > 1 && jc_service_console(owner.0) == 1 && libc::kill(owner.1 as i32, 0) == 0 }
+    maintenance::authorized(owner.0)
+        && unsafe {
+            owner.1 > 1 && jc_service_console(owner.0) == 1 && libc::kill(owner.1 as i32, 0) == 0
+        }
+}
+
+fn check_parent(root: &Path) -> Result<()> {
+    for path in root
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.parent().is_some())
+    {
+        install::protected(path, true, None)?;
+    }
+    Ok(())
 }
 
 pub(super) fn private_root() -> Result<PathBuf> {
     let root = PathBuf::from(ROOT);
-    let parent = root.parent().context(INVALID)?;
-    let meta = fs::symlink_metadata(parent)?;
-    ensure!(
-        parent.canonicalize()? == parent
-            && meta.is_dir()
-            && meta.uid() == 0
-            && meta.mode() & 0o022 == 0,
-        INVALID
-    );
+    check_parent(&root)?;
     if let Err(err) = fs::DirBuilder::new().mode(0o700).create(&root) {
         ensure!(err.kind() == io::ErrorKind::AlreadyExists, INVALID);
     }
-    let meta = fs::symlink_metadata(&root)?;
-    ensure!(
-        meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o777 == 0o700,
-        INVALID
-    );
+    install::protected(&root, true, Some(0o700))?;
     Ok(root)
 }
 
+#[cfg(test)]
+#[test]
+fn system_workspace_fits_unix_sockets_under_a_protected_parent() -> Result<()> {
+    // Check the actual system ancestors without creating the private root.
+    let root = Path::new(ROOT);
+    check_parent(root)?;
+    let dir = root.join(format!("session-{}", uuid::Uuid::new_v4().simple()));
+    configure(&mut serde_json::json!({}), &endpoint(&dir))
+}
+
 pub(super) fn source() -> Result<(PathBuf, PathBuf)> {
+    if install::local_build() {
+        let dir = PathBuf::from(install::DIR);
+        return Ok((dir.join(install::CORE), dir));
+    }
     let executable = std::env::current_exe()?.canonicalize()?;
     let bin = executable.parent().context(INVALID)?;
     ensure!(
@@ -117,12 +153,7 @@ pub(super) fn source() -> Result<(PathBuf, PathBuf)> {
 }
 
 pub(super) fn open_asset(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-        .open(path)?;
-    ensure!(file.metadata()?.is_file(), INVALID);
-    Ok(file)
+    install::open(path, false)
 }
 
 pub(super) fn stage_binary(source: &Path, dir: &Path) -> Result<PathBuf> {

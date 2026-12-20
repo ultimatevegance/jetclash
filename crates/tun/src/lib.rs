@@ -15,6 +15,9 @@ use windows as platform;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
+#[path = "macos/installation.rs"]
+pub mod mac_install;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod utility;

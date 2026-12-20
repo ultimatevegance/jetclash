@@ -1,5 +1,6 @@
 #import "wire.h"
 #import "management.h"
+#import "local.h"
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -252,5 +253,54 @@ int jc_service_approved(void) {
             return !dispatch_semaphore_wait(done, deadline(1)) && approved;
         }
         return 0;
+    }
+}
+
+int jc_local_check(const char *path, int helper, pid_t pid, uid_t uid, uint8_t out[20]) {
+    @autoreleasepool {
+        return path && localCode(@(path), helper != 0, pid, uid, out);
+    }
+}
+
+int jc_no_extra_access(int fd) {
+    return fd >= 0 && noExtraAccess(fd);
+}
+
+// Legacy launchd jobs have their own system consent state. A successful XPC
+// probe alone must not keep a lease alive after background access is revoked.
+int jc_local_status(int settings) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) {
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            __block int result = Failed;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    if (settings) [SMAppService openSystemSettingsLoginItems];
+                    NSURL *url = [NSURL fileURLWithPath:@JC_LOCAL_PLIST];
+                    switch ([SMAppService statusForLegacyURL:url]) {
+                        case SMAppServiceStatusEnabled: result = Ready; break;
+                        case SMAppServiceStatusRequiresApproval: result = Approval; break;
+                        case SMAppServiceStatusNotRegistered: result = Missing; break;
+                        default: result = Broken;
+                    }
+                    dispatch_semaphore_signal(done);
+                }
+            });
+            return dispatch_semaphore_wait(done, deadline(settings ? 5 : 1)) ? Failed : result;
+        }
+        return Unsupported;
+    }
+}
+
+int jc_local_connect(const uint8_t helper[20], int channel) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) {
+            JCTunnel *s = connectPeer(xpc_connection_create_mach_service(
+                JC_LOCAL, NULL, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED), localPeer(YES, helper));
+            if (channel) return openChannel(s);
+            xpc_object_t r = request(s, Probe);
+            return r ? (int)xpc_dictionary_get_int64(r, "status") : Broken;
+        }
+        return channel ? -1 : Unsupported;
     }
 }

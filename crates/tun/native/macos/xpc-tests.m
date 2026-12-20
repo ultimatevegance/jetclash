@@ -13,8 +13,9 @@ static NSString *testPin(void) {
     CFRelease(code);
     CFRelease(running);
     NSString *hash = codeHash(info[(__bridge id)kSecCodeInfoUnique]);
-    assert(hash && !hardened(info));
-    return [NSString stringWithFormat:@"cdhash H\"%@\"", hash];
+    assert(hash && !hardened(info) && localRuntime(info));
+    NSData *cdhash = info[(__bridge id)kSecCodeInfoUnique];
+    return localPeer(NO, cdhash.bytes);
 }
 
 static xpc_connection_t endpoint(NSString *initial, NSString *required,
@@ -178,6 +179,8 @@ int main(void) {
         wrongClient(policy, other, policy);
         wrongClient(policy, policy, other);
         wrongClient(policy, policy, nil);
+        wrongClient(policy, policy, [policy stringByReplacingOccurrencesOfString:@JC_APP
+                                                                      withString:@JC_SERVICE]);
         maintenanceChannel(policy);
         noReceipt(policy, other, ^(xpc_connection_t peer, xpc_object_t msg) {
             xpc_connection_send_message(peer, success(msg, OpenChannel));

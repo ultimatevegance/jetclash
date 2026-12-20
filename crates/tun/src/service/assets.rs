@@ -385,7 +385,7 @@ fn scrub(dir: &Path) -> Result<()> {
 
 // On forced service termination the lock and OS adapter must both be gone.
 // Never kill a process by stale PID or delete a route owned by another app.
-fn reconcile(root: &Path) -> Result<()> {
+pub(super) fn reconcile(root: &Path) -> Result<()> {
     reconcile_with(root, Audit::removed)
 }
 
