@@ -108,18 +108,31 @@ impl Drop for Attributes {
     }
 }
 
-fn environment(dir: &Path) -> Result<Vec<u16>> {
+enum Controller {
+    System,
+    // No LocalSystem process, service registration or elevation on CI.
+    // This variant is absent from every packaged binary.
+    #[cfg(test)]
+    HostedRunner,
+}
+
+fn environment(dir: &Path, controller: Controller) -> Result<Vec<u16>> {
     let mut buf = [0u16; 32768];
     // SAFETY: query the OS rather than trusting the elevated caller's PATH.
     let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     ensure!((3..buf.len()).contains(&n), INVALID);
     let windows = String::from_utf16(&buf[..n])?;
     let dir = dir.display();
+    let acl = match controller {
+        Controller::System => "D:P(A;;GA;;;SY)",
+        #[cfg(test)]
+        Controller::HostedRunner => "D:P(A;;GA;;;BA)",
+    };
     // CreateProcess expects sorted, NUL-separated UTF-16 records with a
     // second terminator. No CLASH_ overrides, hooks, UI, proxy or tokens.
     let mut env = Vec::new();
     for entry in [
-        "LISTEN_NAMEDPIPE_SDDL=D:P(A;;GA;;;SY)".into(),
+        format!("LISTEN_NAMEDPIPE_SDDL={acl}"),
         format!(r"PATH={windows}\System32"),
         "SKIP_SYSTEM_IPV6_CHECK=1".into(),
         format!("SystemRoot={windows}"),
@@ -134,7 +147,11 @@ fn environment(dir: &Path) -> Result<Vec<u16>> {
     Ok(env)
 }
 
-fn create(work: &Workspace, job: &OwnedHandle) -> Result<PROCESS_INFORMATION> {
+fn create(
+    work: &Workspace,
+    job: &OwnedHandle,
+    controller: Controller,
+) -> Result<PROCESS_INFORMATION> {
     let lock = inherit(&work.lock)?;
     let sink = inherit(&File::options().write(true).open(r"\\.\NUL")?)?;
     let handles = [lock.as_raw_handle(), sink.as_raw_handle()];
@@ -162,7 +179,7 @@ fn create(work: &Workspace, job: &OwnedHandle) -> Result<PROCESS_INFORMATION> {
         work.dir.display(),
         work.config.display()
     ));
-    let env = environment(&work.dir)?;
+    let env = environment(&work.dir, controller)?;
     let flags = CREATE_SUSPENDED
         | EXTENDED_STARTUPINFO_PRESENT
         | CREATE_NO_WINDOW
@@ -198,8 +215,18 @@ pub(crate) struct Process {
 }
 
 pub(crate) fn spawn(work: &Workspace) -> Result<Process> {
+    spawn_as(work, Controller::System)
+}
+
+#[cfg(test)]
+pub(super) fn spawn_fixture(work: &Workspace) -> Result<Process> {
+    super::isolated::hosted_runner()?;
+    spawn_as(work, Controller::HostedRunner)
+}
+
+fn spawn_as(work: &Workspace, controller: Controller) -> Result<Process> {
     let job = job()?;
-    let info = create(work, &job)?;
+    let info = create(work, &job, controller)?;
     // SAFETY: CreateProcessW transferred two distinct live handles.
     let child = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
@@ -292,7 +319,7 @@ mod tests {
     #[test]
     fn child_environment_contains_only_private_paths_and_system_pipe_acl() -> Result<()> {
         let path = Path::new(r"C:\Program Files\JetClash\service-data\session-test");
-        let values = environment(path)?;
+        let values = environment(path, Controller::System)?;
         assert!(values.ends_with(&[0, 0]));
         let text = String::from_utf16(&values[..values.len() - 2])?;
         let mut entries = std::collections::BTreeMap::new();
@@ -328,7 +355,7 @@ mod tests {
         for crash in [false, true] {
             let work = Workspace::suspended_fixture(root)?;
             let job = job()?;
-            let info = create(&work, &job)?;
+            let info = create(&work, &job, Controller::System)?;
             // SAFETY: the two distinct handles are owned by this test after
             // successful suspended creation. The job remains kill-on-close.
             let child = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };

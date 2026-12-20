@@ -113,8 +113,13 @@ def ignored_tests(args, names):
     # libtest exits successfully even when an exact filter selects zero tests.
     command = ["cargo", "test", "--locked", "--all-features", *args, "--",
                "--ignored", "--exact", *names, "--test-threads=1", "--format=pretty", "--color=never"]
-    result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True,
-                            encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace")
+    except subprocess.CalledProcessError as error:
+        # libtest writes its failure details to stdout, too.
+        print(error.stdout or "", end="")
+        raise
     print(result.stdout, end="")
     for name in names:
         if f"test {name} ... ok" not in result.stdout.splitlines():
@@ -133,6 +138,13 @@ def service_core():
         ]
     elif sys.platform == "win32":
         names = ["windows::child::tests::suspended_child_inherits_the_lock_and_dies_with_the_job"]
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            # These two tests run only on disposable hosted systems. They
+            # inspect the current firewall policy without changing any rule.
+            names.extend([
+                "windows::isolated::clean_runner_passes_read_only_network_preflight",
+                "windows::isolated::disabled_core_checks_its_private_pipe_and_listener_before_and_after_reload",
+            ])
     else:
         raise ValueError("No service-owned core on this host")
     ignored_tests(["--manifest-path", "crates/tun/Cargo.toml", "--target-dir", "target",

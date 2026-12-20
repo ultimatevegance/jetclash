@@ -4,6 +4,8 @@ mod child;
 mod filter_snapshot;
 mod filters;
 mod firewall;
+#[cfg(test)]
+mod isolated;
 mod ownership;
 use super::{
     assets,

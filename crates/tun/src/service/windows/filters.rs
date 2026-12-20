@@ -302,3 +302,15 @@ pub(super) fn removed(evidence: &Evidence) -> Result<()> {
         },
     )
 }
+
+#[cfg(test)]
+pub(super) fn observe_runner() -> Result<()> {
+    let engine = Engine::open()?;
+    let _ = layers(&engine)?;
+    ensure!(
+        sessions(&engine, Some(std::process::id()))?.is_empty(),
+        INVALID
+    );
+    let _ = application(&std::env::current_exe()?)?;
+    Ok(())
+}

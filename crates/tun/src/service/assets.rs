@@ -487,6 +487,28 @@ impl Workspace {
         })
     }
 
+    #[cfg(all(test, windows))]
+    pub(super) fn disabled_fixture(root: &Path, mut doc: Value) -> Result<Self> {
+        // The CI checkout is outside Program Files. Pin every copy by content
+        // and keep the test paths and the test-only inputs out of stage().
+        let mut work = Self::suspended_fixture(root)?;
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engines");
+        work.bin = root.join("mihomo.exe");
+        work.config = root.join("config.yaml");
+        for (name, expected) in GEO.into_iter().chain([("mihomo.exe", pin()?)]) {
+            copy_from(
+                platform::open_asset(&source.join(name))?,
+                &root.join(name),
+                expected,
+            )?;
+        }
+        Policy::validate(&doc)?;
+        platform::configure(&mut doc, &work.controller)?;
+        doc["tun"]["enable"] = false.into();
+        File::create_new(&work.config)?.write_all(&serde_json::to_vec(&doc)?)?;
+        Ok(work)
+    }
+
     pub fn stage(policy: &Policy, document: Value) -> Result<Self> {
         let root = platform::private_root()?;
         let lock = lock(&root)?;

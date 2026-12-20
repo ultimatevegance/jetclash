@@ -84,6 +84,8 @@ py -3.12 scripts/smoke-package.py
 
 先构建 `jetclash-service.exe`，再把该文件的最终 SHA-256 编入 `jetclash.exe`。服务若要签名，必须在计算此摘要之前完成。验包时核对三个 PE 文件的架构、内置服务和核心摘要，以及 GeoData、许可和 ZIP 内容。跨平台调试链接的空着色器不能用于验收。普通冒烟测试只在临时目录运行回环代理，不调用 UAC、SCM 或 Wintun。
 
+`scripts/ci-native.py service-core` 在 Windows 上检查暂停创建、继承锁和 Job Object；在一次性 GitHub 托管运行器上额外只读检查 SetupAPI、IP Helper、WFP 和防火墙，并启动禁用 TUN 的固定核心，使用随机回环端口和独立管道验证重载。此测试使用运行器已有的管理员身份，发行包内的控制器仍只允许 LocalSystem。测试不会注册服务或修改系统策略。
+
 在可还原的 Windows 测试机上，用管理员账户将**完整目录内容**复制到 `%ProgramFiles%\JetClash`。检查目录和文件的所有者与 ACL，普通用户仅有读取和执行权限。保留 `engines` 的相对位置。不要将用户可写的目录直接移动到此处并保留原权限。用原交互账户在本机控制台以普通权限启动客户端。
 
 1. 在「设置 → 网络」中检查服务。先取消 UAC，确认未安装；再批准安装，检查 `JetClashTun` 为按需启动的 LocalSystem 独立进程，授权绑定发起请求的普通用户。使用另一管理员凭据批准时仍要验证这一点。确认服务安装后没有启动 TUN。

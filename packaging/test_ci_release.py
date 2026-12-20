@@ -111,15 +111,20 @@ class NativeTests(unittest.TestCase):
 
     def test_service_core_requires_platform_specific_isolated_cases(self):
         native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
-        for platform, cases in [
-            ("darwin", ["isolated::a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload",
+        suspended = "windows::child::tests::suspended_child_inherits_the_lock_and_dies_with_the_job"
+        for platform, hosted, cases in [
+            ("darwin", True, ["isolated::a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload",
                         "isolated::another_owners_listener_never_completes_a_partial_start",
                         "isolated::disabled_start_private_relay_reload_and_stop",
                         "isolated::inherited_lock_and_crash_journal_outlive_the_original_supervisor",
                         "isolated::partial_reload_revokes_the_session_even_after_http_success"]),
-            ("win32", ["windows::child::tests::suspended_child_inherits_the_lock_and_dies_with_the_job"]),
+            ("win32", False, [suspended]),
+            ("win32", True, [suspended,
+                "windows::isolated::clean_runner_passes_read_only_network_preflight",
+                "windows::isolated::disabled_core_checks_its_private_pipe_and_listener_before_and_after_reload"]),
         ]:
-            with self.subTest(platform=platform), patch("sys.platform", platform), patch("subprocess.run") as run:
+            with self.subTest(platform=platform, hosted=hosted), patch("sys.platform", platform), \
+                    patch.dict(os.environ, GITHUB_ACTIONS=str(hosted).lower()), patch("subprocess.run") as run:
                 for missing in cases:
                     run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in cases if n != missing)
                     with self.assertRaisesRegex(ValueError, missing):
