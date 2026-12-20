@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "macos", windows))]
+mod tun_status;
 mod ui;
 mod verify_install;
 
@@ -47,7 +49,16 @@ fn window_size(file: &Path, cx: &App) -> Size<Pixels> {
     )
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<std::process::ExitCode> {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(code) = tun_status::dispatch()? {
+        return Ok(code);
+    }
+    run()?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn run() -> anyhow::Result<()> {
     if verify_install::dispatch()? {
         return Ok(());
     }

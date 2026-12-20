@@ -23,6 +23,36 @@ fn check_binary(base: &Path, binary: &Path) -> Command {
     cmd
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn service_diagnostics_reject_operations_and_paths_before_opening_the_store() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for args in [
+        &["--install"][..],
+        &["--repair"],
+        &["--uninstall"],
+        &["--wait-for=active"],
+        &["--wait-for=ready", "--wait-for=not-installed"],
+        &["--wait-for=not-installed", "private.yaml"],
+        &["--verify-install"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_jetclash"))
+            .arg("--tun-service-status")
+            .args(args)
+            .current_dir(tmp.path())
+            .env("JETCLASH_HOME", tmp.path().join("private"))
+            .output()?;
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr)?.trim(),
+            "Error: Usage: jetclash --tun-service-status [--wait-for=ready|--wait-for=not-installed]"
+        );
+        assert!(tmp.path().read_dir()?.next().is_none());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires the verified native Mihomo executable"]

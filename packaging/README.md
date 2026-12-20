@@ -178,6 +178,33 @@ and the resolved path. The first failure stops the check and reports the verific
 stage and any numeric OS error it can identify, or the exit status.
 It discards raw child diagnostics.
 
+### Check TUN service status without opening the window
+
+On macOS and Windows, run the installed desktop executable as the original
+standard user. This command uses the same probe as **Settings → Network →
+JetClash TUN service → Check**. It never opens the profile store, requests
+administrator rights, installs software, starts a core or creates a lease.
+On macOS the probe can wake an already approved daemon. **Ready** describes
+the service only. It cannot confirm that a previous session was cleaned up.
+
+```sh
+/Applications/JetClash.app/Contents/MacOS/jetclash --tun-service-status
+```
+
+```powershell
+$app = Join-Path $env:ProgramFiles 'JetClash\jetclash.exe'
+(Start-Process $app -ArgumentList '--tun-service-status' -Wait -PassThru).ExitCode
+```
+
+The command writes one status to standard output when available. Exit codes:
+`0 ready`, `10 not-installed`, `11 approval-required`, `12 needs-repair`,
+`13 unsupported`, `14 untrusted`, `15 incompatible`, `16 relocate`, `17 busy`,
+`18 cancelled`, `19 failed`. Code `1` indicates a command error or an unmet
+wait condition. Append `--wait-for=ready` or `--wait-for=not-installed` to
+observe setup or removal performed separately in the app. In this mode
+only the requested state returns `0`. The command checks for up to a minute,
+allowing the final OS query to finish.
+
 ## macOS installation image
 
 ```sh

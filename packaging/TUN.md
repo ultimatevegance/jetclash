@@ -7,6 +7,7 @@
 - 从同一份受信源码、锁文件及经过校验的引擎快照构建。使用 Python 3.11+，先运行 `python3 scripts/prepare-engines.py --verify`。构建、静态验证和分发签名分开进行；普通 CI 不接触发布凭据。
 - `python3 -m unittest discover -s packaging` 使用合成包和模拟的系统调用测试拒绝路径。通过测试不能证明操作系统授权、流量接管或异常恢复有效。
 - 只在隔离的签名环境使用发行身份。对最终分发字节计算摘要，从可信渠道核对来源和预期值。与安装包一起下载的校验和只能帮助核对文件完整性。Linux 应通过签名的 APT 仓库元数据或可独立验证的签名清单绑定 `.deb` 摘要。
+- macOS 和 Windows 上可由原普通用户执行桌面程序的 [`--tun-service-status`](README.md#check-tun-service-status-without-opening-the-window)，在窗口无法打开时检查服务。它与设置中的「检查」使用同一探测逻辑，不读取配置、不申请授权、不开启 TUN。macOS 可能唤醒已批准的后台服务。`ready` 仅表示服务就绪，仍须单独核对网络和清理回执。
 
 ## macOS
 
