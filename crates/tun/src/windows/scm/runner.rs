@@ -220,6 +220,36 @@ fn running(install: &Installation) -> Result<u32> {
     Ok(pid)
 }
 
+/// On failure, distinguish an unretired session, interrupted file removal
+/// and a missing client acknowledgement. Never log names, IDs or contents.
+fn report_cleanup() -> Result<()> {
+    crate::runner::guard("Windows")?;
+    let mut sessions = 0;
+    let mut retired = 0;
+    for entry in fs::read_dir(identity::private_root()?)? {
+        let entry = entry?;
+        if entry.file_name() == "owner" {
+            continue;
+        }
+        let dir = entry.path();
+        identity::private_directory(&dir)?;
+        let name = entry.file_name();
+        let name = name.to_str().context(INVALID)?;
+        sessions += usize::from(name.starts_with("session-"));
+        retired += usize::from(name.starts_with("retired-"));
+        println!(
+            "VM cleanup: device={}, network={}, config={}, image={}, files={}",
+            dir.join("device.json").try_exists()?,
+            dir.join("network.pending").try_exists()?,
+            dir.join("config.yaml").try_exists()?,
+            dir.join("mihomo.exe").try_exists()?,
+            fs::read_dir(&dir)?.count(),
+        );
+    }
+    println!("VM cleanup: sessions={sessions}, retired={retired}");
+    Ok(())
+}
+
 /// Park the original Commit record on the same VM volume, outside the
 /// recovery scan. Do not synthesize a replacement for the real grant.
 fn challenge_record(install: &Installation, ch: &mut Channel, record: &Path) -> Result<()> {
@@ -631,6 +661,9 @@ fn installed_service() -> Result<()> {
         }
         Ok(())
     })();
+    if result.is_err() && report_cleanup().is_err() {
+        println!("VM cleanup: workspace unavailable");
+    }
     let removal = helper(&install, client, Action::Uninstall, true);
     result?;
     removal.context("Uninstall")?;

@@ -71,11 +71,23 @@ fn exercise_at(
     let access = session.access();
     ensure!(interrupted(root));
     let result = check(&session, &document, false).and_then(|_| run(&mut session, &document));
-    let stop = session.stop();
+    let started = std::time::Instant::now();
+    let stop = session.stop().with_context(|| {
+        format!(
+            "Stop receipt: elapsed={:?}, exited={}, marker={}, service={:?}",
+            started.elapsed(),
+            access.exited(),
+            interrupted(root),
+            crate::status()
+        )
+    });
     if let Err(e) = result {
-        return Err(e.context(format!("Cleanup confirmed: {}", stop.is_ok())));
+        return Err(match stop {
+            Ok(()) => e.context("Cleanup confirmed"),
+            Err(cleanup) => e.context(format!("Cleanup unconfirmed: {cleanup:#}")),
+        });
     }
-    stop.context("Stop receipt")?;
+    stop?;
     ensure!(access.exited() && !access.alive() && !interrupted(root));
     drop((TcpListener::bind(addr)?, UdpSocket::bind(addr)?));
     Ok(())

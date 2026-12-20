@@ -350,18 +350,67 @@ pub(super) fn begin_session(root: &Path, policy: &Policy) -> Result<PathBuf> {
     Ok(session)
 }
 
+// Windows can signal the process handle before the last share on an image,
+// mapped database or working directory has been released. Only retry private
+// file removal/rename, never a proof read, OS audit or device operation.
+fn cleanup_files(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    #[cfg(windows)]
+    return wait_for_files(&mut operation, std::time::Duration::from_millis(750));
+    #[cfg(not(windows))]
+    operation()
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_files(
+    mut operation: impl FnMut() -> io::Result<()>,
+    budget: std::time::Duration,
+) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+    let deadline = Instant::now() + budget;
+    let mut delay = Duration::from_millis(20);
+    loop {
+        let Err(error) = operation() else {
+            return Ok(());
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero()
+            || !matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(
+                    ERROR_ACCESS_DENIED
+                        | ERROR_DIR_NOT_EMPTY
+                        | ERROR_SHARING_VIOLATION
+                        | ERROR_LOCK_VIOLATION
+                )
+            )
+        {
+            return Err(error);
+        }
+        std::thread::sleep(delay.min(left));
+        delay = (delay * 2).min(Duration::from_millis(150));
+    }
+}
+
 fn retire(dir: &Path) -> Result<()> {
     // Mark verification complete before deleting any journal. Even a crash
     // halfway through recursive deletion leaves an unambiguous state.
     let retired = dir.with_file_name(format!("retired-{}", uuid::Uuid::new_v4().simple()));
-    fs::rename(dir, &retired)?;
-    fs::remove_dir_all(retired)?;
+    cleanup_files(|| fs::rename(dir, &retired))?;
+    cleanup_files(|| fs::remove_dir_all(&retired))?;
     Ok(())
 }
 
-fn scrub(dir: &Path) -> Result<()> {
+fn scrub(dir: &Path) -> io::Result<()> {
     // The lifetime lock or a direct wait has already established exit.
-    // Erase credentials even if the network audit has to be retried later.
+    // Erase credentials first, even if a different file is still in use
+    // or the network audit has to be retried later.
+    match fs::remove_file(dir.join("config.yaml")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_name() == "device.json" {
@@ -394,7 +443,7 @@ fn close_session(
     expected: Option<(&Policy, bool)>,
     removed: impl FnOnce(&Audit) -> bool,
 ) -> Result<()> {
-    scrub(path)?;
+    cleanup_files(|| scrub(path))?;
     let (audit, phase) = record(path)?;
     if let Some((policy, attempted)) = expected {
         ensure!(
@@ -424,7 +473,7 @@ fn reconcile_with(root: &Path, removed: impl Fn(&Audit) -> bool) -> Result<()> {
         private_directory(&path)?;
         let name = name.to_str().context(INVALID)?;
         if name.strip_prefix("retired-").is_some_and(canonical_id) {
-            fs::remove_dir_all(path)?;
+            cleanup_files(|| fs::remove_dir_all(&path))?;
             continue;
         }
         if name.strip_prefix("staging-").is_some_and(canonical_id) {
@@ -576,6 +625,71 @@ impl Drop for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_file_cleanup_only_retries_transient_windows_errors() {
+        use std::time::Duration;
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
+            ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        };
+        for (code, retry) in [
+            (ERROR_ACCESS_DENIED, true),
+            (ERROR_DIR_NOT_EMPTY, true),
+            (ERROR_SHARING_VIOLATION, true),
+            (ERROR_LOCK_VIOLATION, true),
+            (ERROR_FILE_NOT_FOUND, false),
+            (ERROR_INVALID_HANDLE, false),
+        ] {
+            let mut calls = 0;
+            let error = || io::Error::from_raw_os_error(code as i32);
+            let result = wait_for_files(
+                || {
+                    calls += 1;
+                    if calls == 1 { Err(error()) } else { Ok(()) }
+                },
+                Duration::from_secs(1),
+            );
+            assert_eq!(result.is_ok(), retry);
+            assert_eq!(calls, if retry { 2 } else { 1 });
+            let failure = wait_for_files(|| Err(error()), Duration::ZERO).unwrap_err();
+            assert_eq!(failure.raw_os_error(), Some(code as i32));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_files_never_retire_early_and_can_be_retried() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("session");
+        fs::create_dir(&dir)?;
+        let config = dir.join("config.yaml");
+        let asset = dir.join("Country.mmdb");
+        let journal = dir.join("device.json");
+        let image = dir.join("mihomo.exe");
+        for path in [&config, &asset, &journal, &image] {
+            fs::write(path, b"fixture")?;
+        }
+        let hold = |path| File::options().read(true).share_mode(0).open(path);
+        let database = hold(&asset)?;
+        assert!(cleanup_files(|| scrub(&dir)).is_err());
+        assert!(!config.try_exists()? && database.metadata()?.is_file() && journal.is_file());
+        drop(database);
+        cleanup_files(|| scrub(&dir))?;
+        assert!(!asset.try_exists()? && image.is_file() && journal.is_file());
+        let mapped = hold(&image)?;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                drop(mapped);
+            });
+            retire(&dir)
+        })?;
+        assert_eq!(fs::read_dir(tmp.path())?.count(), 0);
+        Ok(())
+    }
+
     #[test]
     fn only_regular_verified_inputs_are_staged() -> Result<()> {
         let temp = tempfile::tempdir()?;
