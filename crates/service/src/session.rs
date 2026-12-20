@@ -62,7 +62,7 @@ pub(super) fn check_endpoint() -> Result<()> {
     Ok(())
 }
 
-fn check_engine(engine: &Path) -> Result<()> {
+pub(super) fn check_engine(engine: &Path) -> Result<()> {
     ensure!(
         engine.as_os_str() == PACKAGED_ENGINE,
         "Service mode requires the fixed packaged engine location"

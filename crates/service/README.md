@@ -1,16 +1,50 @@
 # JetClash exclusive service mode
 
-Use an existing official Clash Verge Service. This crate pins its client to
+Exclusive sessions on macOS and Linux are **experimental and unverified**.
+No service distribution has been validated for JetClash. Use the local core
+with TUN off. The macOS local core cannot enable TUN. Windows supports a
+manual service protocol check only.
+
+JetClash does not provision a service. This crate pins its IPC client to
 v2.6.1 (`10edb52ec071520f14ce78654e401e4246127d75`). Keep the consuming
 application's Cargo.lock aligned with this crate, including kode-bridge
 `9dc3ee46` and sysproxy `d214eba9`. Cargo ignores a dependency's lockfile.
 
+## Compatibility and manual diagnostics
+
+The [v2.6.1 client](https://github.com/clash-verge-rev/clash-verge-service-ipc/blob/v2.6.1/src/lib.rs#L83-L92)
+speaks protocol **epoch 2, revision 2**. It requires epoch 2, service revision
+at least 1, and a service minimum client revision no higher than 2. Revision 1
+lacks runtime staging. A higher service revision alone does not guarantee
+compatibility: [IPC v2.8.2](https://github.com/clash-verge-rev/clash-verge-service-ipc/blob/v2.8.2/src/lib.rs#L62-L72)
+advertises revision 6 with minimum client revision 5, so it is incompatible.
+It also [uses an installer-approved executable copy](https://github.com/clash-verge-rev/clash-verge-service-ipc/blob/v2.8.2/src/core/runtime_generation/assets.rs#L422-L482).
+The local engine pin does not verify such a copy. Do not relax either check.
+
+Invoke `diagnose()` only for a user-requested check, never on startup or on
+opening Settings. On Unix, a missing or unverified fixed engine installation
+ends the check before IPC. Have an administrator verify the installation
+against the packaging requirements below. Otherwise the check uses only the
+version query. `UnverifiedEndpoint` means the endpoint failed verification
+before dispatch. A missing endpoint or directory yields `Unavailable`, as
+do transport failures and timeouts. None proves the service is absent.
+A rejected or incomplete reply cannot establish a protocol mismatch.
+Use the local core without TUN when service requirements are unmet.
+Never automatically switch modes.
+
+Display only the typed result and numeric protocol fields. Even a compatible
+response leaves ownership, idle state, actual ability to start, TUN routing
+and DNS unverified. The staging flag describes protocol support only.
+Even a running core reporting `tun.enable: true` does not establish that
+the OS routes traffic or DNS through the adapter.
+
 ## UI contract
 
-1. Run `status()` only on a user-requested check. Reachability does not imply
+1. Keep `status()` and `preflight()` user-requested as well. Reachability does not imply
    that the service is idle. The version probe sends no owner credentials.
-2. Show `EXCLUSIVE_WARNING` each time the user chooses exclusive mode. Default
-   to Cancel. Require a fresh, deliberate **Start exclusively** action. Discard
+2. Explain the experimental, unverified status and show `EXCLUSIVE_WARNING`
+   each time the user chooses exclusive mode. Default to Cancel.
+   Require a fresh, deliberate **Start exclusively** action. Discard
    the decision if the settings change or the user leaves the dialog. Disable
    repeated clicks while the operation is pending. The UI owns this check:
    the synchronous API cannot observe the dialog.
@@ -91,6 +125,10 @@ JetClash's fixed installation paths:
 | macOS arm64 / x86_64 | `/Applications/JetClash.app/Contents/MacOS/mihomo` |
 | Linux arm64 / x86_64 | `/usr/lib/jetclash/mihomo` |
 
+Extracting the Linux ZIP in a user directory does not satisfy this path
+requirement. On macOS, moving the app to Applications alone does not
+guarantee the required ownership and permissions.
+
 Install via a trusted package, root-owned, mode 0755, with root-owned
 ancestors and no symlinks or group/world write permissions (macOS permits
 admin group write on `/Applications`). Trust the system administrator and
@@ -113,10 +151,11 @@ JSON-compatible YAML and never supplies a system proxy request. The service
 can still clear a previous proxy. Treat privileged configuration and
 provider content as trusted; path and controller validation is not a sandbox.
 
-Windows exposes `status()` only. A Windows session requires SID and protected
+Windows exposes only version diagnostics (`status()` and `diagnose()`).
+A Windows session requires SID and protected
 owner-token handling. Installation, repair and removal are outside this
 adapter: the client API provides no such routes and JetClash has no verified
-signed helper distribution here. Use official provisioning separately.
+signed helper distribution here.
 
 ## Protocol evidence
 
