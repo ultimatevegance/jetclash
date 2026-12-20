@@ -54,6 +54,29 @@ fn main() -> anyhow::Result<()> {
     if jetclash::watchdog::dispatch()? {
         return Ok(());
     }
+    // The headless package probe above uses a fixed synthetic profile. Never
+    // open the actual data store or forward an import from an elevated launch.
+    if jetclash::runtime::startup::require_desktop_user().is_err() {
+        let reason = "请以普通用户身份打开 JetClash。TUN 服务会单独请求管理员授权。 · Open JetClash as a standard user. The TUN service requests administrator approval separately.";
+        let (zh, en) = reason.split_once(" · ").unwrap_or((reason, reason));
+        let message = jetclash_i18n::resolve("", sys_locale::get_locales()).text(zh, en);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+            let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+            let title: Vec<_> = "JetClash".encode_utf16().chain([0]).collect();
+            // SAFETY: both nul-terminated UTF-16 buffers live until the call returns.
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    title.as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+        anyhow::bail!("{message}");
+    }
     let initial = bridge::arguments()?;
     let root = Store::location()?;
     let session = Store::open(root.clone());

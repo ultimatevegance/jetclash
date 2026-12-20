@@ -85,7 +85,7 @@ impl Host {
             let mut completed = None;
             match event {
                 Event::Core(status) => {
-                    ensure!(!status.system && !status.service && !status.tun);
+                    ensure!(!status.system && !status.tun && !status.tun_unknown);
                     self.core = status;
                 }
                 Event::State(s) => self.active = s.active,

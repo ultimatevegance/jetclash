@@ -173,7 +173,7 @@ fn cross_page_snapshots_follow_final_route() -> Result<()> {
                     traffic = true;
                 }
                 Ok(Event::Core(core)) => {
-                    assert!(core.running && !core.system && !core.tun && !core.service);
+                    assert!(core.running && !core.system && !core.tun && core.pid.is_some());
                     assert_eq!(core.fallback.as_deref(), Some("Charlie"));
                     w.core = core;
                 }

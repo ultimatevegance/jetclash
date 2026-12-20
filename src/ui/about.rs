@@ -437,9 +437,8 @@ mod tests {
 
     #[test]
     fn copy_has_distinct_running_selected_and_bundled_versions() {
-        let mut service = CoreStatus {
+        let mut core = CoreStatus {
             running: true,
-            service: true,
             version: update::BUNDLED.into(),
             ..Default::default()
         };
@@ -447,15 +446,15 @@ mod tests {
             current: "v1.99.1".into(),
             previous: None,
         };
-        assert_eq!(engine_label(&service, Some(&selection)), update::BUNDLED);
-        let text = diagnostic_versions(&service, Some(&selection));
+        assert_eq!(engine_label(&core, Some(&selection)), update::BUNDLED);
+        let text = diagnostic_versions(&core, Some(&selection));
         assert!(text.contains(&format!("Running version: {}", update::BUNDLED)));
         assert!(text.contains("Selected version: v1.99.1"));
         assert!(text.contains(&format!("Bundled version: {}", update::BUNDLED)));
-        service.running = false;
-        assert_eq!(engine_label(&service, Some(&selection)), "v1.99.1");
-        assert_eq!(engine_label(&service, None), "Unavailable");
-        assert!(!diagnostic_versions(&service, None).contains("v1.99.1"));
+        core.running = false;
+        assert_eq!(engine_label(&core, Some(&selection)), "v1.99.1");
+        assert_eq!(engine_label(&core, None), "Unavailable");
+        assert!(!diagnostic_versions(&core, None).contains("v1.99.1"));
     }
 
     #[test]

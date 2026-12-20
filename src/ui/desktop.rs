@@ -360,7 +360,7 @@ impl JetClash {
                 || !self
                     .notice
                     .as_ref()
-                    .is_some_and(|n| n.error && n.opened.is_some()));
+                    .is_some_and(|n| n.kind == shell::NoticeKind::Error && n.opened.is_some()));
         if !ready && own_notice {
             self.notice = None;
             cx.notify();
@@ -369,7 +369,7 @@ impl JetClash {
         if let Some(value) = self.desktop.switches.present(ready, opened, now) {
             self.notice = Some(shell::Notice {
                 value,
-                error: true,
+                kind: shell::NoticeKind::Error,
                 opened: Some(now),
                 #[cfg(all(debug_assertions, feature = "ui-driver"))]
                 copied: None,
@@ -580,10 +580,12 @@ impl JetClash {
         self.desktop.state = TrayState {
             switch_failed: self.desktop.switches.warning(),
             running: self.core.running,
-            service: self.core.service,
+            restart_blocked: self.core.tun
+                || self.core.tun_unknown
+                || self.core.control_unavailable,
             lightweight: self.desktop.lightweight,
             system: self.core.system,
-            tun: self.core.tun,
+            tun: tun::active(&self.core),
             mode: self.state.network.mode.as_str().into(),
             language: i18n::language().into(),
             active: self.state.active.to_string(),
@@ -623,7 +625,7 @@ impl JetClash {
         if let Some(notice) = &mut self.notice
             && notice
                 .opened
-                .is_some_and(|start| start.elapsed().as_secs() >= if notice.error { 9 } else { 3 })
+                .is_some_and(|start| start.elapsed() >= notice.kind.duration())
         {
             self.desktop.switches.dismiss(notice.opened.take());
             cx.notify();
@@ -710,10 +712,10 @@ impl JetClash {
     // A driver has no tray and must not activate or hide desktop windows.
     // Exercise the same suspension, cache release and resume paths in-process.
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
-    pub(super) fn drive_lite(
+    pub(super) fn drive_desktop(
         &mut self,
         key: &Keystroke,
-        w: &Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let m = key.modifiers;
@@ -721,7 +723,9 @@ impl JetClash {
             return false;
         }
         match key.key.as_str() {
+            "f9" if !self.suspended => self.desktop_action(Action::ToggleTun, w, cx),
             "f10" if !self.suspended => {
+                self.tun_service.dismiss_followup();
                 self.suspended = true;
                 self.watch(w);
                 self.release_caches(cx);
@@ -756,7 +760,9 @@ impl JetClash {
             && self.pref_pending.is_none()
             && self.pending.is_empty()
             && self.queued.is_empty()
-            && !self.core.service
+            && !self.core.tun
+            && !self.core.tun_unknown
+            && !self.core.control_unavailable
             && !self.core.recovery
     }
     fn finish_restart(&mut self, cx: &mut Context<Self>) {
@@ -842,12 +848,14 @@ impl JetClash {
             ),
             Action::ToggleSystem => self.send(Command::System(!self.core.system), cx),
             Action::ToggleTun => {
-                show_window(w, cx);
+                if !driven() {
+                    show_window(w, cx);
+                }
                 self.toggle_tun(w, cx);
             }
             Action::Restart => {
-                if self.core.running && !self.core.service {
-                    self.send(Command::Restart, cx);
+                if self.core.running && !self.core.control_unavailable {
+                    self.setting("restart", w, cx);
                 }
             }
             Action::RestartApp => {

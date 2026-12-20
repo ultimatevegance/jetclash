@@ -68,7 +68,13 @@ impl Catalog {
                     && !n.name.trim().is_empty()
                     && !matches!(
                         n.name.as_str(),
-                        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "GLOBAL"
+                        "DIRECT"
+                            | "REJECT"
+                            | "REJECT-DROP"
+                            | "PASS"
+                            | "PASS-RULE"
+                            | "COMPATIBLE"
+                            | "GLOBAL"
                     )
                     && match self {
                         Self::Loading => false,

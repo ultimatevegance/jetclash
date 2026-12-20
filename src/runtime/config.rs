@@ -9,6 +9,14 @@ use std::{
 };
 
 mod forward_hosts;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod managed;
+#[cfg(any(target_os = "macos", windows))]
+pub(super) use managed::adapter;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(super) use managed::bind_tun;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub use managed::tun_options;
 #[cfg(any(target_os = "macos", test))]
 mod macos_udp;
 
@@ -19,20 +27,27 @@ pub struct Endpoints {
     pub secret: String,
 }
 
-fn mapping(text: &str, kind: &str) -> Result<Map<String, Value>> {
+#[derive(Clone, Copy)]
+enum Scalars {
+    Mihomo,
+    Form,
+}
+
+fn mapping(text: &str, kind: &str, scalars: Scalars) -> Result<Map<String, Value>> {
     // Saphyr's human diagnostic includes the offending source line. Only
     // expose the location: on malformed input it could be a node password.
     let options = serde_saphyr::options! {
+        strict_booleans: true,
+        legacy_octal_numbers: true,
         budget:serde_saphyr::budget!{
             max_documents:1,
             max_total_scalar_bytes: 32*1024*1024,
             max_recorded_anchor_bytes:16*1024*1024,
         },
     };
-    let config: Value = if matches!(kind, "Profile" | "Advanced") {
-        jetclash_subscription::decode_profile_yaml(text, options)
-    } else {
-        serde_saphyr::from_str_with_options(text, options)
+    let config: Value = match scalars {
+        Scalars::Mihomo => jetclash_subscription::decode_profile_yaml(text, options),
+        Scalars::Form => serde_saphyr::from_str_with_options(text, options),
     }
     .map_err(|_| anyhow::anyhow!("{kind} · YAML 格式错误，请检查缩进和重复键 · Invalid YAML"))?;
     match config {
@@ -47,10 +62,26 @@ type SettingsMap = Map<String, Value>;
 /// Only `hosts` may accompany a local DNS section at runtime. Preserve all
 /// other siblings for round trips without activating them.
 pub fn network_section(text: &str, key: &str) -> Result<(SettingsMap, Option<SettingsMap>)> {
+    let scalars = if key == "dns" {
+        Scalars::Mihomo
+    } else {
+        Scalars::Form
+    };
+    section(text, key, scalars)
+}
+
+/// The form must distinguish a Boolean or number from a quoted DNS server,
+/// filter pattern or country code before allowing the user to edit it.
+/// Imported YAML still follows the core's typed string rules at runtime.
+pub fn editor_section(text: &str, key: &str) -> Result<(SettingsMap, Option<SettingsMap>)> {
+    section(text, key, Scalars::Form)
+}
+
+fn section(text: &str, key: &str, scalars: Scalars) -> Result<(SettingsMap, Option<SettingsMap>)> {
     let mut root = if text.trim().is_empty() {
         Map::new()
     } else {
-        mapping(text.trim_start_matches('\u{feff}'), key)?
+        mapping(text.trim_start_matches('\u{feff}'), key, scalars)?
     };
     match root.shift_remove(key) {
         Some(Value::Object(body)) => Ok((body, Some(root))),
@@ -67,7 +98,11 @@ pub fn network_section(text: &str, key: &str) -> Result<(SettingsMap, Option<Set
 }
 
 pub fn parse(text: &str) -> Result<Value> {
-    let mut map = mapping(text.trim_start_matches('\u{feff}'), "Profile")?;
+    let map = mapping(
+        text.trim_start_matches('\u{feff}'),
+        "Profile",
+        Scalars::Mihomo,
+    )?;
     ensure!(
         map.keys().any(|k| matches!(
             k.to_ascii_lowercase().as_str(),
@@ -86,18 +121,9 @@ pub fn parse(text: &str) -> Result<Value> {
         )),
         "未找到 Clash 配置字段 · Not a Clash profile"
     );
-    if let Some(proxies) = map.get_mut("proxies").and_then(Value::as_array_mut) {
-        for p in proxies {
-            // YAML implicitly types unquoted numeric passwords and IDs.
-            for key in ["password", "uuid", "username", "private-key", "public-key"] {
-                if let Some(v) = p.get_mut(key)
-                    && (v.is_number() || v.is_boolean())
-                {
-                    *v = Value::String(v.to_string());
-                }
-            }
-        }
-    }
+    // Leave untyped proxy maps to Mihomo's protocol-specific decoder. Rust
+    // stringification would turn invalid boolean credentials into passwords
+    // and use a different spelling for floating-point credentials.
     Ok(map.into())
 }
 
@@ -165,7 +191,7 @@ pub(super) fn compile_with_endpoints(
         dns.retain(|key, _| !is_dns_socket_setting(key));
     }
     if !n.extra_yaml.trim().is_empty() {
-        let extra = mapping(&n.extra_yaml, "Advanced")?;
+        let extra = mapping(&n.extra_yaml, "Advanced", Scalars::Mihomo)?;
         map.extend(extra);
     }
     map.retain(|key, _| {
@@ -246,9 +272,13 @@ pub(super) fn compile_with_endpoints(
     } else {
         Map::new()
     };
-    tun.retain(|k, _| !k.eq_ignore_ascii_case("enable") && !k.eq_ignore_ascii_case("stack"));
+    tun.retain(|k, _| {
+        !["enable", "stack", "file-descriptor"]
+            .iter()
+            .any(|key| k.eq_ignore_ascii_case(key))
+    });
     tun.insert("enable".into(), n.tun.into());
-    tun.insert("stack".into(), n.tun_stack.clone().into());
+    tun.insert("stack".into(), n.tun_stack.to_ascii_lowercase().into());
     map.insert("tun".into(), tun.into());
     if n.tun {
         apply_tun_dns(map, n)?;
@@ -372,7 +402,7 @@ pub(crate) fn remove_restored_dns_listener(text: &mut String) -> Result<bool> {
     if text.trim().is_empty() {
         return Ok(false);
     }
-    let mut extra = mapping(text, "Advanced")?;
+    let mut extra = mapping(text, "Advanced", Scalars::Mihomo)?;
     let mut removed = false;
     for (key, section) in &mut extra {
         if key.eq_ignore_ascii_case("dns")
@@ -596,36 +626,48 @@ fn check_providers(config: &Map<String, Value>) -> Result<()> {
             continue;
         };
         for entry in providers.values() {
-            let Some(path) = entry.get("path").and_then(Value::as_str) else {
+            let Some(fields) = entry.as_object() else {
                 continue;
             };
-            let safe = path.replace('\\', "/");
-            let file = Path::new(&safe);
-            ensure!(
-                !safe.contains(':')
-                    && !file.is_absolute()
-                    && !file.components().any(|part| {
-                        part.as_os_str()
-                            .to_string_lossy()
-                            .trim_end_matches([' ', '.'])
-                            .eq_ignore_ascii_case(crate::rules::DIRECTORY)
-                    })
-                    && file
-                        .components()
-                        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
-                    && file
-                        .file_name()
-                        .and_then(|p| p.to_str())
-                        .is_some_and(|name| !matches!(
-                            name.to_lowercase().as_str(),
-                            "config.yaml"
-                                | "cache.db"
-                                | "country.mmdb"
-                                | "geoip.dat"
-                                | "geosite.dat"
-                        )),
-                "提供器路径不安全 · Invalid provider path"
-            );
+            for (_, path) in fields
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("path"))
+            {
+                let path = path
+                    .as_str()
+                    .context("提供器路径不安全 · Invalid provider path")?;
+                if path.is_empty() {
+                    continue;
+                }
+                let safe = path.replace('\\', "/");
+                let file = Path::new(&safe);
+                ensure!(
+                    !safe.contains(':')
+                        && !file.is_absolute()
+                        && !file.components().any(|part| {
+                            part.as_os_str()
+                                .to_string_lossy()
+                                .trim_end_matches([' ', '.'])
+                                .eq_ignore_ascii_case(crate::rules::DIRECTORY)
+                        })
+                        && file
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+                        && file
+                            .file_name()
+                            .and_then(|p| p.to_str())
+                            .is_some_and(|name| !matches!(
+                                name.trim_end_matches([' ', '.']).to_lowercase().as_str(),
+                                "config.yaml"
+                                    | "engine.lock"
+                                    | "cache.db"
+                                    | "country.mmdb"
+                                    | "geoip.dat"
+                                    | "geosite.dat"
+                            )),
+                    "提供器路径不安全 · Invalid provider path"
+                );
+            }
         }
     }
     Ok(())
@@ -650,6 +692,43 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn typed_strings_and_proxy_options_survive_all_compile_paths() -> Result<()> {
+        let settings = "global-ua: TRUE\ndns: {fake-ip-filter: [TRUE, 0123, 0007, 1234e2, 0x2f]}\nproxies: [{name: off, type: http, server: 192.0.2.7, port: 8443, username: 0123, password: 1234e2, sni: 0007}]\n";
+        for path in ["profile", "global", "local", "advanced"] {
+            let mut s = State::default();
+            s.profiles[0].yaml = "rules: ['MATCH,REJECT']".into();
+            match path {
+                "profile" => s.profiles[0].yaml = settings.into(),
+                "global" => s.global.merge = settings.into(),
+                "local" => s.profiles[0].enhancement.merge = settings.into(),
+                "advanced" => s.network.extra_yaml = settings.into(),
+                _ => unreachable!(),
+            }
+            let output = compile_test(&s)?;
+            assert_eq!(output["global-ua"], "TRUE", "{path}");
+            assert_eq!(
+                output["dns"]["fake-ip-filter"],
+                json!(["TRUE", "0123", "0007", "1234e2", "0x2f"]),
+                "{path}"
+            );
+            let node = &output["proxies"][0];
+            assert_eq!(node["name"], "off");
+            assert_eq!(node["username"], 83);
+            assert!(node["password"].is_f64());
+            assert_eq!(node["sni"], 7);
+            assert_eq!(parse(&yaml(&output)?)?, output);
+        }
+        for body in [
+            "fake-ip-filter: [0123, TRUE]",
+            "dns: {fake-ip-filter: [0123, TRUE]}",
+        ] {
+            let (section, _) = network_section(body, "dns")?;
+            assert_eq!(section["fake-ip-filter"], json!(["0123", "TRUE"]));
+        }
+        Ok(())
+    }
+
     #[test]
     fn reality_short_ids_survive_full_profile_compilation() -> Result<()> {
         let mut s = State::default();
@@ -943,12 +1022,20 @@ rules: ['MATCH,DIRECT']
         s.network.tun_yaml = "stack: system".into();
         for enabled in [false, true] {
             s.network.tun = enabled;
-            for stack in ["mixed", "gvisor", "system"] {
+            for stack in [
+                "mixed", "gvisor", "system", "mips", "Mixed", "GVisor", "System", "MIPS",
+            ] {
                 s.network.tun_stack = stack.into();
                 let tun = &compile_test(&s)?["tun"];
                 assert_eq!(tun["enable"], enabled);
-                assert_eq!(tun["stack"], stack);
+                assert_eq!(tun["stack"], stack.to_ascii_lowercase());
+                let restored = State::decode(&s.encode()?)?;
+                assert_eq!(restored.network.tun_stack, stack.to_ascii_lowercase());
             }
+        }
+        for invalid in ["", "unsupported", "mi ps", "system\n"] {
+            s.network.tun_stack = invalid.into();
+            assert!(s.encode().is_err());
         }
         Ok(())
     }
@@ -1023,6 +1110,8 @@ rules: ['MATCH,DIRECT']
         let mut state = State::default();
         let listen = "listen: '127.0.0.1:50123'";
         for field in [
+            "enable: yes",
+            "enable: on",
             "enable: 'yes'",
             "enable: \"on\"",
             "enable: 'Y'",

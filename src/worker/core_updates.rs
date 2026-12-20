@@ -110,8 +110,8 @@ fn ordinary(status: &CoreStatus, require_running: bool) -> Result<()> {
         "无法确认内核状态 · Cannot confirm core status"
     );
     ensure!(
-        !status.service,
-        "请先停止独占服务 · Stop the exclusive service before reconfiguring"
+        !status.tun && !status.tun_unknown,
+        "请先关闭 TUN 再切换内核。 · Turn off TUN before switching cores."
     );
     ensure!(
         !require_running || status.running,
@@ -664,14 +664,17 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_service_never_replaced_and_stopped_only_allows_rollback() {
-        let service = CoreStatus {
-            running: true,
-            service: true,
-            ..Default::default()
-        };
-        assert!(ordinary(&service, true).is_err());
-        assert!(ordinary(&service, false).is_err());
+    fn active_or_unknown_tun_blocks_switches_and_stopped_only_allows_rollback() {
+        for (tun, tun_unknown) in [(true, false), (false, true)] {
+            let core = CoreStatus {
+                running: true,
+                tun,
+                tun_unknown,
+                ..Default::default()
+            };
+            assert!(ordinary(&core, true).is_err());
+            assert!(ordinary(&core, false).is_err());
+        }
         assert!(ordinary(&CoreStatus::default(), true).is_err());
         assert!(ordinary(&CoreStatus::default(), false).is_ok());
     }

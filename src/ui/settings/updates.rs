@@ -5,11 +5,7 @@ pub(super) fn running_description(core: &CoreStatus) -> String {
     if !core.running {
         return format!("Mihomo · {}", t("内核已停止", "Core stopped"));
     }
-    let mode = if core.service {
-        t("独占服务模式", "Exclusive service mode")
-    } else {
-        t("运行版本", "Running version")
-    };
+    let mode = t("运行版本", "Running version");
     format!("Mihomo {} · {mode}", about::engine_label(core, None))
 }
 
@@ -18,16 +14,14 @@ pub(in crate::ui) fn checked_version(
     selected: Option<&update::Status>,
     tag: &str,
 ) -> String {
-    // Only normal mode follows the selection. The service runs the bundled
-    // executable even when a newer version has already been installed.
     let Some(selected) = selected else {
         return format!("Mihomo · {} {tag}", t("稳定版", "Stable"));
     };
-    if core.service || (core.running && core.version != selected.current) {
+    if core.running && core.version != selected.current {
         return format!(
             "{}\n{}: {} · {} {tag}",
             running_description(core),
-            t("普通模式下的已选版本", "Selected version in normal mode"),
+            t("已选版本", "Selected version"),
             selected.current,
             t("稳定版", "Stable")
         );
@@ -55,7 +49,7 @@ impl JetClash {
             !self.modal()
                 && !self.suspended
                 && self.core.running
-                && !self.core.service
+                && !self.core.control_unavailable
                 && self.core.version == s.current
         }) else {
             return self.notify(
@@ -71,6 +65,13 @@ impl JetClash {
                 cx,
             );
         };
+        if self.core.tun || self.core.tun_unknown {
+            return self.notify(
+                format!("Mihomo {} · {}", offer.tag(), switch_hint()),
+                false,
+                cx,
+            );
+        }
         let title = format!("{} Mihomo {}?", t("安装", "Install"), offer.tag());
         let body = format!(
             "{} → {}  ·  {}\n{}\n\nGitHub · MetaCubeX/mihomo\nSHA-256: {}",
@@ -104,16 +105,8 @@ impl JetClash {
         let Some(previous) = &selected.previous else {
             return;
         };
-        if self.core.service {
-            return self.notify(
-                t(
-                    "请先停止独占服务",
-                    "Stop the exclusive service before reconfiguring",
-                )
-                .into(),
-                true,
-                cx,
-            );
+        if self.core.tun || self.core.tun_unknown {
+            return self.notify(switch_hint().into(), true, cx);
         }
         let detail = if self.core.running {
             t(
@@ -166,12 +159,19 @@ impl JetClash {
     }
 }
 
+fn switch_hint() -> Label {
+    t(
+        "请先关闭 TUN 再切换内核。",
+        "Turn off TUN before switching cores.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CoreStatus, checked_version, update};
 
     #[test]
-    fn a_current_selection_does_not_make_an_older_service_current() {
+    fn a_current_selection_does_not_make_an_older_running_core_current() {
         let stable = "v1.99.9";
         let selected = update::Status {
             current: stable.into(),
@@ -179,15 +179,12 @@ mod tests {
         };
         let mut core = CoreStatus {
             running: true,
-            service: true,
             version: update::BUNDLED.into(),
             ..Default::default()
         };
         let result = checked_version(&core, Some(&selected), stable);
         assert!(result.contains(update::BUNDLED) && result.contains(stable));
         assert!(!result.contains("Up to date"));
-        core.service = false;
-        assert!(!checked_version(&core, Some(&selected), stable).contains("Up to date"));
         core.version = stable.into();
         assert!(checked_version(&core, Some(&selected), stable).contains("Up to date"));
         assert!(

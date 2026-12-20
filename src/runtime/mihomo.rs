@@ -10,6 +10,7 @@ use crate::{
     controller::Controller,
     data::{Mode, Network, Profile, State, now, private_dir},
     system_proxy::{SystemProxy, manual_bypass},
+    watchdog::Managed,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -28,9 +29,93 @@ use uuid::Uuid;
 mod dns;
 mod file;
 mod forwarding;
+#[cfg(any(target_os = "macos", windows))]
+mod providers;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use providers::ProviderTransfers;
 mod routing;
-#[cfg(unix)]
-mod service;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod tunnel;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+type Process = Managed;
+
+#[cfg(any(target_os = "macos", windows))]
+enum Process {
+    Local(Managed),
+    Service(jetclash_tun::hosted::Access),
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl Process {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Local(child) => child.id(),
+            Self::Service(access) => access.pid(),
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<()>> {
+        match self {
+            Self::Local(child) => Ok(child.try_wait()?.map(|_| ())),
+            Self::Service(access) if access.exited() => Ok(Some(())),
+            Self::Service(access) if access.alive() => Ok(None),
+            Self::Service(_) => Err(std::io::Error::other("Service core exit unconfirmed")),
+        }
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        match self {
+            Self::Local(child) => child.stop(),
+            Self::Service(access) => {
+                // release_tunnel owns the stop transaction. Dropping controller
+                // references cannot stop the process or prove its exit.
+                ensure!(access.exited(), "Service core exit unconfirmed");
+                Ok(())
+            }
+        }
+    }
+}
+
+enum Target {
+    Local,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    Tunnel(tunnel::Binding),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+type Lease = tunnel::Lease;
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+type Lease = std::convert::Infallible;
+
+// Losing the last device handle triggers cleanup, but is not a receipt. Keep
+// this distinction through every layer of startup and rollback, including
+// failures that also stopped the process or restored the ordinary proxy.
+#[derive(Debug)]
+struct UnconfirmedTun;
+
+impl std::fmt::Display for UnconfirmedTun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("无法确认 TUN 已清理。请检查内核、系统代理、路由和 DNS。 · Could not confirm TUN cleanup. Check the core, system proxy, routes and DNS.")
+    }
+}
+
+fn stop_result(restored: Result<()>, stopped: Result<()>, released: Result<()>) -> Result<()> {
+    let process = match (restored, stopped) {
+        (Err(proxy), Err(core)) => {
+            Err(core.context(format!("System proxy restore failed: {proxy:#}")))
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    };
+    match (process, released) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(cleanup)) => Err(cleanup.context(UnconfirmedTun)),
+        (Err(other), Err(cleanup)) => Err(cleanup
+            .context(format!("{other:#}"))
+            .context(UnconfirmedTun)),
+    }
+}
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const DNS_UNAVAILABLE: &str = "DNS 监听地址不可用，请检查地址和 TCP、UDP 端口。 · DNS listener unavailable. Check the address and both TCP and UDP ports.";
@@ -74,13 +159,13 @@ fn bundled_resources() -> Result<(PathBuf, PathBuf)> {
     bail!("找不到内核 · Bundled Mihomo is missing")
 }
 
-fn stage_data(root: &Path, service: bool) -> Result<(PathBuf, PathBuf)> {
+fn stage_data(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let (bin, assets) = bundled_resources()?;
     ensure!(
         bin.is_file(),
         "缺少 Mihomo · Run scripts/prepare-engines.py"
     );
-    let dir = root.join(if service { "service" } else { "runtime" });
+    let dir = root.join("runtime");
     ensure!(!dir.is_symlink(), "Runtime folder must not be a link");
     private_dir(&dir)?;
     for name in GEO {
@@ -135,12 +220,39 @@ pub(crate) fn engine_process(bin: &Path, dir: &Path, path: &Path) -> Command {
     ] {
         cmd.env_remove(name);
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: only a direct prctl syscall and errno access between fork
+        // and exec. Scope this to Mihomo; pkexec must still be able to prompt.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     cmd
+}
+
+#[cfg(unix)]
+fn check_engine_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    super::startup::require_desktop_user()?;
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file() && metadata.mode() & 0o6022 == 0,
+        "Unsafe managed engine permissions"
+    );
+    Ok(())
 }
 
 fn terminate(child: &mut Child) -> Result<()> {
@@ -251,6 +363,10 @@ struct Plan {
     endpoints: Endpoints,
     dns: Option<dns::Listener>,
     yaml: Arc<str>,
+    #[cfg(any(target_os = "macos", windows))]
+    hosted: Option<Arc<serde_json::Value>>,
+    #[cfg(any(target_os = "macos", windows))]
+    feeds: providers::Feeds,
     gateways: forwarding::Gateways,
     rules: crate::rules::RulePlan,
     selected: BTreeMap<String, String>,
@@ -258,16 +374,10 @@ struct Plan {
     global_visited: bool,
     // A replay needs the exact selector even when nobody has chosen GLOBAL.
     global_snapshot_only: bool,
-    service: bool,
 }
 
 impl Plan {
-    fn endpoints(
-        n: &Network,
-        old: Option<&Plan>,
-        service: bool,
-        dns: Option<u16>,
-    ) -> Result<Endpoints> {
+    fn endpoints(n: &Network, old: Option<&Plan>, dns: Option<u16>) -> Result<Endpoints> {
         let dns = dns.unwrap_or(0);
         let mixed = match old {
             Some(old)
@@ -292,13 +402,11 @@ impl Plan {
                 _ => unused(n, &[mixed, dns])?,
             },
         };
-        let secret = if !service && !n.controller_secret.is_empty() {
+        let secret = if !n.controller_secret.is_empty() {
             n.controller_secret.clone()
-        } else if let Some(old) = old.filter(|p| {
-            p.service == service
-                && p.endpoints.controller == controller
-                && (service || p.net.controller_secret.is_empty())
-        }) {
+        } else if let Some(old) = old
+            .filter(|p| p.endpoints.controller == controller && p.net.controller_secret.is_empty())
+        {
             old.endpoints.secret.clone()
         } else {
             Uuid::new_v4().simple().to_string()
@@ -315,16 +423,18 @@ impl Plan {
         state: &State,
         profile: &Profile,
         old: Option<&Plan>,
-        service: bool,
+        target: Target,
         recovery: Option<Engine>,
         approval: Option<&crate::rules::Approval>,
     ) -> Result<Self> {
         state.validate()?;
         let n = &state.network;
-        ensure!(
-            !service || n.active_forwards().next().is_none(),
-            "请暂停端口转发后再使用独占服务。 · Pause port forwarding before using the exclusive service."
-        );
+        let authorized = match &target {
+            Target::Local => false,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            Target::Tunnel(_) => true,
+        };
+        ensure!(n.tun == authorized, "Missing TUN authorization");
         if let Some(old) = old {
             // Automatically chosen ports are not part of Network::ports().
             // A new tunnel must not displace an authenticated live endpoint.
@@ -335,10 +445,8 @@ impl Plan {
                 "端口已被占用。 · Port already in use."
             );
         }
-        let (bin, dir) = stage_data(root, service)?;
-        let engine = if service {
-            Engine::Bundled
-        } else if let Some(previous) = recovery {
+        let (bin, dir) = stage_data(root)?;
+        let engine = if let Some(previous) = recovery {
             previous
         } else {
             update::current(root)?
@@ -350,20 +458,18 @@ impl Plan {
             );
         }
         let bin = engine.resolve(root, bin)?;
-        let (mut doc, endpoints) = config::compile_with_endpoints(state, profile, |dns| {
-            Self::endpoints(n, old, service, dns)
-        })?;
+        let (mut doc, endpoints) =
+            config::compile_with_endpoints(state, profile, |dns| Self::endpoints(n, old, dns))?;
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Target::Tunnel(binding) = target {
+            ensure!(engine == Engine::Bundled, tunnel::BUNDLED_ONLY);
+            binding.apply(&mut doc, n)?;
+        }
         if let Some(review) = approval {
             review.check(&doc)?;
         }
         let map = doc.as_object_mut().context("Invalid compiled profile")?;
         let dns = dns::Listener::from_config(map)?;
-        // The current IPC cannot attest privileged TCP and UDP sockets. Do
-        // not infer service readiness from a bind performed as the GUI user.
-        ensure!(
-            !service || dns.is_none(),
-            "使用独占服务前，请移除 DNS 监听地址。 · Remove DNS listen before using the exclusive service."
-        );
         map.shift_remove("mode");
         map.shift_remove("log-level");
         let gateways = if profile.id == state.active {
@@ -373,13 +479,25 @@ impl Plan {
             forwarding::Gateways::default()
         };
         let global_default = routing::global_default(&doc);
-        let yaml = config::yaml(&doc)?.into();
+        let yaml = if cfg!(any(target_os = "macos", windows)) && authorized {
+            "".into()
+        } else {
+            config::yaml(&doc)?.into()
+        };
         let rules = crate::rules::RulePlan::prepare(
             &dir,
             &profile.rule_library,
             old.map(|plan| &plan.rules),
             &doc,
         )?;
+        #[cfg(any(target_os = "macos", windows))]
+        let (hosted, feeds) = if authorized {
+            crate::rules::inline_managed(&mut doc, &profile.rule_library)?;
+            let feeds = providers::Feeds::prepare(&mut doc, &dir, profile.id, old)?;
+            (Some(Arc::new(doc)), feeds)
+        } else {
+            (None, Default::default())
+        };
         Ok(Self {
             bin,
             root: root.to_owned(),
@@ -389,13 +507,16 @@ impl Plan {
             endpoints,
             dns,
             yaml,
+            #[cfg(any(target_os = "macos", windows))]
+            hosted,
+            #[cfg(any(target_os = "macos", windows))]
+            feeds,
             gateways,
             rules,
             selected: profile.selected.clone(),
             global_default,
             global_visited: n.mode == Mode::Global,
             global_snapshot_only: false,
-            service,
         })
     }
 
@@ -463,6 +584,8 @@ impl Plan {
 
 impl Engine {
     fn check_version(&self, bin: &Path, dir: &Path) -> Result<()> {
+        #[cfg(unix)]
+        check_engine_permissions(bin)?;
         let output = tempfile::NamedTempFile::new_in(dir)?;
         let mut check = engine_process(bin, dir, &dir.join("config.yaml"))
             .arg("-v")
@@ -494,7 +617,23 @@ impl Engine {
 }
 
 impl Plan {
+    #[cfg(any(target_os = "macos", windows))]
+    fn service_document(&self) -> Result<serde_json::Value> {
+        let mut doc = self
+            .hosted
+            .as_deref()
+            .context("Missing service configuration")?
+            .clone();
+        doc["mode"] = self.net.mode.as_str().into();
+        doc["log-level"] = self.net.log_level.clone().into();
+        self.gateways.bind_service(&mut doc);
+        jetclash_tun::hosted::Policy::check(&doc)?;
+        Ok(doc)
+    }
+
     fn validate(&self) -> Result<()> {
+        #[cfg(unix)]
+        check_engine_permissions(&self.bin)?;
         // An unnamed file keeps a killed validator from leaving a readable
         // YAML copy behind. Mihomo reads -f - from stdin without a pipe writer.
         let mut file = tempfile::tempfile_in(&self.dir)?;
@@ -535,7 +674,11 @@ impl Plan {
         let held = |p| old.is_some_and(|o| o.ports().any(|a| a == p));
         for port in self.ports() {
             ensure!(
-                held(port) || available(port, port == self.endpoints.mixed),
+                held(port)
+                    || available(
+                        port,
+                        port == self.endpoints.mixed || Some(port) == self.net.socks_port
+                    ),
                 "端口 {port} 已被占用 · Port already in use"
             );
         }
@@ -562,7 +705,8 @@ impl Plan {
     fn ports(&self) -> impl Iterator<Item = u16> {
         let n = &self.net;
         [
-            Some(self.endpoints.controller),
+            (!(cfg!(any(target_os = "macos", windows)) && n.tun))
+                .then_some(self.endpoints.controller),
             Some(self.endpoints.mixed),
             n.socks_port,
             n.http_port,
@@ -582,6 +726,11 @@ impl Plan {
         )
     }
     fn write_to(&self, file: &mut impl Write) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows))]
+        if self.hosted.is_some() {
+            serde_json::to_writer(file, &self.service_document()?)?;
+            return Ok(());
+        }
         file.write_all(self.header().as_bytes())?;
         file.write_all(self.yaml.as_bytes())?;
         Ok(())
@@ -622,49 +771,9 @@ impl Control {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Health {
-    Running,
-    #[cfg(unix)]
-    Changed,
-    Gone,
-}
-
-enum Process {
-    Child(crate::watchdog::Managed),
-    #[cfg(unix)]
-    Service(jetclash_service::Session),
-}
-impl Process {
-    // Gone is definitive exit/displacement. A recovering service still owns
-    // its generation, but must not receive controller traffic.
-    fn health(&mut self) -> Result<Health> {
-        match self {
-            Self::Child(child) => Ok(if child.try_wait()?.is_none() {
-                Health::Running
-            } else {
-                Health::Gone
-            }),
-            #[cfg(unix)]
-            Self::Service(session) => match session.observe()? {
-                jetclash_service::Observation::Running { changed: true } => Ok(Health::Changed),
-                jetclash_service::Observation::Running { changed: false } => Ok(Health::Running),
-                jetclash_service::Observation::Recovering => bail!("Service core recovering"),
-                jetclash_service::Observation::Displaced => Ok(Health::Gone),
-            },
-        }
-    }
-    fn stop(&mut self) -> Result<()> {
-        match self {
-            Self::Child(child) => child.stop(),
-            #[cfg(unix)]
-            Self::Service(session) => session.stop(),
-        }
-    }
-}
-
 struct Live {
     process: Process,
+    tunnel: Option<Lease>,
     config_file: Option<file::RuntimeFile>,
     forwards: forwarding::Listeners,
     #[cfg(target_os = "macos")]
@@ -681,47 +790,77 @@ struct Live {
 }
 impl Drop for Live {
     fn drop(&mut self) {
+        let _ = self.release_tunnel();
         self.forwards = Default::default();
         let _ = self.process.stop();
     }
 }
 
 impl Live {
-    fn launch(plan: Plan) -> Result<Self> {
+    fn target(&self) -> Target {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Some(lease) = &self.tunnel {
+            return Target::Tunnel(lease.binding.clone());
+        }
+        Target::Local
+    }
+
+    fn release_tunnel(&mut self) -> Result<()> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Some(lease) = &mut self.tunnel {
+            lease.stop()?;
+        }
+        Ok(())
+    }
+
+    fn tunnel_lost(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Some(lease) = &self.tunnel {
+            return !lease.healthy();
+        }
+        false
+    }
+
+    fn launch(plan: Plan, tunnel: &mut Option<Lease>) -> Result<Self> {
+        ensure!(tunnel.is_some() == plan.net.tun, "Missing live TUN device");
+        #[cfg(target_os = "macos")]
+        crate::watchdog::ordinary_idle(&plan.dir)?;
         plan.preflight(None)?;
         let mut forwards = forwarding::Listeners::default();
         forwards.stage(&plan.net)?;
-        let (process, records, config_file) = if plan.service {
-            #[cfg(unix)]
-            {
-                ensure!(
-                    plan.bin == Path::new(jetclash_service::PACKAGED_ENGINE),
-                    "服务模式需将正式版安装至指定的系统目录 · Service mode requires a system installation"
-                );
-                let session = jetclash_service::Session::start_after_confirmation(
-                    &plan.bin,
-                    &plan.dir,
-                    &plan.document(),
-                )?;
-                (
-                    Process::Service(session),
-                    std::sync::mpsc::channel().1,
-                    None,
-                )
-            }
-            #[cfg(not(unix))]
-            bail!("Service mode unavailable")
-        } else {
-            let file = file::RuntimeFile::publish(&plan)?;
-            let mut child = update::launch(&plan.root, &plan.engine, || {
-                crate::watchdog::spawn(&plan.bin, &plan.dir)
+        let (process, config_file, records, api) =
+            update::launch(&plan.root, &plan.engine, || {
+                #[cfg(any(target_os = "macos", windows))]
+                if let Some(lease) = tunnel.as_mut() {
+                    let access = lease.launch()?;
+                    let api = Controller::hosted(access.clone());
+                    // The service has no stdout/stderr bridge. Private child
+                    // diagnostics must never reach ordinary application logs.
+                    return Ok((
+                        Process::Service(access),
+                        None,
+                        std::sync::mpsc::channel().1,
+                        api,
+                    ));
+                }
+                let config_file = Some(file::RuntimeFile::publish(&plan)?);
+                #[cfg(target_os = "linux")]
+                let mut process = if let Some(lease) = tunnel.as_mut() {
+                    crate::watchdog::spawn_tun(&plan.bin, &plan.dir, lease.take_device()?)?
+                } else {
+                    crate::watchdog::spawn(&plan.bin, &plan.dir)?
+                };
+                #[cfg(not(target_os = "linux"))]
+                let mut process = crate::watchdog::spawn(&plan.bin, &plan.dir)?;
+                let records = process.pipes();
+                let api = Controller::new(plan.endpoints.controller, &plan.endpoints.secret);
+                #[cfg(any(target_os = "macos", windows))]
+                let process = Process::Local(process);
+                Ok((process, config_file, records, api))
             })?;
-            let records = child.pipes();
-            (Process::Child(child), records, Some(file))
-        };
-        let api = Controller::new(plan.endpoints.controller, &plan.endpoints.secret);
         Ok(Self {
             process,
+            tunnel: tunnel.take(),
             config_file,
             forwards,
             #[cfg(target_os = "macos")]
@@ -737,37 +876,24 @@ impl Live {
             control: Control::Recheck,
         })
     }
-    fn wait_ready(&mut self) -> Result<()> {
+    fn wait_ready(&mut self, previous_route: Option<&Plan>) -> Result<()> {
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        let _ = previous_route;
         let live = self;
         let started = Instant::now();
-        #[cfg(unix)]
-        let mut observed = false;
         loop {
-            match live.process.health() {
-                Err(_) if live.plan.service && started.elapsed() < Duration::from_secs(12) => {
-                    thread::sleep(Duration::from_millis(150));
-                    continue;
-                }
-                Err(error) => return Err(error),
-                Ok(Health::Gone) => {
-                    let detail = live
-                        .records
-                        .try_iter()
-                        .filter(|r| r.level == log::Level::Error)
-                        .map(|r| r.message)
-                        .next()
-                        .unwrap_or_default();
-                    bail!("Mihomo 启动失败 · Process exited. {detail}")
-                }
-                #[cfg(unix)]
-                Ok(health) if live.plan.service => {
-                    service::check_start_identity(observed, health)?;
-                    observed = true;
-                }
-                Ok(_) => (),
+            if live.process.try_wait()?.is_some() {
+                let detail = live
+                    .records
+                    .try_iter()
+                    .filter(|r| r.level == log::Level::Error)
+                    .map(|r| r.message)
+                    .next()
+                    .unwrap_or_default();
+                bail!("Mihomo 启动失败 · Process exited. {detail}")
             }
             if let Ok(version) = live.api.version() {
-                if live.plan.engine != Engine::Bundled {
+                if live.tunnel.is_some() || live.plan.engine != Engine::Bundled {
                     ensure!(
                         version == live.plan.engine.tag(),
                         "Unexpected running Mihomo version"
@@ -779,16 +905,30 @@ impl Live {
                     if let Some(file) = &mut live.config_file {
                         file.delete_on_close()?;
                     }
-                    #[cfg(unix)]
-                    if let Process::Service(session) = &live.process {
-                        session.confirm_core()?;
-                    }
                     live.plan.apply_selections(&live.api)?;
-                    #[cfg(unix)]
-                    if let Process::Service(session) = &live.process {
-                        session.confirm_core()?;
-                    }
                     live.forwards.prepare(&live.plan)?;
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    if let Some(lease) = &mut live.tunnel {
+                        let selected = live.api.selections()?;
+                        if let Some(old) = previous_route {
+                            // A route captured from a running controller is
+                            // complete, including default selectors and pins.
+                            old.verify_selections(selected)?;
+                        } else {
+                            ensure!(
+                                live.plan
+                                    .selected
+                                    .iter()
+                                    .all(|(group, node)| selected.get(group) == Some(node)),
+                                "代理节点与变更前不一致 · Selection mismatch"
+                            );
+                        }
+                        live.plan.verify_route_config(&live.api.tunnel_config()?)?;
+                        ensure!(live.process.try_wait()?.is_none(), "Core stopped");
+                        lease.commit(&live.process, &live.api)?;
+                        live.verify(&live.plan)?;
+                        live.verify_tunnel_for_reload()?;
+                    }
                     live.tun = Some(live.plan.net.tun);
                     live.control = Control::Ready;
                     return Ok(());
@@ -799,11 +939,7 @@ impl Live {
                     .context("Mihomo 尚未就绪 · Startup failed")?;
                 bail!("控制接口启动超时 · Controller timeout");
             }
-            thread::sleep(Duration::from_millis(if live.plan.service {
-                150
-            } else {
-                32
-            }));
+            thread::sleep(Duration::from_millis(32));
         }
     }
     fn verify(&self, plan: &Plan) -> Result<()> {
@@ -816,13 +952,25 @@ impl Live {
             "监听配置未生效 · Listener mismatch"
         );
         plan.verify_route_config(status)?;
-        verify_tun(plan.net.tun, status.tun_enabled())?;
+        if self.tunnel.is_none() {
+            verify_tun(plan.net.tun, status.tun_enabled())?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Some(lease) = &self.tunnel {
+            lease.verify(&self.process, status)?;
+        }
         plan.rules.verify(&self.api)?;
-        if let Some(listener) = plan.dns {
+        #[cfg(any(target_os = "macos", windows))]
+        plan.feeds.verify(&self.api, plan.hosted.as_deref())?;
+        // A service-owned process is checked by the service using its own
+        // process handle. The desktop cannot enumerate root-owned sockets.
+        if let Some(listener) = plan.dns
+            && !(cfg!(any(target_os = "macos", windows)) && self.tunnel.is_some())
+        {
             // wait_ready retries asynchronously opened sockets. Unchanged
             // listeners must already be present during a hot reload.
             ensure!(
-                matches!(&self.process, Process::Child(child) if dns::owns(child.id(), listener.address)),
+                dns::owns(self.process.id(), listener.address),
                 DNS_UNAVAILABLE
             );
         }
@@ -847,6 +995,14 @@ impl Live {
         self.reload_staged(plan)
     }
     fn reload_staged(&mut self, mut plan: Plan) -> Result<()> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if self.tunnel.is_some() {
+            ensure!(
+                tunnel::same_adapter(&self.plan.net, &plan.net),
+                tunnel::STOP_FIRST
+            );
+            self.verify_tunnel_for_reload()?;
+        }
         // Only check for used identities after staging joins the old worker:
         // its first private handshake could finish during the handoff.
         // A rollback plan may contain names still attached to in-flight dials.
@@ -854,18 +1010,35 @@ impl Live {
         plan.gateways.rotate_used(&plan.net, &plan.endpoints)?;
         let retired = self.plan.gateways.used_inbounds();
         self.retired.record(retired.clone(), Instant::now());
+        #[cfg(any(target_os = "macos", windows))]
+        if self.tunnel.is_some() {
+            self.api.reload_hosted(plan.service_document()?)?;
+        } else {
+            self.api.reload(&plan.document())?;
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         self.api.reload(&plan.document())?;
         self.api.close_forwarded(&retired)?;
         self.verify(&plan)?;
         self.forwards.prepare(&plan)?;
         self.publish_config(&plan)?;
         plan.apply_selections(&self.api)?;
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        self.verify_tunnel_for_reload()?;
         self.tun = Some(plan.net.tun);
         self.plan = plan;
         Ok(())
     }
 
     fn publish_config(&mut self, plan: &Plan) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows))]
+        if self.tunnel.is_some() {
+            ensure!(
+                plan.hosted.is_some() && self.config_file.is_none(),
+                "Unexpected service configuration"
+            );
+            return Ok(());
+        }
         // On Windows the last handle must close before reusing the name.
         #[cfg(windows)]
         {
@@ -876,11 +1049,14 @@ impl Live {
         }
         #[cfg(unix)]
         {
-            let Process::Child(child) = &mut self.process else {
-                bail!("Unexpected service reload");
-            };
             let next = file::RuntimeFile::publish(plan)?;
-            child.adopt_config(&next.file)?;
+            #[cfg(target_os = "macos")]
+            let Process::Local(process) = &mut self.process else {
+                bail!("Unexpected service core")
+            };
+            #[cfg(not(target_os = "macos"))]
+            let process = &mut self.process;
+            process.adopt_config(&next.file)?;
             self.config_file = Some(next);
         }
         Ok(())
@@ -914,12 +1090,11 @@ fn verify_tun(requested: bool, observed: Option<bool>) -> Result<()> {
     }
 }
 
-fn check_tun_permission(service: bool, enabled: bool) -> Result<()> {
-    // Apple's utun control socket is privileged. Fail before touching a
-    // working listener. Never offer to elevate the whole desktop app.
+fn check_tun_permission(enabled: bool) -> Result<()> {
+    // An ordinary Start/Apply is not authorization to open a helper session.
     ensure!(
-        !enabled || service || !cfg!(target_os = "macos"),
-        "macOS 需要受信任的系统服务才能开启 TUN · TUN on macOS requires a trusted system service"
+        !enabled,
+        "请使用 TUN 开关确认开启。 · Confirm with the TUN switch."
     );
     Ok(())
 }
@@ -958,7 +1133,6 @@ pub struct CoreStatus {
     pub tun_unknown: bool,
     /// Changes for every managed lifetime, even when the OS reuses a PID.
     pub instance: Option<Uuid>,
-    pub service: bool,
     pub version: String,
     pub rule_count: usize,
     pub fallback: Option<Arc<str>>,
@@ -989,20 +1163,39 @@ impl CoreStatus {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+enum Interrupted {
+    /// The original desktop died, or the launch response never arrived.
+    Detached,
+    /// The process exited but the OS or desktop DNS audit failed. Keep the
+    /// original observations without continuing to report a running core.
+    Exited(Box<Lease>),
+}
+
 pub struct Mihomo {
     root: PathBuf,
     proxy: SystemProxy,
     pac: Option<Pac>,
     live: Option<Live>,
+    #[cfg(any(target_os = "macos", windows))]
+    interrupted: Option<Interrupted>,
 }
 
 impl Mihomo {
+    pub(crate) fn cleanup_warning(error: &anyhow::Error) -> Option<String> {
+        error
+            .downcast_ref::<UnconfirmedTun>()
+            .map(ToString::to_string)
+    }
+
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
             proxy: SystemProxy::new(root),
             pac: None,
             live: None,
+            #[cfg(any(target_os = "macos", windows))]
+            interrupted: jetclash_tun::hosted::interrupted(root).then_some(Interrupted::Detached),
         }
     }
     pub fn status(&self) -> CoreStatus {
@@ -1011,27 +1204,30 @@ impl Mihomo {
             recovery: !self.proxy.active() && self.proxy.needs_recovery(),
             ..Default::default()
         };
+        #[cfg(any(target_os = "macos", windows))]
+        if self.interrupted.is_some() {
+            status.tun_unknown = true;
+            status.control_unavailable = true;
+        }
         if let Some(live) = &self.live {
             status.running = true;
-            status.control_unavailable = live.control != Control::Ready;
+            let lost = live.tunnel_lost();
+            status.control_unavailable = live.control != Control::Ready || lost;
             status.instance = Some(live.instance);
-            status.tun = live.tun == Some(true);
-            status.tun_unknown = live.tun.is_none();
-            status.service = live.plan.service;
+            status.tun = live.tun == Some(true) && !lost;
+            status.tun_unknown = live.tun.is_none() || lost;
             if !status.control_unavailable {
                 status.rule_count = live.plan.rules.count;
                 status.fallback.clone_from(&live.plan.rules.fallback);
                 status.rule_targets = Some(live.plan.rules.targets.clone());
             }
             status.mixed = live.plan.endpoints.mixed;
-            status.controller = live.plan.endpoints.controller;
+            if !(cfg!(any(target_os = "macos", windows)) && live.tunnel.is_some()) {
+                status.controller = live.plan.endpoints.controller;
+            }
             status.version.clone_from(&live.version);
             status.since = live.since;
-            status.pid = match &live.process {
-                Process::Child(child) => Some(child.id()),
-                #[cfg(unix)]
-                Process::Service(_) => None,
-            };
+            status.pid = Some(live.process.id());
         }
         status
     }
@@ -1041,21 +1237,54 @@ impl Mihomo {
             .as_ref()
             .context("请先启动内核 · Start Mihomo first")?;
         ensure!(
-            live.control == Control::Ready,
+            live.control == Control::Ready && !live.tunnel_lost(),
             "无法确认内核状态 · Cannot confirm core status"
         );
         Ok(&live.api)
     }
-    pub(crate) fn observe_tun(&mut self, instance: Uuid, observed: Option<bool>) {
+    pub(crate) fn observe_tun(&mut self, instance: Uuid, observed: Option<bool>) -> Result<()> {
         if let Some(live) = self.live.as_mut()
             && live.instance == instance
             && live.control == Control::Ready
         {
-            live.tun = observed;
-            if live.plan.service && observed.is_none() {
-                live.control = Control::Recheck;
+            // Managed sessions have an independent, authenticated monitor. A
+            // delayed background sample cannot attest or revoke a lease.
+            if live.tunnel.is_some() {
+                return Ok(());
             }
+            if observed == Some(true) {
+                // A controller mutation cannot confer consent. Quarantine
+                // before restoring any OS proxy so a failed restore cannot
+                // leave an unexpected adapter running.
+                live.control.quarantine(&mut live.tun);
+                self.stop()?;
+                bail!(
+                    "检测到未经确认的 TUN，已停止本地内核。 · Unexpected TUN activation. The local core was stopped."
+                );
+            }
+            live.tun = observed;
         }
+        Ok(())
+    }
+    /// An ordinary core can have an inconclusive sample on any platform.
+    /// Recheck once; if it cannot prove TUN is off, stop the supervised core.
+    pub(crate) fn revoke_unmanaged_tun(&mut self) -> Result<()> {
+        if let Some(live) = &mut self.live
+            && (live.tun != Some(false) || live.control != Control::Ready)
+        {
+            ensure!(live.tunnel.is_none(), "Use the active TUN lease");
+            if live.control == Control::Ready
+                && live.api.tunnel_config().is_ok_and(|c| {
+                    c.mixed_port == live.plan.endpoints.mixed && c.tun_enabled() == Some(false)
+                })
+            {
+                live.tun = Some(false);
+                return Ok(());
+            }
+            live.control.quarantine(&mut live.tun);
+            self.stop()?;
+        }
+        Ok(())
     }
     pub fn logs(&self) -> Vec<Record> {
         self.live
@@ -1101,7 +1330,16 @@ impl Mihomo {
             secret: "<hidden>".into(),
         };
         let effective = self.effective_state(state);
-        let mut text = config::yaml(&config::compile(&effective, profile, &endpoints)?)?;
+        let doc = config::compile(&effective, profile, &endpoints)?;
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let doc = {
+            let mut doc = doc;
+            if let Some(lease) = self.live.as_ref().and_then(|live| live.tunnel.as_ref()) {
+                lease.binding.apply(&mut doc, &effective.network)?;
+            }
+            doc
+        };
+        let mut text = config::yaml(&doc)?;
         if profile.id != state.active {
             return Ok(text);
         }
@@ -1118,11 +1356,11 @@ impl Mihomo {
         }
         Ok(text)
     }
-    // An exclusive session has its own adapter lifetime. Its permission must
-    // never become an automatic ordinary-mode request on the next launch.
+    // Mirror the active lease for validation and reload only. The next launch
+    // still requires a fresh request, even when the helper remains installed.
     fn effective_state<'s>(&self, state: &'s State) -> std::borrow::Cow<'s, State> {
         let mut effective = std::borrow::Cow::Borrowed(state);
-        if let Some(live) = self.live.as_ref().filter(|l| l.plan.service)
+        if let Some(live) = self.live.as_ref().filter(|l| l.tunnel.is_some())
             && live.plan.net.tun != state.network.tun
         {
             effective.to_mut().network.tun = live.plan.net.tun;
@@ -1135,14 +1373,11 @@ impl Mihomo {
             &self.effective_state(state),
             profile,
             self.live.as_ref().map(|l| &l.plan),
-            self.live.as_ref().is_some_and(|l| l.plan.service),
+            self.live.as_ref().map_or(Target::Local, Live::target),
             None,
             None,
         )?
         .validate()
-    }
-    pub fn start(&mut self, state: &State) -> Result<()> {
-        self.begin(state, false)
     }
     pub fn core_update_status(&self) -> Result<update::Status> {
         update::status(&self.root)
@@ -1200,7 +1435,7 @@ impl Mihomo {
             state,
             state.active(),
             None,
-            false,
+            Target::Local,
             Some(change.engine().clone()),
             None,
         )?;
@@ -1226,8 +1461,8 @@ impl Mihomo {
             .plan
             .clone();
         ensure!(
-            !previous.service,
-            "请先停止独占服务 · Stop the exclusive service before reconfiguring"
+            !self.live.as_ref().is_some_and(|l| l.tunnel.is_some()),
+            "请先关闭 TUN 再切换内核。 · Turn off TUN before switching cores."
         );
         self.check_alive()?;
         ensure!(
@@ -1259,20 +1494,22 @@ impl Mihomo {
             change.commit()
         })
     }
-    #[cfg(unix)]
-    pub fn start_exclusive_after_confirmation(&mut self, state: &State, tun: bool) -> Result<()> {
-        let mut session = state.clone();
-        session.network.tun = tun;
-        self.begin(&session, true)
-    }
-    fn begin(&mut self, state: &State, service: bool) -> Result<()> {
+    pub fn start(&mut self, state: &State) -> Result<()> {
         ensure!(
             self.live.is_none(),
             "请先停止正在运行的内核 · Stop the current core first"
         );
         self.check_lease()?;
-        check_tun_permission(service, state.network.tun)?;
-        let plan = Plan::build(&self.root, state, state.active(), None, service, None, None)?;
+        check_tun_permission(state.network.tun)?;
+        let plan = Plan::build(
+            &self.root,
+            state,
+            state.active(),
+            None,
+            Target::Local,
+            None,
+            None,
+        )?;
         plan.validate()?;
         self.launch(plan)?;
         if let Some(live) = &mut self.live {
@@ -1281,15 +1518,42 @@ impl Mihomo {
         Ok(())
     }
     fn launch(&mut self, plan: Plan) -> Result<()> {
+        self.launch_prepared(plan, None, None)
+    }
+    fn launch_prepared(
+        &mut self,
+        plan: Plan,
+        mut tunnel: Option<Lease>,
+        previous_route: Option<&Plan>,
+    ) -> Result<()> {
         // Own the runtime before readiness. Neither a failed startup nor a
         // replacement rollback may reuse it until process exit is confirmed.
-        ensure!(self.live.is_none(), "Previous core has not stopped");
-        let live = self.live.insert(Live::launch(plan)?);
-        if let Err(error) = live.wait_ready() {
-            #[cfg(unix)]
-            if live.plan.service {
-                return Err(self.failed_service(error));
+        #[cfg(any(target_os = "macos", windows))]
+        if self.live.is_none() {
+            if jetclash_tun::hosted::interrupted(&self.root) {
+                self.interrupted.get_or_insert(Interrupted::Detached);
             }
+            ensure!(self.interrupted.is_none(), UnconfirmedTun);
+        }
+        let ready = if self.live.is_some() {
+            Err(anyhow::anyhow!("Previous core has not stopped"))
+        } else {
+            Live::launch(plan, &mut tunnel)
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let ready = ready.map_err(|error| match &mut tunnel {
+            Some(lease) => lease.abort(error),
+            None => error,
+        });
+        #[cfg(any(target_os = "macos", windows))]
+        if let Err(error) = &ready
+            && (error.is::<jetclash_tun::hosted::UnknownLaunch>()
+                || self.live.is_none() && jetclash_tun::hosted::interrupted(&self.root))
+        {
+            self.interrupted.get_or_insert(Interrupted::Detached);
+        }
+        let live = self.live.insert(ready?);
+        if let Err(error) = live.wait_ready(previous_route) {
             // A replacement may still need the existing proxy lease for rollback.
             return Err(self.failed_start(error, Process::stop));
         }
@@ -1302,12 +1566,15 @@ impl Mihomo {
     ) -> anyhow::Error {
         match self.finish_stop(Ok(()), stop) {
             Ok(()) => error,
-            Err(cleanup) => error.context(format!(
-                "请手动停止内核 · Stop the core manually: {cleanup:#}"
+            Err(cleanup) if self.live.is_none() => cleanup.context(format!("{error:#}")),
+            Err(cleanup) => cleanup.context(format!(
+                "请手动停止内核 · Stop the core manually: {error:#}"
             )),
         }
     }
     fn check_lease(&self) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows))]
+        ensure!(self.interrupted.is_none(), UnconfirmedTun);
         ensure!(
             !self.proxy.owns_lease() || self.proxy.active(),
             "恢复之前的系统代理设置 · Restore previous proxy settings"
@@ -1322,7 +1589,44 @@ impl Mihomo {
     }
     pub fn stop(&mut self) -> Result<()> {
         let restored = self.restore_lease();
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            if let Some(previous) = &mut self.interrupted {
+                let cleanup = match previous {
+                    Interrupted::Detached => jetclash_tun::hosted::reconcile(&self.root),
+                    Interrupted::Exited(lease) => lease.retry_cleanup().and_then(|()| lease.stop()),
+                };
+                if cleanup.is_ok() {
+                    self.interrupted = None;
+                }
+                return stop_result(restored, Ok(()), cleanup);
+            }
+            if let Some(live) = &mut self.live
+                && live.control == Control::StopOnly
+                && let Some(lease) = &mut live.tunnel
+                && let Err(error) = lease.retry_cleanup()
+            {
+                return stop_result(restored, Ok(()), Err(error));
+            }
+        }
         self.finish_stop(restored, Process::stop)
+    }
+    // Shutdown and rollback revoke any live session. They cannot acknowledge
+    // an earlier ambiguous stop or demand-start a replacement service.
+    pub(crate) fn shutdown(&mut self) -> Result<()> {
+        let restored = self.restore_lease();
+        self.finish_stop(restored, Process::stop)
+    }
+    fn forget_exited(&mut self, released: &Result<()>) {
+        #[cfg(any(target_os = "macos", windows))]
+        if released.is_err()
+            && let Some(lease) = self.live.as_mut().and_then(|l| l.tunnel.take())
+        {
+            self.interrupted = Some(Interrupted::Exited(Box::new(lease)));
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = released;
+        self.live = None;
     }
     fn finish_stop(
         &mut self,
@@ -1334,39 +1638,33 @@ impl Mihomo {
         };
         // A normal stop may wait for a failed OS restore. Once rollback has
         // failed, leaving an uncommitted listener up is never a safe fallback.
-        if restored.is_err() && live.control != Control::StopOnly {
+        if restored.is_err() && live.control != Control::StopOnly && live.tunnel.is_none() {
             return restored;
         }
         live.control.quarantine(&mut live.tun);
+        let released = live.release_tunnel();
         live.forwards = Default::default();
         let stopped = stop(&mut live.process);
         if stopped.is_ok() {
-            self.live = None;
+            self.forget_exited(&released);
         }
-        match (restored, stopped) {
-            (Err(proxy), Err(core)) => {
-                Err(core.context(format!("System proxy restore failed: {proxy:#}")))
-            }
-            (Err(error), _) | (_, Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
-        }
+        stop_result(restored, stopped, released)
     }
     pub fn check_alive(&mut self) -> Result<()> {
-        self.check_process(false)
-    }
-
-    // Only the worker's service poll may publish a new verified lifetime.
-    // A command authorized against an older status must fail instead.
-    pub(crate) fn poll_service(&mut self) -> Result<()> {
-        self.check_process(true)
-    }
-
-    fn check_process(&mut self, _allow_recovery: bool) -> Result<()> {
         let Some(live) = &mut self.live else {
             return Ok(());
         };
-        let observed = live.process.health();
-        #[cfg(windows)]
+        if live.tunnel_lost() {
+            #[cfg(any(target_os = "macos", windows))]
+            ensure!(live.control != Control::StopOnly, UnconfirmedTun);
+            let error = anyhow::anyhow!("TUN 服务连接已中断。 · TUN service disconnected.");
+            return match self.shutdown() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(cleanup.context(error)),
+            };
+        }
+        let observed = live.process.try_wait();
+        #[cfg(any(target_os = "macos", windows))]
         if let Err(error) = observed {
             // The supervisor may already be gone while the job is still
             // releasing the engine. Keep the runtime and wait handle for Stop.
@@ -1375,21 +1673,13 @@ impl Mihomo {
                 live.forwards = Default::default();
                 self.restore_lease()?;
             }
-            return Err(error);
+            return Err(error.into());
         }
-        #[cfg(unix)]
-        let observed = if live.plan.service {
-            live.check_service(observed, _allow_recovery)
-        } else {
-            observed
-        };
-        if observed? != Health::Gone {
+        if observed?.is_none() {
             if let Some(server) = &live.forwards.server
                 && let Err(error) = server.check()
             {
-                return Err(
-                    error.context(self.recovery_failure(anyhow::anyhow!("Forwarding stopped")))
-                );
+                return Err(self.recovery_failure(error, anyhow::anyhow!("Forwarding stopped")));
             }
             ensure!(
                 live.control != Control::StopOnly,
@@ -1397,8 +1687,9 @@ impl Mihomo {
             );
             return Ok(());
         }
-        self.live = None;
-        self.restore_lease()?;
+        let released = live.release_tunnel();
+        self.forget_exited(&released);
+        stop_result(self.restore_lease(), Ok(()), released)?;
         bail!("Mihomo 意外停止 · Core stopped unexpectedly");
     }
 
@@ -1421,30 +1712,18 @@ impl Mihomo {
         before_change: impl FnOnce() -> Result<()>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        #[cfg(unix)]
-        if self.live.as_ref().is_some_and(|l| l.plan.service) {
-            ensure!(
-                !restart,
-                "请先停止独占服务 · Stop the exclusive service before reconfiguring"
-            );
-            return self.apply_service(
-                &self.effective_state(state),
-                approval,
-                before_change,
-                commit,
-            );
-        }
-        check_tun_permission(false, state.network.tun)?;
+        check_tun_permission(state.network.tun)?;
         if self.live.is_some() {
             self.check_alive()?;
         }
         let old = self.live.as_ref().map(|l| l.plan.clone());
+        let effective = self.effective_state(state);
         let next = Plan::build(
             &self.root,
-            state,
+            &effective,
             state.active(),
             old.as_ref(),
-            false,
+            self.live.as_ref().map_or(Target::Local, Live::target),
             None,
             approval,
         )?;
@@ -1476,6 +1755,14 @@ impl Mihomo {
     ) -> Result<()> {
         self.check_lease()?;
         next.preflight(Some(&prev))?;
+        // Exact replay inherits mode and log level from the live controller.
+        // Compare that effective plan, even if an earlier reload captured a
+        // dashboard change which has not reached the saved profile yet.
+        let inherit = matches!(replay, Replay::Engine | Replay::Exact);
+        if inherit {
+            prev.capture_route(self.api()?)?;
+            next.inherit_route(&prev);
+        }
         // Keep the original lease (including any takeover state) and PAC URL
         // through both attempts. Only a changed target needs a fresh lease.
         let rebind = self.proxy.active() && !same_proxy(&prev, &next);
@@ -1491,12 +1778,18 @@ impl Mihomo {
         // must not assign that name to an IPv4 UDP relay. The compiled YAML
         // excludes our ephemeral listeners, so pause and retarget stay hot.
         #[cfg(target_os = "macos")]
-        let hot =
-            hot && (!self.live.as_ref().is_some_and(|l| l.udp_activated) || prev.yaml == next.yaml);
-        prev.capture_route(self.api()?)?;
-        // Only engine and approved rule changes keep the same live route.
-        if matches!(replay, Replay::Engine | Replay::Exact) {
-            next.inherit_route(&prev);
+        let hot = hot
+            && (!self.live.as_ref().is_some_and(|l| l.udp_activated)
+                || (prev.yaml == next.yaml && prev.hosted == next.hosted));
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if self.live.as_ref().is_some_and(|l| l.tunnel.is_some()) {
+            ensure!(
+                hot && tunnel::same_adapter(&prev.net, &next.net),
+                tunnel::STOP_FIRST
+            );
+        }
+        if !inherit {
+            prev.capture_route(self.api()?)?;
         }
         before_change()?;
         self.install_transition(prev, next, hot, rebind, replay, commit)
@@ -1531,11 +1824,16 @@ impl Mihomo {
         });
         if let Err(error) = result {
             if let Err(recovery) = prev.rules.ensure_files() {
-                return Err(error.context(self.recovery_failure(recovery)));
+                return Err(self.recovery_failure(error, recovery));
             }
             let rollback = if hot && let Some(live) = &mut self.live {
-                live.reload(prev.clone())
-                    .or_else(|_| self.replace(prev, false))
+                if live.tunnel.is_some() {
+                    // A consumed authorization cannot launch another core.
+                    live.reload(prev)
+                } else {
+                    live.reload(prev.clone())
+                        .or_else(|_| self.replace(prev, false))
+                }
             } else if rebind && self.proxy.owns_lease() {
                 self.set_proxy(false)
                     .and_then(|()| self.replace(prev, true))
@@ -1551,7 +1849,7 @@ impl Mihomo {
                 Ok(())
             });
             if let Err(recovery) = rollback {
-                return Err(error.context(self.recovery_failure(recovery)));
+                return Err(self.recovery_failure(error, recovery));
             }
             if let Some(live) = &mut self.live {
                 live.activate();
@@ -1563,7 +1861,7 @@ impl Mihomo {
         }
         Ok(())
     }
-    fn recovery_failure(&mut self, recovery: anyhow::Error) -> String {
+    fn recovery_failure(&mut self, error: anyhow::Error, recovery: anyhow::Error) -> anyhow::Error {
         let failure = format!("恢复先前配置失败 · Recovery failed: {recovery:#}");
         // An authenticated, responsive listener can still be running rules
         // that were never committed. Revoke control *before* attempting OS
@@ -1573,7 +1871,16 @@ impl Mihomo {
             live.forwards = Default::default();
         }
         let had_proxy = self.proxy.owns_lease();
-        match self.stop() {
+        let result = self.shutdown();
+        if recovery.is::<UnconfirmedTun>()
+            || result.as_ref().is_err_and(|e| e.is::<UnconfirmedTun>())
+        {
+            let detail = result.err().map(|e| format!("; {e:#}")).unwrap_or_default();
+            return error
+                .context(format!("{failure}{detail}"))
+                .context(UnconfirmedTun);
+        }
+        error.context(match result {
             Ok(()) if had_proxy => format!(
                 "{failure}; 内核已停止，系统代理已恢复 · Core stopped; original system proxy restored"
             ),
@@ -1582,18 +1889,12 @@ impl Mihomo {
                 "{failure}; 内核已停止，系统代理恢复失败 · Core stopped; system proxy restore failed: {e:#}"
             ),
             Err(e) => format!("{failure}; 请手动停止内核 · Stop the core manually: {e:#}"),
-        }
+        })
     }
     fn replace(&mut self, plan: Plan, rebind: bool) -> Result<()> {
-        ensure!(!plan.service, "Cannot restart an exclusive service");
         // Drop the old runtime file before writing its successor. A failed
         // supervisor wait must not leave a stopped process in status().
-        if let Some(live) = &mut self.live {
-            live.control.quarantine(&mut live.tun);
-            live.forwards = Default::default();
-            live.process.stop()?;
-        }
-        self.live = None;
+        self.finish_stop(Ok(()), Process::stop)?;
         self.launch(plan)?;
         if rebind {
             self.set_proxy(true)?;
@@ -1650,7 +1951,9 @@ impl Mihomo {
 
 impl Drop for Mihomo {
     fn drop(&mut self) {
-        let _ = self.stop();
+        // Never clear an interrupted launch implicitly, or issue a fresh
+        // service request from a destructor.
+        let _ = self.shutdown();
     }
 }
 
@@ -1658,6 +1961,39 @@ impl Drop for Mihomo {
 mod tests {
     use super::*;
     use crate::data::atomic_write;
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn interrupted_launch_fences_all_replacements_even_after_reopening() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        // No service request: a malformed receipt fails before constructing
+        // the broker. It must never be treated as an idle or absent session.
+        let marker = temp.path().join("tun-recovery.json");
+        fs::write(&marker, b"invalid")?;
+        let state = State::default();
+        for _ in 0..2 {
+            let mut core = Mihomo::new(temp.path());
+            let status = core.status();
+            assert!(!status.running && status.control_unavailable && status.tun_unknown);
+            assert!(status.usable_port().is_none() && status.check_system_route().is_err());
+            assert!(core.start(&state).unwrap_err().is::<UnconfirmedTun>());
+            assert!(
+                core.set_managed_tun(&state, true)
+                    .unwrap_err()
+                    .is::<UnconfirmedTun>()
+            );
+            assert!(
+                core.set_managed_tun(&state, false)
+                    .unwrap_err()
+                    .is::<UnconfirmedTun>()
+            );
+            assert!(core.stop().unwrap_err().is::<UnconfirmedTun>());
+            assert_eq!(status, core.status());
+            assert_eq!(fs::read(&marker)?, b"invalid");
+            assert!(!temp.path().join("runtime").exists());
+        }
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]
@@ -1805,6 +2141,37 @@ mod tests {
         assert!(live.plan.gateways.used_inbounds() == initial.used_inbounds());
         assert_eq!(Some(exchange(b"same flow")?), first);
         core.stop()
+    }
+
+    #[test]
+    fn process_and_proxy_results_never_replace_the_tun_cleanup_receipt() {
+        for mask in 0..8 {
+            let result = |bit, reason: &'static str| {
+                if mask & bit != 0 {
+                    Err(anyhow::anyhow!(reason))
+                } else {
+                    Ok(())
+                }
+            };
+            let done = stop_result(
+                result(1, "proxy error"),
+                result(2, "process error"),
+                result(4, "lease error"),
+            );
+            if mask == 0 {
+                done.unwrap();
+                continue;
+            }
+            let error = done.unwrap_err().context("outer operation");
+            let message = format!("{error:#}");
+            assert_eq!(message.contains("proxy error"), mask & 1 != 0);
+            assert_eq!(message.contains("process error"), mask & 2 != 0);
+            assert_eq!(message.contains("lease error"), mask & 4 != 0);
+            assert_eq!(
+                Mihomo::cleanup_warning(&error),
+                (mask & 4 != 0).then(|| UnconfirmedTun.to_string())
+            );
+        }
     }
 
     #[test]
@@ -1962,13 +2329,16 @@ mod tests {
             },
             dns: None,
             yaml: "".into(),
+            #[cfg(any(target_os = "macos", windows))]
+            hosted: None,
+            #[cfg(any(target_os = "macos", windows))]
+            feeds: Default::default(),
             gateways: Default::default(),
             rules: Default::default(),
             selected: BTreeMap::new(),
             global_default: None,
             global_visited: false,
             global_snapshot_only: false,
-            service: false,
         }
     }
 
@@ -2014,12 +2384,8 @@ mod tests {
         after.controller_port = None;
         after.extra_yaml = "listeners: []".into();
         assert!(!can_reload(&before, &after));
-        assert!(check_tun_permission(false, false).is_ok());
-        assert!(check_tun_permission(true, true).is_ok());
-        assert_eq!(
-            check_tun_permission(false, true).is_err(),
-            cfg!(target_os = "macos")
-        );
+        assert!(check_tun_permission(false).is_ok());
+        assert!(check_tun_permission(true).is_err());
     }
 
     #[test]
@@ -2066,6 +2432,9 @@ mod tests {
         let mut core = Mihomo::new(dir.path());
         let held = TcpListener::bind((LOCAL, 0))?;
         let mut old = plan();
+        old.root = dir.path().into();
+        old.dir = dir.path().join("runtime");
+        crate::data::private_dir(&old.dir)?;
         // Model the point just after preflight and snapshotting. An inherited
         // port can be taken between stopping the old core and either spawn.
         old.endpoints.controller = held.local_addr()?.port();

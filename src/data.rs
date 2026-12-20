@@ -221,7 +221,7 @@ impl Network {
             );
         }
         ensure!(
-            matches!(self.tun_stack.as_str(), "mixed" | "gvisor" | "system"),
+            jetclash_tun::stack_name(&self.tun_stack).is_some(),
             "无效的 TUN 协议栈"
         );
         ensure!(
@@ -874,6 +874,7 @@ impl State {
                 e.column()
             )
         })?;
+        state.network.tun_stack.make_ascii_lowercase();
         state.validate()?;
         state.review_dns();
         Ok(state)
@@ -1043,6 +1044,9 @@ impl Store {
         let state = match read_limited(&file, MAX_STATE) {
             Ok(data) => {
                 let mut state = State::decode(&data)?;
+                // A saved request from an earlier build is not consent for a
+                // new device lease. Only an explicit TUN command can open one.
+                state.network.tun = false;
                 drop(data);
                 store.snapshot.set(state.snapshot);
                 let document = Document {
@@ -1085,6 +1089,7 @@ impl Store {
     }
     pub fn save(&self, state: &State) -> Result<()> {
         state.validate()?;
+        ensure!(!state.network.tun, "TUN consent is session-only");
         let snapshot = Uuid::new_v4();
         let document = Document { snapshot, state };
         let data = serde_json::to_vec(&document)?;
@@ -1117,6 +1122,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_legacy_store_drops_consent_but_keeps_adapter_preferences() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, mut state) = Store::open(dir.path().into())?;
+        state.network.tun_stack = "gvisor".into();
+        state.network.tun_yaml = "mtu: 1350".into();
+        state.network.tun = true;
+        let legacy = serde_json::to_vec(&state)?;
+        atomic_write(&dir.path().join("state.json"), &legacy)?;
+        drop(store);
+        let (store, restored) = Store::open(dir.path().into())?;
+        assert!(!restored.network.tun);
+        assert_eq!(restored.network.tun_stack, "gvisor");
+        assert_eq!(restored.network.tun_yaml, "mtu: 1350");
+        assert_eq!(fs::read(dir.path().join("state.json"))?, legacy);
+        assert!(store.save(&state).is_err());
+        store.save(&restored)?;
+        assert!(
+            !State::decode(&fs::read(dir.path().join("state.json"))?)?
+                .network
+                .tun
+        );
+        Ok(())
+    }
 
     #[test]
     fn change_backup_defaults_on_only_for_new_state() -> Result<()> {

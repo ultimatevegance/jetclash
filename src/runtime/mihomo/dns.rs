@@ -33,34 +33,15 @@ impl Listener {
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(windows)]
-mod windows;
 
 #[cfg(target_os = "linux")]
 pub(super) fn owns(pid: u32, address: SocketAddr) -> bool {
     linux::owns(pid, address)
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn owns(pid: u32, address: SocketAddr) -> bool {
-    windows::owns(pid, address)
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn owns(pid: u32, address: SocketAddr) -> bool {
-    unsafe extern "C" {
-        fn jetclash_owns_dns(pid: i32, ip: *const u8, size: usize, port: u16) -> i32;
-    }
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: The SDK shim reads exactly the octets passed here, synchronously.
-    let check =
-        |ip: &[u8]| unsafe { jetclash_owns_dns(pid, ip.as_ptr(), ip.len(), address.port()) == 1 };
-    match address {
-        SocketAddr::V4(v4) => check(&v4.ip().octets()),
-        SocketAddr::V6(v6) => v6.scope_id() == 0 && check(&v6.ip().octets()),
-    }
+    jetclash_tun::hosted::owns_dns(pid, address)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]

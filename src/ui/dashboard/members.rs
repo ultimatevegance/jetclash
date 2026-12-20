@@ -35,7 +35,7 @@ pub(super) fn path<'a>(root: &'a Group, groups: &'a [Group]) -> Vec<&'a Group> {
         }
         if matches!(
             node.name.as_str(),
-            "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS"
+            "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE" | "COMPATIBLE"
         ) {
             return chain;
         }

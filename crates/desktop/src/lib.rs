@@ -45,7 +45,8 @@ pub enum Action {
 pub struct State {
     pub switch_failed: bool,
     pub running: bool,
-    pub service: bool,
+    /// A live adapter or uncertain core ownership must be resolved first.
+    pub restart_blocked: bool,
     pub lightweight: bool,
     pub system: bool,
     pub tun: bool,

@@ -1,4 +1,4 @@
-//! Blocking client for the private loopback Mihomo controller.
+//! Blocking client for a local controller or an authenticated service session.
 mod forwarding;
 pub(crate) mod impact;
 mod rule_table;
@@ -49,6 +49,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 
 #[derive(Clone)]
 pub struct Controller {
+    #[cfg(any(target_os = "macos", windows))]
+    service: Option<jetclash_tun::hosted::Access>,
     agent: ureq::Agent,
     port: u16,
     authorization: Option<HeaderValue>,
@@ -177,6 +179,8 @@ pub struct LiveConfig {
     pub allow_lan: bool,
     pub log_level: String,
     #[serde(default)]
+    pub interface_name: Option<String>,
+    #[serde(default)]
     pub tun: Value,
 }
 
@@ -205,10 +209,30 @@ impl Controller {
                     value
                 });
         Self {
+            #[cfg(any(target_os = "macos", windows))]
+            service: None,
             agent,
             port,
             authorization,
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn hosted(access: jetclash_tun::hosted::Access) -> Self {
+        Self {
+            service: Some(access),
+            authorization: None,
+            ..Self::new(0, "")
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn reload_hosted(&self, document: Value) -> Result<()> {
+        self.service
+            .as_ref()
+            .ok_or_else(|| anyhow!("Missing service session"))?
+            .reload(document)
+            .map_err(|_| anyhow!("Service configuration reload failed"))
     }
 
     // Never propagate transport, JSON or server error text: it can contain a
@@ -220,6 +244,12 @@ impl Controller {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<Response<ureq::Body>> {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(service) = &self.service {
+            return service
+                .request(method.as_str(), path, body, timeout)
+                .map_err(|_| anyhow!("Service controller unavailable"));
+        }
         let auth = self
             .authorization
             .as_ref()
@@ -265,7 +295,11 @@ impl Controller {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let bytes = self.request(Method::GET, path, None)?;
+        self.get_with_timeout(path, REQUEST_TIMEOUT)
+    }
+
+    fn get_with_timeout<T: DeserializeOwned>(&self, path: &str, timeout: Duration) -> Result<T> {
+        let bytes = read_response(self.send(Method::GET, path, None, timeout)?)?;
         serde_json::from_slice::<Object<T>>(&bytes)
             .map(|Object(value)| value)
             .map_err(|_| anyhow!("Invalid controller response"))
@@ -286,6 +320,11 @@ impl Controller {
 
     pub fn config(&self) -> Result<LiveConfig> {
         self.get("/configs")
+    }
+
+    pub(crate) fn tunnel_config(&self) -> Result<LiveConfig> {
+        // Bound heartbeats independently of long-running provider operations.
+        self.get_with_timeout("/configs", Duration::from_secs(2))
     }
 
     pub fn mode(&self) -> Result<String> {
@@ -313,19 +352,6 @@ impl Controller {
         Ok(())
     }
 
-    #[cfg(unix)]
-    pub(crate) fn reload_staged(&self, path: &str) -> Result<()> {
-        // The path comes exclusively from our authenticated service session.
-        // Leave listeners alone: Mihomo reloads DNS and TUN without `force`.
-        read_response(self.send(
-            Method::PUT,
-            "/configs",
-            Some(json!({"path": path})),
-            UPDATE_TIMEOUT,
-        )?)?;
-        Ok(())
-    }
-
     pub fn set_log_level(&self, level: &str) -> Result<()> {
         let level = level.to_ascii_lowercase();
         let level = match level.as_str() {
@@ -339,6 +365,11 @@ impl Controller {
     }
 
     pub fn update_geo(&self) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows))]
+        ensure!(
+            self.service.is_none(),
+            "请先关闭 TUN 再更新 GeoData。 · Turn off TUN before updating GeoData."
+        );
         let mut response = self.send(Method::POST, "/configs/geo", None, UPDATE_TIMEOUT)?;
         if matches!(
             response.status(),
@@ -472,6 +503,29 @@ impl Controller {
 
     pub(crate) fn rule_counts(&self) -> Result<BTreeMap<String, usize>> {
         self.get::<Providers>(provider_path(true))?.rule_counts()
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn inline_proxy_providers(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let rows = self.get::<Providers>(provider_path(false))?;
+        Ok(rows
+            .providers
+            .into_iter()
+            .filter_map(|(name, Object(provider))| {
+                if !provider.vehicle_type?.eq_ignore_ascii_case("inline") {
+                    return None;
+                }
+                let nodes = provider.proxies?;
+                if nodes.is_empty()
+                    || nodes
+                        .iter()
+                        .any(|n| n.name.is_empty() || n.kind.is_empty() || n.all.is_some())
+                {
+                    return None;
+                }
+                Some((name, nodes.into_iter().map(|n| n.name).collect()))
+            })
+            .collect())
     }
 
     pub fn update_provider(&self, name: &str, rules: bool) -> Result<()> {

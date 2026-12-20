@@ -163,13 +163,13 @@ fn speed(n: u64) -> (String, String) {
 }
 
 fn tun_scope(core: &CoreStatus) -> Option<(&'static str, &'static str)> {
-    if core.tun_unknown {
+    if tun::unknown(core) {
         return Some((
             t("TUN 状态未知", "TUN status unknown"),
             super::settings::unknown_tun_hint(),
         ));
     }
-    core.tun.then(|| {
+    tun::active(core).then(|| {
         (
             if core.system {
                 t("JetClash 已设置系统代理", "System proxy set by JetClash")
@@ -598,11 +598,13 @@ impl JetClash {
             "toggle-tun",
             t("TUN 模式", "TUN mode"),
             Icon::Shield,
-            core.tun,
-            if core.tun_unknown {
+            tun::active(core),
+            if tun::unknown(core) {
                 t("未知", "Unknown").into()
-            } else if !core.service && !core.tun && net.tun {
-                t("未运行", "Inactive").into()
+            } else if self.tun_service.busy() {
+                t("处理中", "Working").into()
+            } else if !tun::MANAGED {
+                t("不可用", "Unavailable").into()
             } else {
                 net.tun_stack.to_uppercase()
             },
@@ -997,9 +999,9 @@ impl JetClash {
                     p,
                 ));
             }
-            if core.tun {
+            if tun::active(core) {
                 strip = strip.child(badge("TUN", p.green, p));
-            } else if core.tun_unknown {
+            } else if tun::unknown(core) {
                 strip = strip.child(badge("TUN ?", p.amber, p));
             }
         }

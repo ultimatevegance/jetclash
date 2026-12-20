@@ -10,7 +10,6 @@ mod inspect;
 mod profiles;
 mod providers;
 mod proxies;
-mod service;
 mod settings;
 mod share;
 mod shell;
@@ -18,6 +17,7 @@ pub(crate) mod startup;
 mod structured;
 mod tests;
 pub(crate) mod theme;
+mod tun;
 
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
@@ -109,6 +109,7 @@ pub struct JetClash {
     suspended: bool,
     home: dashboard::Dashboard,
     settings: settings::Settings,
+    tun_service: tun::Service,
     proxies: proxies::Proxies,
     inspect: inspect::Inspector,
     diagnostics: tests::Diagnostics,
@@ -189,6 +190,7 @@ impl JetClash {
                 app.suspended = false;
                 cx.notify();
             } else {
+                app.tun_service.dismiss_followup();
                 app.close_share(w, cx);
             }
             app.present_switch(w, cx);
@@ -265,6 +267,7 @@ impl JetClash {
             suspended: false,
             home: Default::default(),
             settings: Default::default(),
+            tun_service: Default::default(),
             proxies: Default::default(),
             inspect: Default::default(),
             diagnostics: Default::default(),
@@ -342,14 +345,10 @@ impl JetClash {
         cx: &mut Context<Self>,
     ) -> Option<u64> {
         if driven()
-            && matches!(&cmd,Command::System(_)|Command::Tun { .. }|Command::Network(_)|Command::Probe(Probe::Service)
+            && matches!(&cmd,Command::System(_)|Command::Tun { .. }|Command::TunService(_)|Command::Network(_)
             if !matches!(&cmd,Command::Network(n) if !n.tun && !n.allow_lan))
         {
             self.notify("System changes disabled during automation".into(), true, cx);
-            return None;
-        }
-        #[cfg(unix)]
-        if driven() && matches!(cmd, Command::ExclusiveConfirmed(..)) {
             return None;
         }
         if driven()
@@ -378,6 +377,7 @@ impl JetClash {
                 | Command::Reactivate
                 | Command::System(_)
                 | Command::Tun { .. }
+                | Command::TunService(_)
                 | Command::Network(_)
                 | Command::ProfileDns { .. }
                 | Command::Forwards(..)
@@ -509,12 +509,22 @@ impl JetClash {
         );
     }
     fn notify(&mut self, value: String, error: bool, cx: &mut Context<Self>) {
-        if error && let Some(dialog) = self.dialog.as_mut() {
+        let kind = if error {
+            shell::NoticeKind::Error
+        } else {
+            shell::NoticeKind::Success
+        };
+        self.show_notice(value, kind, cx);
+    }
+    fn show_notice(&mut self, value: String, kind: shell::NoticeKind, cx: &mut Context<Self>) {
+        if kind == shell::NoticeKind::Error
+            && let Some(dialog) = self.dialog.as_mut()
+        {
             dialog.error = Some(localized(&value));
         } else {
             self.notice = Some(shell::Notice {
                 value: localized(&value),
-                error,
+                kind,
                 opened: Some(Instant::now()),
                 #[cfg(all(debug_assertions, feature = "ui-driver"))]
                 copied: None,
@@ -591,6 +601,9 @@ impl JetClash {
                 tray = true;
             }
             Event::Core(status) => {
+                if status.tun_unknown || status.instance != self.core.instance {
+                    self.tun_service.status = None;
+                }
                 if status.usable_port().is_none() || status.instance != self.core.instance {
                     self.metrics.stop();
                 }
@@ -698,12 +711,13 @@ impl JetClash {
             Event::RuleImpact(ticket, result) => self.inspect.stage_impact(ticket, result),
             Event::Providers(rows) => self.providers = rows,
             Event::ProviderProgress {
+                ticket,
                 rules,
                 done,
                 total,
                 failed,
             } => {
-                self.provider_jobs[usize::from(rules)].record(done, total, failed);
+                self.provider_jobs[usize::from(rules)].record(ticket, done, total, failed);
             }
             Event::Logs(records) => {
                 // Also fence batches queued before the worker saw Pause.
@@ -758,12 +772,7 @@ impl JetClash {
                     .join("\n\n");
                 self.show_text(t("网络接口", "Network interfaces").into(), text, w, cx);
             }
-            Event::Service(diagnostic) => self.show_text(
-                t("系统服务", "Service").into(),
-                service::diagnostic_text(diagnostic),
-                w,
-                cx,
-            ),
+            Event::TunService(action, status) => self.tun_service.record(action, status),
             Event::Detail(title, body) => self.show_text(localized(&title), body, w, cx),
             Event::Yaml(title, body) => self.show_text(title, body, w, cx),
             Event::Dashboard(url) => cx.open_url(&url),
@@ -798,11 +807,14 @@ impl JetClash {
             Event::Notice(value) => self.notify(value, false, cx),
             Event::Error(value) => self.notify(value, true, cx),
             Event::Done(ticket, outcome) => {
+                if self.finish_tun_service(ticket, outcome.is_ok(), w, cx) {
+                    self.revision = self.revision.wrapping_add(1);
+                    return true;
+                }
                 if self.switch_done(ticket, &outcome, w, cx) {
                     self.revision = self.revision.wrapping_add(1);
                     return true;
                 }
-                self.finish_consent(ticket, w, cx);
                 if self.inspect.rule_download_done(ticket, &outcome)
                     || self.finish_impact(ticket, &outcome, w, cx)
                 {

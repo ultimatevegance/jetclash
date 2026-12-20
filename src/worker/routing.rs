@@ -107,6 +107,9 @@ impl Worker {
         self.revoke_impact();
         self.cancel_core_requests();
         for (_, ticket) in std::mem::take(&mut self.provider_tickets) {
+            if ticket == 0 {
+                continue;
+            }
             self.done(
                 ticket,
                 Err(anyhow!("路由已改变 · Provider update cancelled")),
@@ -131,8 +134,13 @@ impl Worker {
                 "内核异常退出，请手动确认系统代理设置 · Check system proxy settings".into(),
             ));
         }
-        if !self.last_status.service
+        // A crashed tunnel needs a new explicit request. Do not reinterpret
+        // a missing adapter report or an active lease as an ordinary crash.
+        if !self.last_status.tun
+            && !self.last_status.tun_unknown
             && !self.last_status.control_unavailable
+            && !current.tun_unknown
+            && !current.control_unavailable
             && !current.system
             && !current.recovery
             && self.state.preferences.auto_restart
@@ -149,7 +157,6 @@ impl Worker {
     }
     pub(super) fn reloaded(&mut self) {
         self.last_adapter = Instant::now();
-        self.last_service = Instant::now();
         let status = self.runtime.status();
         if status.control_unavailable {
             self.publish_status(status);
@@ -436,6 +443,8 @@ impl Worker {
                 );
             }
             self.schedule();
+            #[cfg(any(target_os = "macos", windows))]
+            self.schedule_providers();
         }
         if let Some(at) = self.retry
             && at <= Instant::now()
@@ -445,6 +454,8 @@ impl Worker {
             // application may have changed it during backoff. Never reclaim it.
             if !self.state.preferences.auto_restart
                 || self.last_status.running
+                || self.last_status.tun_unknown
+                || self.last_status.control_unavailable
                 || self.last_status.system
                 || self.last_status.recovery
             {
@@ -464,26 +475,11 @@ impl Worker {
             return;
         }
         let status = self.last_status.clone();
-        let check_service = status.service && self.last_service.elapsed() >= Duration::from_secs(2);
-        if check_service {
-            self.last_service = Instant::now();
-        }
-        let health = if check_service {
-            self.runtime.poll_service()
-        } else if !status.service {
-            self.runtime.check_alive()
-        } else {
-            Ok(())
-        };
-        if let Err(err) = health {
+        if let Err(err) = self.runtime.check_alive() {
             if !status.tun_unknown || !self.runtime.status().running {
                 self.done(0, Err(err));
             }
             self.refresh_status();
-            return;
-        }
-        if check_service && self.runtime.status().instance != status.instance {
-            self.reloaded();
             return;
         }
         if status.control_unavailable {
@@ -493,7 +489,8 @@ impl Worker {
             self.recheck_forwards(instance);
         }
         let interval = if self.low_activity() { 30 } else { 5 };
-        if self.last_adapter.elapsed() >= Duration::from_secs(interval) {
+        let monitored = cfg!(any(target_os = "macos", target_os = "linux", windows)) && status.tun;
+        if !monitored && self.last_adapter.elapsed() >= Duration::from_secs(interval) {
             self.last_adapter = Instant::now();
             self.controller_read(Kind::Adapter);
         }

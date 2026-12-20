@@ -164,7 +164,7 @@ impl ModeChange {
         plan.net.mode = self.mode;
         plan.global_visited |= self.mode == Mode::Global || self.previous == Mode::Global;
         if let Some((_, target)) = &self.initial {
-            // Service recovery must replay the new route, not a stale DIRECT.
+            // Recovery must replay the new route, not a stale DIRECT.
             plan.selected.insert("GLOBAL".into(), target.clone());
             plan.global_snapshot_only = true;
         }
@@ -330,40 +330,11 @@ impl Mihomo {
         rollback: impl FnOnce(&Controller) -> Result<()>,
     ) -> Result<()> {
         let live = self.live.as_mut().context("Missing live core")?;
-        #[cfg(unix)]
-        if let Process::Service(session) = &live.process {
-            use service::Outcome;
-            let outcome = service::change_route(
-                || session.confirm_core(),
-                || apply(&live.api),
-                save,
-                || rollback(&live.api),
-            );
-            return match outcome {
-                Outcome::Rejected(error) => {
-                    live.control = Control::Recheck;
-                    live.tun = None;
-                    Err(error)
-                }
-                Outcome::Restored(error) => Err(error),
-                Outcome::Uncertain(error) => Err(self.failed_service(error)),
-                Outcome::Committed => {
-                    // The disk write is final. If the service changed during
-                    // it, publish the saved choice but suspend controller use
-                    // until the watchdog verifies and replays that choice.
-                    if session.confirm_core().is_err() {
-                        live.control = Control::Recheck;
-                        live.tun = None;
-                    }
-                    Ok(())
-                }
-            };
-        }
         if routing
             && let Some(server) = &mut live.forwards.server
             && let Err(error) = server.suspend()
         {
-            return Err(error.context(self.recovery_failure(anyhow::anyhow!("Forwarding stopped"))));
+            return Err(self.recovery_failure(error, anyhow::anyhow!("Forwarding stopped")));
         }
         if let Err(error) = apply(&live.api).and_then(|()| save()) {
             let recovery = rollback(&live.api).and_then(|()| {
@@ -388,7 +359,7 @@ impl Mihomo {
                 Ok(())
             });
             if let Err(recovery) = recovery {
-                return Err(error.context(self.recovery_failure(recovery)));
+                return Err(self.recovery_failure(error, recovery));
             }
             live.activate();
             return Err(error);

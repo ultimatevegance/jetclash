@@ -68,7 +68,6 @@ pub enum Probe {
     Via(TestPath, Diagnostic),
     Interfaces,
     System,
-    Service,
     CoreRelease,
     HostProxy,
 }
@@ -137,16 +136,16 @@ pub enum Command {
         expected: Box<CoreTarget>,
         progress: CoreProgress,
     },
-    /// Explicit user request for the previous normal-mode stable engine.
+    /// Explicit user request for the previous stable engine.
     RollbackCore(Box<CoreTarget>),
     /// Discard a broken local selection while the normal core is stopped.
     ResetCore(Box<CoreTarget>),
     Reactivate,
-    #[cfg(unix)]
-    ExclusiveConfirmed(Arc<State>, bool),
     Mode(Mode),
     LogLevel(String),
     System(bool),
+    /// None only inspects our own helper. No registration action is implicit.
+    TunService(Option<jetclash_tun::Action>),
     Tun {
         enabled: bool,
         snapshot: Arc<State>,
@@ -230,7 +229,7 @@ pub enum Command {
 pub enum Event {
     State(Arc<State>),
     Core(CoreStatus),
-    /// Normal-mode selection, independent of the running exclusive service.
+    /// The persisted selection may differ from the running version.
     CoreUpdateStatus(Option<update::Status>),
     CoreAvailable(String),
     CoreCurrent(String),
@@ -248,6 +247,7 @@ pub enum Event {
     ImpactExpired,
     Providers(Arc<Vec<Provider>>),
     ProviderProgress {
+        ticket: u64,
         rules: bool,
         done: usize,
         total: usize,
@@ -264,7 +264,7 @@ pub enum Event {
     Media(Vec<Check>),
     Sites(Vec<(String, Result<u64, String>)>),
     Interfaces(Vec<Interface>),
-    Service(jetclash_service::Diagnostic),
+    TunService(Option<jetclash_tun::Action>, jetclash_tun::Status),
     Detail(String, String),
     Yaml(String, String),
     Dashboard(String),
@@ -292,6 +292,8 @@ enum Output {
     Backup(bool, vault::Response),
     ScheduledBackup(Snapshot),
     ProvidersUpdated(bool, usize, Vec<String>),
+    #[cfg(any(target_os = "macos", windows))]
+    ProviderSnapshots(Box<crate::runtime::ProviderTransfers>, usize, Vec<String>),
     Refresh,
     Nothing,
 }
@@ -318,6 +320,7 @@ enum Kind {
     StartupCheck,
     CoreCheck,
     CoreDownload,
+    TunService,
     Read,
 }
 impl Kind {
@@ -462,7 +465,6 @@ pub struct Worker {
     sample_anchor: Instant,
     last_groups: Instant,
     last_adapter: Instant,
-    last_service: Instant,
     last_guard: Instant,
     last_delay: Instant,
     last_schedule: Instant,
@@ -571,7 +573,6 @@ impl Worker {
             sample_anchor: time,
             last_groups: time,
             last_adapter: time,
-            last_service: time,
             last_guard: time,
             last_delay: time,
             last_schedule: time,
@@ -600,10 +601,11 @@ impl Worker {
         }
     }
     fn done(&mut self, ticket: u64, result: Result<()>) {
-        let output = result.map_err(|e| scrub(&format!("{e:#}")));
-        if let Err(reason) = &output {
-            self.log(Level::Error, reason);
-        }
+        let output = result.map_err(|e| {
+            let reason = scrub(&format!("{e:#}"));
+            self.log(Level::Error, &reason);
+            Mihomo::cleanup_warning(&e).unwrap_or(reason)
+        });
         if ticket != 0 {
             self.emit(Event::Done(ticket, output));
         } else if let Err(err) = output {
@@ -746,7 +748,7 @@ impl Worker {
         self.transfers.store(true, Ordering::Release);
         self.monitor.close();
         self.pool.close();
-        if let Err(err) = self.runtime.stop() {
+        if let Err(err) = self.runtime.shutdown() {
             self.log(Level::Error, &format!("Shutdown: {err}"));
         }
         self.flush_logs();
@@ -784,22 +786,6 @@ impl Worker {
                     self.start()?;
                 }
             }
-            #[cfg(unix)]
-            ExclusiveConfirmed(confirmed, tun) => {
-                ensure!(
-                    Arc::ptr_eq(&confirmed, &self.state),
-                    "设置已更改，请重新确认 · State changed; confirm again"
-                );
-                let status = self.runtime.status();
-                ensure!(
-                    !status.running && !status.system && !status.recovery,
-                    "请先停止本地内核并恢复系统代理 · Stop the local core and restore the system proxy first"
-                );
-                self.retry = None;
-                self.runtime
-                    .start_exclusive_after_confirmation(&self.state, tun)?;
-                self.reloaded();
-            }
             System(enabled) => {
                 self.retry = None;
                 if enabled && !self.runtime.status().running {
@@ -812,6 +798,7 @@ impl Worker {
                 }
                 self.route_changed();
             }
+            TunService(action) => return self.manage_tun_service(ticket, action),
             Tun {
                 enabled,
                 snapshot,
@@ -1004,6 +991,38 @@ impl Worker {
         self.commit_checked(next, reload, change, None, || Ok(()))
     }
 
+    fn ensure_tun_idle(&self) -> Result<()> {
+        ensure!(
+            !self
+                .active
+                .iter()
+                .any(|(kind, _)| *kind == Kind::TunService),
+            "请等待 TUN 服务操作完成。 · Wait for the TUN service operation to finish."
+        );
+        Ok(())
+    }
+
+    fn manage_tun_service(
+        &mut self,
+        ticket: u64,
+        action: Option<jetclash_tun::Action>,
+    ) -> Result<Dispatch> {
+        self.ensure_tun_idle()?;
+        if action.is_some() {
+            let core = self.runtime.status();
+            ensure!(
+                !core.tun && !core.tun_unknown && !core.control_unavailable,
+                "请先关闭 TUN 再管理服务。 · Turn off TUN before managing the service."
+            );
+        }
+        // OS authorization may take as long as the user needs. Continue to
+        // service the controller, guard and stop requests during the prompt.
+        self.submit(ticket, Kind::TunService, move || {
+            let status = action.map_or_else(jetclash_tun::status, jetclash_tun::manage);
+            Ok(Output::Event(Event::TunService(action, status)))
+        })
+    }
+
     fn set_tun(
         &mut self,
         enabled: bool,
@@ -1014,39 +1033,31 @@ impl Worker {
             Arc::ptr_eq(snapshot, &self.state) && *expected == self.runtime.status(),
             "设置已更改，请重新确认 · State changed; confirm again"
         );
+        if enabled {
+            self.ensure_tun_idle()?;
+        }
         self.retry = None;
-        if expected.running {
+        // Turning off an owned local adapter must be possible even when the
+        // controller has already been quarantined or the device was lost.
+        if expected.running && enabled {
             self.runtime.check_alive()?;
         }
-        #[cfg(unix)]
-        if expected.service {
-            let result = self.runtime.set_service_tun(&self.state, enabled);
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let result = self.runtime.set_managed_tun(&self.state, enabled);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        let result = {
+            ensure!(
+                !enabled,
+                "此系统不支持 TUN 服务。请使用系统代理。 · TUN service is unavailable on this system. Use the system proxy."
+            );
+            self.runtime.revoke_unmanaged_tun()
+        };
+        // The saved profile and automatic restart must remain ordinary.
+        // A failed preflight does not invalidate existing connections.
+        if self.runtime.status() != *expected {
             self.reloaded();
-            return result;
         }
-
-        let mut next = (*self.state).clone();
-        next.network.tun = enabled;
-        if expected.running {
-            self.commit(next, true, false)?;
-        } else if enabled {
-            // The overview switch promises an active adapter. A saved
-            // preference alone cannot satisfy it, even on a stopped core.
-            self.runtime.start(&next)?;
-            if let Err(error) = self.store.save(&next) {
-                self.runtime
-                    .stop()
-                    .context("无法停止内核 · Could not stop the core")?;
-                return Err(error);
-            }
-            self.publish(next);
-            self.reloaded();
-        } else {
-            // Always allow revoking a saved request, including when a bad
-            // engine selection or invalid profile prevents normal startup.
-            self.commit(next, false, false)?;
-        }
-        Ok(())
+        result
     }
 
     fn commit_checked(

@@ -17,12 +17,23 @@ use std::{
 const SWITCH: &str = "--jetclash-core-supervisor";
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(target_os = "macos")]
+mod darwin;
+#[cfg(target_os = "macos")]
+pub(crate) use darwin::ordinary_idle;
+#[cfg(target_os = "linux")]
+mod tunnel;
+#[cfg(target_os = "linux")]
+pub(crate) use tunnel::DEVICE_FD;
+
 /// Stop through the private lifetime channel or job, never by process ID.
 pub struct Managed {
     supervisor: Child,
     lifetime: Option<platform::Lifetime>,
     #[cfg(windows)]
     engine: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(target_os = "macos")]
+    exit: darwin::Exit,
     engine_id: u32,
 }
 
@@ -35,7 +46,21 @@ impl Managed {
         log::pipes(&mut self.supervisor)
     }
 
+    /// The lease monitor may revoke this particular supervisor while the
+    /// control worker is waiting for a configuration reload. No PID lookup.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn tunnel_lifetime(&self) -> Result<std::os::unix::net::UnixStream> {
+        Ok(self
+            .lifetime
+            .as_ref()
+            .context("Missing supervisor channel")?
+            .try_clone()?)
+    }
+
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        #[cfg(target_os = "macos")]
+        let status = self.exit.wait(&mut self.supervisor, false)?;
+        #[cfg(not(target_os = "macos"))]
         let status = self.supervisor.try_wait()?;
         #[cfg(windows)]
         if status.is_some()
@@ -58,6 +83,9 @@ impl Managed {
             Ok(false) => anyhow::bail!("Supervisor rejected runtime configuration identity"),
             Err(error) => {
                 // A late reply must never acknowledge a subsequent rollback.
+                // A managed TUN session also holds a copy of this endpoint.
+                // Revocation must affect every copy before retrying Stop.
+                let _ = channel.shutdown(std::net::Shutdown::Both);
                 drop(self.lifetime.take());
                 Err(error.context("Lost supervisor configuration acknowledgement"))
             }
@@ -66,6 +94,11 @@ impl Managed {
 
     pub fn stop(&mut self) -> Result<()> {
         drop(self.lifetime.take());
+        #[cfg(target_os = "macos")]
+        self.exit
+            .wait(&mut self.supervisor, true)?
+            .context("Core exit unconfirmed")?;
+        #[cfg(not(target_os = "macos"))]
         self.supervisor.wait()?;
         // Job closure can terminate the supervisor before Mihomo releases its
         // listeners. Keep the wait handle on failure so Stop can be retried.
@@ -99,6 +132,7 @@ fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        crate::runtime::startup::require_desktop_user()?;
         // SAFETY: these process-identity queries have no preconditions.
         let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
         ensure!(
@@ -133,8 +167,17 @@ pub fn libtest_entry() -> Result<()> {
     }
 }
 
-/// Called after Plan::write. The validator and elevated service remain separate.
+/// Called after publishing the runtime file for the ordinary user process.
 pub fn spawn(bin: &Path, dir: &Path) -> Result<Managed> {
+    platform::start(supervisor(bin, dir)?)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_tun(bin: &Path, dir: &Path, device: std::os::fd::OwnedFd) -> Result<Managed> {
+    platform::start_with_device(supervisor(bin, dir)?, Some(device))
+}
+
+fn supervisor(bin: &Path, dir: &Path) -> Result<Command> {
     let mut supervisor = Command::new(env::current_exe()?);
     let root = if LIBTEST.get().is_some() {
         let scratch = dir.parent().context("Missing test directory")?;
@@ -150,7 +193,7 @@ pub fn spawn(bin: &Path, dir: &Path) -> Result<Managed> {
         "Unexpected managed engine location"
     );
     supervisor.stdout(Stdio::piped()).stderr(Stdio::piped());
-    platform::start(supervisor)
+    Ok(supervisor)
 }
 
 /// Call before normal CLI parsing, app locking or starting any worker threads.
@@ -178,6 +221,8 @@ mod cleanup_tests;
 #[cfg(unix)]
 mod platform {
     use super::*;
+    #[cfg(any(not(target_os = "macos"), test))]
+    use std::os::unix::process::CommandExt;
     use std::{
         fs::File,
         io::{Read, Write},
@@ -186,7 +231,6 @@ mod platform {
             unix::{
                 fs::{MetadataExt, OpenOptionsExt},
                 net::UnixStream,
-                process::CommandExt,
             },
         },
         sync::atomic::{AtomicBool, Ordering},
@@ -350,11 +394,19 @@ mod platform {
         STOP.store(true, Ordering::Relaxed);
     }
 
-    pub(super) fn start(mut cmd: Command) -> Result<Managed> {
+    pub(super) fn start(cmd: Command) -> Result<Managed> {
+        start_with_device(cmd, None)
+    }
+
+    pub(super) fn start_with_device(mut cmd: Command, device: Option<OwnedFd>) -> Result<Managed> {
         let (app, helper) = UnixStream::pair()?;
         app.set_read_timeout(Some(START_TIMEOUT))?;
         // Separate the supervisor/core from the terminal's foreground group.
-        cmd.process_group(0).stdin(OwnedFd::from(helper));
+        #[cfg(target_os = "macos")]
+        darwin::isolate(&mut cmd)?;
+        #[cfg(not(target_os = "macos"))]
+        cmd.process_group(0);
+        cmd.stdin(OwnedFd::from(helper));
         let supervisor = cmd.spawn()?;
         drop(cmd);
         // Install ownership before fallible I/O so a rejected handshake closes
@@ -363,7 +415,24 @@ mod platform {
             supervisor,
             lifetime: Some(app),
             engine_id: 0,
+            #[cfg(target_os = "macos")]
+            exit: Default::default(),
         };
+        #[cfg(target_os = "linux")]
+        tunnel::send(
+            managed
+                .lifetime
+                .as_ref()
+                .context("Missing supervisor channel")?,
+            device,
+        )?;
+        #[cfg(not(target_os = "linux"))]
+        ensure!(device.is_none(), "No device support on this platform");
+        #[cfg(target_os = "macos")]
+        managed.exit.arm(
+            managed.supervisor.id(),
+            managed.lifetime.as_mut().context("Missing launch gate")?,
+        )?;
         let mut id = [0; 4];
         managed
             .lifetime
@@ -372,6 +441,11 @@ mod platform {
             .read_exact(&mut id)
             .context("Core supervisor failed to start")?;
         managed.engine_id = u32::from_ne_bytes(id);
+        #[cfg(target_os = "macos")]
+        ensure!(
+            managed.exit.matches(managed.engine_id),
+            "Unexpected supervised process"
+        );
         Ok(managed)
     }
 
@@ -476,6 +550,13 @@ mod platform {
         let (mut cmd, config) = engine_command()?;
         let dir = cmd.get_current_dir().context("Missing runtime directory")?;
         let launch = LaunchFile::pin(dir, config)?;
+        #[cfg(target_os = "macos")]
+        darwin::gate(&mut cmd, &control)?;
+        #[cfg(target_os = "linux")]
+        if let Some(device) = tunnel::receive(&control)? {
+            crate::runtime::update::verify_bundle(Path::new(cmd.get_program()))?;
+            tunnel::attach(&mut cmd, device)?;
+        }
         #[cfg(target_os = "linux")]
         // SAFETY: the post-fork closure only uses async-signal-safe system
         // calls. Recheck the parent after arming to cover death during fork.
@@ -491,7 +572,7 @@ mod platform {
                 Ok(())
             });
         }
-        supervise(control, &mut cmd, launch)
+        supervise(control, cmd, launch)
     }
 
     fn readable(control: &UnixStream, timeout_ms: i32) -> io::Result<bool> {
@@ -546,20 +627,24 @@ mod platform {
 
     fn supervise(
         mut control: UnixStream,
-        cmd: &mut Command,
+        mut cmd: Command,
         mut launch: Option<LaunchFile>,
     ) -> Result<()> {
         ensure!(!readable(&control, 0)?, "Supervisor parent disconnected");
         control.set_write_timeout(Some(IO_TIMEOUT))?;
+        let dir = cmd
+            .get_current_dir()
+            .context("Missing runtime directory")?
+            .to_owned();
         let mut child = cmd.spawn().context("Failed to start bundled engine")?;
+        drop(cmd); // release the supervisor's last copy of the device after exec
         let result = (|| -> Result<()> {
             control.write_all(&child.id().to_ne_bytes())?;
-            let dir = cmd.get_current_dir().context("Missing runtime directory")?;
             loop {
                 let input = readable(&control, 250)?;
                 if STOP.load(Ordering::Relaxed)
                     || child.try_wait()?.is_some()
-                    || (input && !receive(&mut control, dir, &mut launch)?)
+                    || (input && !receive(&mut control, &dir, &mut launch)?)
                 {
                     break;
                 }
@@ -567,8 +652,8 @@ mod platform {
             Ok(())
         })();
         stop_owned(&mut child)?;
-        if let (Some(launch), Some(dir)) = (launch, cmd.get_current_dir()) {
-            let _ = launch.retire(dir);
+        if let Some(launch) = launch {
+            let _ = launch.retire(&dir);
         }
         result
     }
@@ -610,8 +695,70 @@ mod platform {
         #[test]
         fn synthetic_core() {
             if env::var_os("JETCLASH_TEST_SLEEPER").is_some() {
+                #[cfg(target_os = "macos")]
+                {
+                    if env::var_os("JETCLASH_TEST_IGNORE_TERM").is_some() {
+                        // SAFETY: this subprocess is a bounded test fixture.
+                        unsafe {
+                            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                        }
+                    }
+                    if env::var_os("JETCLASH_TEST_GATE").is_some() {
+                        fs::write("ready", b"ready").unwrap();
+                    }
+                }
                 thread::sleep(Duration::from_secs(6));
             }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn gated_supervisor() -> Result<()> {
+            if env::var_os("JETCLASH_TEST_GATE").is_none() {
+                return Ok(());
+            }
+            let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+            let mut cmd = fixture(&env::current_dir()?);
+            darwin::gate(&mut cmd, &control)?;
+            supervise(control, cmd, None)
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn supervisor_death_requires_an_independent_exit_event() -> Result<()> {
+            use std::os::unix::process::ExitStatusExt;
+            for force in [false, true] {
+                let dir = tempfile::tempdir()?;
+                let mut cmd = Command::new(env::current_exe()?);
+                cmd.args(["--exact", "watchdog::platform::tests::gated_supervisor"])
+                    .env("JETCLASH_TEST_GATE", "1")
+                    .current_dir(dir.path())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                if force {
+                    cmd.env("JETCLASH_TEST_IGNORE_TERM", "1");
+                }
+                let mut managed = start(cmd)?;
+                let until = Instant::now() + START_TIMEOUT;
+                while !dir.path().join("ready").is_file() {
+                    ensure!(Instant::now() < until && managed.try_wait()?.is_none());
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(ordinary_idle(dir.path()).is_err());
+                managed.supervisor.kill()?;
+                if force {
+                    managed.stop()?;
+                } else {
+                    while managed.try_wait()?.is_none() {
+                        ensure!(Instant::now() < until);
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                assert_eq!(managed.try_wait()?.unwrap().signal(), Some(libc::SIGKILL));
+                ordinary_idle(dir.path())?;
+                managed.stop()?;
+            }
+            Ok(())
         }
 
         fn fixture(dir: &Path) -> Command {
@@ -630,8 +777,8 @@ mod platform {
             let scratch = tempfile::tempdir()?;
             let (mut app, helper) = UnixStream::pair()?;
             app.set_read_timeout(Some(START_TIMEOUT))?;
-            let mut cmd = fixture(scratch.path());
-            let worker = thread::spawn(move || supervise(helper, &mut cmd, None));
+            let cmd = fixture(scratch.path());
+            let worker = thread::spawn(move || supervise(helper, cmd, None));
             let mut id = [0; 4];
             app.read_exact(&mut id)?;
             assert_ne!(u32::from_ne_bytes(id), 0);
@@ -652,8 +799,8 @@ mod platform {
             let pinned = LaunchFile::pin(&dir, fs::symlink_metadata(&path)?)?;
             let (mut app, helper) = UnixStream::pair()?;
             app.set_read_timeout(Some(START_TIMEOUT))?;
-            let mut cmd = fixture(&dir);
-            let worker = thread::spawn(move || supervise(helper, &mut cmd, pinned));
+            let cmd = fixture(&dir);
+            let worker = thread::spawn(move || supervise(helper, cmd, pinned));
             app.read_exact(&mut [0; 4])?;
             let next = tempfile::NamedTempFile::new_in(&dir)?.persist(&path)?;
             assert!(exchange(&mut app, &receipt(&next.metadata()?)?)?);
@@ -696,7 +843,7 @@ mod platform {
             let scratch = tempfile::tempdir()?;
             let (app, helper) = UnixStream::pair()?;
             drop(app);
-            assert!(supervise(helper, &mut fixture(scratch.path()), None).is_err());
+            assert!(supervise(helper, fixture(scratch.path()), None).is_err());
             Ok(())
         }
     }

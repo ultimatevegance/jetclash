@@ -78,7 +78,7 @@ fn slot_path(dir: &Path, slot: u8) -> PathBuf {
 
 // Payload pins from scripts/prepare-engines.py. A signed macOS package
 // binds the upstream digest to the re-signed bytes at build time.
-pub(super) fn verify_bundle(path: &Path) -> Result<()> {
+pub(crate) fn verify_bundle(path: &Path) -> Result<()> {
     let upstream = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "24601096e9fbee0c4917c5deb78b998c255308bce107727f65f7f92034e8e071",
         ("macos", "x86_64") => "550d3e66540dc99b2344633fab65132e4546aad5b3dde4f687db672c611a4a3e",
@@ -464,7 +464,7 @@ mod tests {
         core.start(&state)?;
         let before = core.status();
         assert_eq!(before.version, BUNDLED);
-        assert!(!before.system && !before.tun && !before.service);
+        assert!(!before.system && !before.tun && before.pid.is_some());
 
         // A candidate which starts but cannot be committed must leave the old
         // authenticated controller reachable and never become the next default.
@@ -492,7 +492,7 @@ mod tests {
             (after.mixed, after.controller),
             (before.mixed, before.controller)
         );
-        assert!(!after.system && !after.tun && !after.service);
+        assert!(!after.system && !after.tun && after.pid.is_some());
         assert_eq!(core.api()?.config()?.mixed_port, before.mixed);
         assert!(core.api()?.rules()?.len() >= 8);
         assert!(

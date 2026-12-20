@@ -37,6 +37,10 @@ fn address(v: &Value) -> Option<&str> {
 }
 
 fn mapping(s: &str) -> Option<Map<String, Value>> {
+    decode_mapping(s, false)
+}
+
+fn decode_mapping(s: &str, proxy_edits: bool) -> Option<Map<String, Value>> {
     let options = serde_saphyr::options! {
         budget: serde_saphyr::budget! {
             max_depth: 64, max_documents: 1, max_nodes: 300_000,
@@ -44,7 +48,12 @@ fn mapping(s: &str) -> Option<Map<String, Value>> {
             max_recorded_anchor_bytes: MAX_PROFILE as usize,
         },
     };
-    match serde_saphyr::from_str_with_options(s.trim_start_matches('\u{feff}'), options).ok()? {
+    let decode = if proxy_edits {
+        jetclash_subscription::decode_proxy_edits_yaml
+    } else {
+        jetclash_subscription::decode_profile_yaml
+    };
+    match decode(s.trim_start_matches('\u{feff}'), options).ok()? {
         Value::Object(map) => Some(map),
         _ => None,
     }
@@ -422,7 +431,7 @@ impl Catalog<'_> {
                 .lines()
                 .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
             {
-                let Some(mut map) = mapping(raw) else {
+                let Some(mut map) = decode_mapping(raw, kind == "proxies") else {
                     report.warn("无法解析部分 YAML 增强，已跳过。");
                     continue;
                 };
@@ -984,14 +993,19 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
     }
     n.tun_stack = "gvisor".into();
     if let Some(tun) = c["tun"].as_object() {
-        if let Some(stack @ ("mixed" | "system" | "gvisor")) = tun.get("stack").and_then(text) {
-            n.tun_stack = stack.into();
+        if let Some(stack) = tun.get("stack") {
+            if let Some(stack) = stack.as_str().and_then(jetclash_tun::stack_name) {
+                n.tun_stack = stack.into();
+            } else {
+                report.warn("原 TUN 协议栈不受支持，已改为 gVisor。启用前请检查网卡设置。");
+            }
         }
         let mut safe = tun.clone();
         safe.retain(|k, _| {
             matches!(
                 k.as_str(),
                 "device"
+                    | "dns-mode"
                     | "dns-hijack"
                     | "auto-route"
                     | "auto-redirect"
@@ -1020,8 +1034,20 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
                     | "route-exclude-address-set"
             )
         });
+        if let Some(Value::String(mode)) = safe.get_mut("dns-mode")
+            && matches!(
+                mode.to_ascii_lowercase().as_str(),
+                "disabled" | "native" | "hijack"
+            )
+        {
+            mode.make_ascii_lowercase();
+        }
         if !safe.is_empty() {
             n.tun_yaml = yaml(&safe)?;
+            #[cfg(any(target_os = "macos", windows))]
+            if crate::runtime::config::tun_options(n).is_err() {
+                report.warn("已保留不兼容的 TUN 设置。请在虚拟网卡配置中确认替换后再开启。");
+            }
         }
     }
     dns(data, n, report)
@@ -1091,6 +1117,42 @@ mod tests {
             dns:Some("dns: {enable: true, listen: '0.0.0.0:53', nameserver: [1.1.1.1]}\nhosts: {example.invalid: 127.0.0.1}\n".into()),
             files,
         }
+    }
+
+    #[test]
+    fn sanitizing_profiles_and_edits_preserves_mihomo_scalars() -> Result<()> {
+        let mut data = fixture();
+        data.files.insert("R1.yaml".into(),
+            "secret: removed\nfind-process-mode: off\nproxies: [{name: NO, type: http, username: 0123, password: '0123'}]\n".into());
+        data.files.insert(
+            "Merge.yaml".into(),
+            "allow-lan: true\nglobal-ua: TRUE\ndns: {fake-ip-filter: [0123, TRUE]}\n".into(),
+        );
+        data.files.insert(
+            "p1.yaml".into(),
+            "unrelated: ignored\nappend: [{name: on, type: vless, reality-opts: {short-id: 0007}}]"
+                .into(),
+        );
+        data.dns = Some("fake-ip-filter: [0123, TRUE, off]\nlisten: '127.0.0.1:1234'".into());
+        let (state, _) = convert(data)?;
+        let profile = state.active();
+        let doc = mapping(&profile.yaml).unwrap();
+        assert!(!doc.contains_key("secret"));
+        assert_eq!(doc["find-process-mode"], "off");
+        assert_eq!(doc["proxies"][0]["name"], "NO");
+        assert_eq!(doc["proxies"][0]["username"], 83);
+        assert_eq!(doc["proxies"][0]["password"], "0123");
+        let global = mapping(&state.global.merge).unwrap();
+        assert_eq!(global["global-ua"], "TRUE");
+        assert_eq!(global["dns"]["fake-ip-filter"], json!(["0123", "TRUE"]));
+        let edits = decode_mapping(&profile.enhancement.proxies, true).unwrap();
+        assert_eq!(edits["append"][0]["reality-opts"]["short-id"], "0007");
+        assert_eq!(edits["append"][0]["name"], "on");
+        assert_eq!(
+            mapping(&state.network.dns_yaml).unwrap()["fake-ip-filter"],
+            json!(["0123", "TRUE", "off"])
+        );
+        Ok(())
     }
 
     #[test]
@@ -1232,6 +1294,49 @@ mod tests {
             let network = State::decode(&state.encode()?)?.network;
             assert_eq!(network.bypass, "*.corp.example");
             assert_eq!(network.use_default_bypass, value.unwrap_or(true));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migrated_tun_preserves_the_selected_stack_and_dns_without_granting_consent() -> Result<()> {
+        for stack in ["MiXeD", "gVisor", "SYSTEM", "MIPS"] {
+            for mode in ["", "Native", "HIJACK", "disabled"] {
+                let mut input = fixture();
+                input.clash["tun"] = json!({
+                    "enable": true, "file-descriptor": 47, "stack": stack, "dns-mode": mode,
+                    "dns-hijack": [], "auto-route": true, "strict-route": true,
+                    "auto-detect-interface": false, "route-exclude-address": ["192.0.2.0/24"]
+                });
+                let (state, warnings) = convert(input)?;
+                let n = State::decode(&state.encode()?)?.network;
+                assert!(!n.tun);
+                assert_eq!(n.tun_stack, stack.to_ascii_lowercase());
+                let body = mapping(&n.tun_yaml).unwrap();
+                assert_eq!(body["dns-mode"], mode.to_ascii_lowercase());
+                assert_eq!(body["dns-hijack"], json!([]));
+                assert_eq!(body["route-exclude-address"], json!(["192.0.2.0/24"]));
+                assert_eq!(body["auto-detect-interface"], false);
+                assert_eq!(body["strict-route"], true);
+                assert!(!body.contains_key("enable") && !body.contains_key("file-descriptor"));
+                assert!(
+                    !warnings
+                        .iter()
+                        .any(|s| s.contains("不兼容的 TUN") || s.contains("TUN 协议栈"))
+                );
+            }
+        }
+        let mut input = fixture();
+        input.clash["tun"] = json!({"stack":"private-stack", "dns-mode":"private-mode"});
+        let (state, warnings) = convert(input)?;
+        assert!(!state.network.tun);
+        assert_eq!(state.network.tun_stack, "gvisor");
+        assert!(warnings.iter().any(|s| s.contains("TUN 协议栈")));
+        assert!(!warnings.iter().any(|s| s.contains("private-")));
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            assert!(warnings.iter().any(|s| s.contains("不兼容的 TUN")));
+            assert!(crate::runtime::config::tun_options(&state.network).is_err());
         }
         Ok(())
     }

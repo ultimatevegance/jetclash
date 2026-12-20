@@ -129,7 +129,7 @@ fn actual_proxy_controller_selection_and_shutdown() -> Result<()> {
     let mut core = Mihomo::new(root.path());
     core.start(&s)?;
     let status = core.status();
-    assert!(status.running && !status.system && !status.tun && !status.service);
+    assert!(status.running && !status.system && !status.tun && status.pid.is_some());
     assert_ne!(status.controller, status.mixed);
     assert!(
         Controller::new(status.controller, "invalid")

@@ -563,6 +563,28 @@ pub(crate) fn inject(map: &mut Map<String, Value>, bindings: &[Binding]) -> Resu
     Ok(())
 }
 
+/// Only the validated snapshot crosses into the service. A user-controlled
+/// file path or a later on-disk replacement cannot change the approved set.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn inline_managed(config: &mut Value, bindings: &[Binding]) -> Result<()> {
+    for binding in bindings.iter().filter(|b| b.enabled) {
+        let snapshot = &binding.snapshot;
+        let provider = config
+            .get_mut("rule-providers")
+            .and_then(|providers| providers.get_mut(snapshot.provider()))
+            .context(INCOMPLETE)?;
+        ensure!(
+            provider["type"] == "file" && provider["path"] == snapshot.filename(),
+            INCOMPLETE
+        );
+        let payload = entries(snapshot.source(), &snapshot.raw.body).collect::<Result<Vec<_>>>()?;
+        ensure!(payload.len() == snapshot.count(), INCOMPLETE);
+        *provider = json!({"type":"inline", "format":"text", "behavior":snapshot.source().behavior.name(),
+            "payload":payload});
+    }
+    Ok(())
+}
+
 pub(crate) fn managed(name: &str) -> bool {
     name.strip_prefix("jetclash-")
         .and_then(|s| s.rsplit_once('-'))

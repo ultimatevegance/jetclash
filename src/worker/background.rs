@@ -81,7 +81,9 @@ impl Worker {
         }
         let cancelled = match kind {
             Kind::Update(_, false) => self.transfers.clone(),
-            Kind::Read | Kind::Backup | Kind::ScheduledBackup => self.stopped.clone(),
+            Kind::Read | Kind::Backup | Kind::ScheduledBackup | Kind::TunService => {
+                self.stopped.clone()
+            }
             Kind::Delays => self.cancel.clone(),
             Kind::Impact => self.impact_epoch.clone(),
             _ => self.route.clone(),
@@ -130,7 +132,12 @@ impl Worker {
         if let Some((id, flag)) = refresh {
             self.refresh_cancel.insert(id, flag);
         }
-        if kind.recurring() || matches!(kind, Kind::Update(..) | Kind::RetryImport | Kind::Delays) {
+        if kind.recurring()
+            || matches!(
+                kind,
+                Kind::Update(..) | Kind::RetryImport | Kind::Delays | Kind::TunService
+            )
+        {
             self.active.insert((kind, generation));
         }
         Ok(Dispatch::Deferred)
@@ -157,7 +164,7 @@ impl Worker {
         if let Kind::UpdateProviders(rules) = kind {
             // Route changes already completed this ticket. A new batch may
             // have started while the previous controller PUT was draining.
-            if self.provider_tickets.get(&rules) != Some(&ticket) {
+            if generation != self.generation || self.provider_tickets.get(&rules) != Some(&ticket) {
                 return;
             }
             self.provider_tickets.remove(&rules);
@@ -218,9 +225,19 @@ impl Worker {
         let result = result.and_then(|output| {
             match output {
                 Output::Adapter(instance, observed) => {
-                    self.runtime.observe_tun(instance, observed);
+                    if let Err(error) = self.runtime.observe_tun(instance, observed) {
+                        // This is an intentional safety stop, not a crash.
+                        self.retry = None;
+                        self.invalidate();
+                        return Err(error);
+                    }
                 }
                 Output::Event(mut event) => {
+                    #[cfg(any(target_os = "macos", windows))]
+                    if let Event::Providers(rows) = &mut event {
+                        self.runtime
+                            .describe_providers(Arc::make_mut(rows).as_mut_slice());
+                    }
                     if let Event::Traffic(_, live) = &mut event
                         && self.watch == Watch::Home
                         && self.focused
@@ -252,7 +269,11 @@ impl Worker {
                 Output::Backup(cloud, response) => self.vault_response(cloud, response),
                 Output::ScheduledBackup(snapshot) => self.snapshot_created(snapshot),
                 Output::ProvidersUpdated(rules, total, failed) => {
-                    self.providers_updated(rules, total, failed)?;
+                    self.providers_updated(ticket, rules, total, failed)?;
+                }
+                #[cfg(any(target_os = "macos", windows))]
+                Output::ProviderSnapshots(batch, total, failed) => {
+                    self.publish_providers(ticket, *batch, total, failed)?
                 }
                 Output::Refresh => self.lists(true),
                 Output::Nothing => {}
@@ -262,6 +283,13 @@ impl Worker {
         if kind == Kind::StartupCheck {
             // Opt-in startup checks are best effort, including network failures.
             self.complete_batch_item(kind, true);
+            return;
+        }
+        if ticket == 0 && matches!(kind, Kind::UpdateProviders(_)) {
+            if let Err(error) = result {
+                self.log(Level::Warning, &scrub(&error.to_string()));
+            }
+            self.refresh_status();
             return;
         }
         if kind == Kind::Import
@@ -416,17 +444,12 @@ impl Worker {
                 }
                 Probe::Interfaces=>Event::Interfaces(checks::interfaces()?),
                 Probe::System=>{
-                    let execution = match (status.running, status.service) {
-                        (false, _) => "Stopped",
-                        (true, true) => "Exclusive service",
-                        (true, false) => "Local core",
-                    };
+                    let execution = if status.running { "Local core" } else { "Stopped" };
                     let text=format!("JetClash {}\n{}\nMihomo {}\nExecution mode: {}\nSystem proxy (JetClash lease active): {}  ·  Recovery needed: {}\nTUN (core report): {}\nMixed: {}  ·  Mode: {}\nProfiles: {}\nTime: {}",
                         env!("CARGO_PKG_VERSION"),checks::system_info(),status.version,execution,status.system,status.recovery,system_info_tun(&status),
                         status.mixed,state.network.mode.as_str(),state.profiles.len(),timestamp(now(),"%F %T"));
                     Event::Detail("系统信息 · System information".into(),text)
                 }
-                Probe::Service=>Event::Service(jetclash_service::diagnose()),
                 Probe::HostProxy=>{
                     let settings=SystemProxy::inspect()?;
                     let text=format!("{} \nHTTP / SOCKS: {}\nPAC: {}\nWPAD: {}\n{}",settings.service,settings.manual,settings.pac,settings.auto_discovery,settings.endpoints.join("\n"));

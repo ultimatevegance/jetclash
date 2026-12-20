@@ -167,6 +167,12 @@ static LOCK: Mutex<()> = Mutex::new(());
 static STARTED: AtomicBool = AtomicBool::new(false);
 const LIMIT: Duration = Duration::from_secs(30);
 
+/// Run this before resolving a user's home or accepting an import. The only
+/// processes permitted to hold network privileges are the dedicated helpers.
+pub fn require_desktop_user() -> Result<()> {
+    platform::ordinary_user()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Candidate {
     pub path: PathBuf,
@@ -471,7 +477,40 @@ mod platform {
                 PRIVILEGES
             );
         }
+        #[cfg(target_os = "linux")]
+        ensure!(
+            unprivileged_caps(&fs::read_to_string("/proc/self/status")?),
+            PRIVILEGES
+        );
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unprivileged_caps(status: &str) -> bool {
+        // File capabilities and ambient grants can give a non-root account
+        // network privileges. The bounding set alone grants no capabilities.
+        ["CapPrm:", "CapEff:", "CapAmb:"].iter().all(|key| {
+            let mut entries = status.lines().filter_map(|line| line.strip_prefix(key));
+            entries
+                .next()
+                .is_some_and(|s| u64::from_str_radix(s.trim(), 16) == Ok(0))
+                && entries.next().is_none()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_refuses_partial_or_privileged_capability_sets() {
+        let ordinary = "CapPrm:\t0000\nCapEff:\t0000\nCapBnd:\tffff\nCapAmb:\t0000\n";
+        assert!(unprivileged_caps(ordinary));
+        for field in ["CapPrm:", "CapEff:", "CapAmb:"] {
+            let valid = format!("{field}\t0000\n");
+            for replacement in ["", "invalid", "1000", "0000\nCapEff:\t0000"] {
+                assert!(!unprivileged_caps(
+                    &ordinary.replace(&valid, &format!("{field}\t{replacement}\n"))
+                ));
+            }
+        }
     }
 
     fn home() -> Result<PathBuf> {

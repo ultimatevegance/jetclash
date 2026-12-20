@@ -365,9 +365,10 @@ impl Worker {
             }
             Backup { cloud, action } => return self.backup(ticket, cloud, action),
             Restore(mut state) => {
+                let status = self.runtime.status();
                 ensure!(
-                    !self.runtime.status().service,
-                    "请先停止独占服务 · Stop the exclusive service before reconfiguring"
+                    !status.tun && !status.tun_unknown,
+                    "还原备份前请先关闭 TUN。 · Turn off TUN before restoring a backup."
                 );
                 ensure!(
                     !state.network.tun
@@ -838,7 +839,6 @@ mod tests {
         let mut q = Queue::new(false)?;
         let before = CoreStatus {
             running: true,
-            service: true,
             mixed: q.listener.local_addr()?.port(),
             instance: Some(Uuid::new_v4()),
             ..Default::default()
@@ -874,16 +874,18 @@ mod tests {
 
     #[test]
     fn unexpected_exit_before_the_next_tick_revokes_the_route_exactly_once() -> Result<()> {
-        for (service, system, recovery, retry) in [
-            (false, false, false, true),
-            (false, true, true, false),
-            (true, false, false, false),
+        for (tun, tun_unknown, system, recovery, retry) in [
+            (false, false, false, false, true),
+            (false, false, true, true, false),
+            (true, false, false, false, false),
+            (false, true, false, false, false),
         ] {
             let mut q = Queue::new(false)?;
             Arc::make_mut(&mut q.worker.state).preferences.auto_restart = true;
             q.worker.publish_status(CoreStatus {
                 running: true,
-                service,
+                tun,
+                tun_unknown,
                 system,
                 mixed: q.listener.local_addr()?.port(),
                 instance: Some(Uuid::new_v4()),

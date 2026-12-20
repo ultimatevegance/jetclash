@@ -113,7 +113,10 @@ pub(super) fn page_groups(groups: &[Group], mode: Mode, show_hidden: bool) -> Ve
             .any(|kind| parent.kind.eq_ignore_ascii_case(kind))
     {
         let name = parent.now.as_str();
-        if matches!(name, "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS") {
+        if matches!(
+            name,
+            "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE" | "COMPATIBLE"
+        ) {
             break;
         }
         let Some(child) = remaining.remove(name) else {

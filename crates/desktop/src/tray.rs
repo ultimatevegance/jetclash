@@ -128,7 +128,7 @@ fn visible(s: &State, key: &str) -> bool {
 fn same_layout(a: &State, b: &State) -> bool {
     a.switch_failed == b.switch_failed
         && a.running == b.running
-        && a.service == b.service
+        && a.restart_blocked == b.restart_blocked
         && a.lightweight == b.lightweight
         && a.language == b.language
         && a.tray_menu == b.tray_menu
@@ -337,7 +337,7 @@ fn rows(s: &State) -> Vec<Row> {
                 t("Restart Mihomo", "重启内核", "重新啟動核心").into(),
                 Restart,
                 None,
-                s.running && !s.service,
+                s.running && !s.restart_blocked,
             ),
         ),
         (
@@ -346,7 +346,7 @@ fn rows(s: &State) -> Vec<Row> {
                 t("Restart JetClash", "重启 JetClash", "重新啟動 JetClash").into(),
                 RestartApp,
                 None,
-                !s.service,
+                !s.restart_blocked,
             ),
         ),
         (
@@ -915,7 +915,7 @@ mod tests {
             Row::Item(exit, Action::ExitLightweight, None, true)
         ] if exit == "Exit lightweight mode"));
         let old = s.clone();
-        s.service = true;
+        s.restart_blocked = true;
         assert!(!same_layout(&old, &s));
         assert!(matches!(
             rows(&s).as_slice(),

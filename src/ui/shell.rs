@@ -11,9 +11,26 @@ fn sidebar_has_window_controls() -> bool {
     cfg!(target_os = "macos") && !i18n::rtl()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoticeKind {
+    Success,
+    Info,
+    Error,
+}
+
+impl NoticeKind {
+    pub(super) fn duration(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Success => 3,
+            Self::Info => 6,
+            Self::Error => 9,
+        })
+    }
+}
+
 pub(super) struct Notice {
     pub value: String,
-    pub error: bool,
+    pub kind: NoticeKind,
     pub opened: Option<Instant>,
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
     pub copied: Option<String>,
@@ -183,6 +200,7 @@ impl JetClash {
         }
         self.profile_menu = None;
         if page != self.page {
+            self.tun_service.dismiss_followup();
             let current = self.inspect.before_impact_search().unwrap_or_else(|| {
                 (
                     self.search.read(cx).value().to_string(),
@@ -619,7 +637,11 @@ impl JetClash {
             }
         };
         let pos = &self.display_preferences().notice_position;
-        let color = if notice.error { p.red } else { p.green };
+        let (glyph, color) = match notice.kind {
+            NoticeKind::Success => (Icon::CheckCircle, p.green),
+            NoticeKind::Info => (Icon::Info, p.blue),
+            NoticeKind::Error => (Icon::Warning, p.red),
+        };
         let mut anchor = div().absolute().opacity(animation.alpha);
         anchor = if pos.starts_with("top") {
             anchor.top(px(61. - animation.offset))
@@ -654,15 +676,7 @@ impl JetClash {
                     .gap(px(12.))
                     .px(px(16.))
                     .py(px(10.))
-                    .child(icon(
-                        if notice.error {
-                            Icon::Warning
-                        } else {
-                            Icon::CheckCircle
-                        },
-                        18.,
-                        color,
-                    ))
+                    .child(icon(glyph, 18., color))
                     .child(message)
                     .when(opened.is_some(), |s| {
                         s.child(tool("dismiss", t("关闭", "Dismiss"), Icon::X, p).on_click(
@@ -749,7 +763,7 @@ impl Render for JetClash {
             Watch::Settings => self.settings_page(p, area, cx),
         };
         let dialog = if self.dialog.is_some() {
-            Some(self.dialog_overlay(p, width, height, cx))
+            Some(self.dialog_overlay(p, width, height, w, cx))
         } else if self.chain_editor.is_some() {
             Some(self.chain_overlay(p, width, height, cx))
         } else if self.share.is_some() {
@@ -827,7 +841,7 @@ impl Render for JetClash {
                 }
                 let key = &e.keystroke;
                 #[cfg(all(debug_assertions, feature = "ui-driver"))]
-                if driven() && app.drive_lite(key, w, cx) {
+                if driven() && app.drive_desktop(key, w, cx) {
                     cx.stop_propagation();
                     return;
                 }

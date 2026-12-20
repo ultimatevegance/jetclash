@@ -403,7 +403,8 @@ fn library_verify_cached_catalog_against_mihomo() -> Result<()> {
     let mut core = crate::runtime::Mihomo::new(&root.path().canonicalize()?);
     core.start(&state)?;
     assert_eq!(core.api()?.rule_counts()?.len(), CATALOG.len());
-    assert!(!core.status().system && !core.status().tun && !core.status().service);
+    let status = core.status();
+    assert!(!status.system && !status.tun && status.pid.is_some());
     core.stop()
 }
 

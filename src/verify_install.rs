@@ -133,7 +133,6 @@ fn probe(stage: &mut &'static str) -> Result<()> {
     ensure!(
         status.running
             && status.pid.is_some()
-            && !status.service
             && !status.system
             && !status.recovery
             && !status.tun

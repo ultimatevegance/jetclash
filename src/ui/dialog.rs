@@ -19,6 +19,34 @@ pub(super) struct Modal {
     pub p: Palette,
 }
 
+// GPUI wraps a shaped paragraph in visual glyph order. With Arabic script
+// this can put the end of a consent notice above its beginning. Choose line
+// boundaries in logical order first, then let the platform shape each line.
+fn rtl_lines(value: &str, fits: impl Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for (i, paragraph) in value.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if !paragraph.contains(|c| matches!(c, '\u{0600}'..='\u{06ff}')) {
+            out.push_str(paragraph);
+            continue;
+        }
+        // Keep mixed lines starting with "TUN", "DNS" or a number RTL.
+        out.push('\u{200f}');
+        let mut start = out.len();
+        for word in paragraph.split_inclusive(' ') {
+            let offset = out.len();
+            out.push_str(word);
+            if offset > start && !fits(out[start..].trim_end()) {
+                out.replace_range(offset - 1..offset, "\n\u{200f}");
+                start = offset + '\u{200f}'.len_utf8();
+            }
+        }
+    }
+    out
+}
+
 impl Modal {
     pub fn new(p: Palette, width: f32, height: f32, limit: f32) -> Self {
         let compact = width < 720. || height < 680.;
@@ -393,19 +421,19 @@ fn same_choices(before: &Group, after: &Group) -> bool {
 struct Confirmation {
     command: Box<Command>,
     state: Arc<State>,
+    tun: Option<(Box<CoreStatus>, tun::Intent)>,
     cancel: FocusHandle,
 }
 impl Confirmation {
     fn destructive(&self) -> bool {
         match self.command.as_ref() {
-            #[cfg(unix)]
-            Command::ExclusiveConfirmed(..) => true,
             Command::Forwards(snapshot, forwards) => {
                 forwards.len() < snapshot.network.forwards.len()
             }
             Command::Delete(_)
             | Command::DeleteSelected(..)
             | Command::Tun { enabled: true, .. }
+            | Command::TunService(Some(jetclash_tun::Action::Uninstall))
             | Command::Restore(_)
             | Command::ResetCore(_)
             | Command::Close(_)
@@ -419,8 +447,6 @@ impl Confirmation {
 }
 fn confirmation_current(command: &Command, opened: &Arc<State>, current: &Arc<State>) -> bool {
     match command {
-        #[cfg(unix)]
-        Command::ExclusiveConfirmed(snapshot, _) if !Arc::ptr_eq(snapshot, current) => false,
         Command::Tun { snapshot, .. } if !Arc::ptr_eq(snapshot, current) => false,
         Command::Forwards(snapshot, _) if !Arc::ptr_eq(snapshot, current) => false,
         Command::ApplyRules(snapshot, ..) => {
@@ -451,14 +477,6 @@ enum Purpose {
         candidate: Option<jetclash::runtime::startup::Candidate>,
         cancel: FocusHandle,
     },
-    #[cfg_attr(
-        not(any(unix, test)),
-        expect(
-            dead_code,
-            reason = "Only Unix has an exclusive service; the consent state is tested everywhere"
-        )
-    )]
-    ApplyingExclusive,
     Inspect(Entity<EditorState>),
     Quick(Box<Quick>),
     About,
@@ -514,12 +532,7 @@ impl Dialog {
             && !next.import
     }
     fn accepts(&self, id: Uuid) -> bool {
-        self.id == id
-            && self.ticket.is_none()
-            && !matches!(self.purpose, Purpose::ApplyingExclusive)
-    }
-    fn consumes_ticket(&self, ticket: u64) -> bool {
-        self.ticket == Some(ticket) && matches!(self.purpose, Purpose::ApplyingExclusive)
+        self.id == id && self.ticket.is_none()
     }
     fn simple(title: String, caption: String, button: Label, icon: Icon, purpose: Purpose) -> Self {
         Self {
@@ -609,13 +622,15 @@ impl JetClash {
             Purpose::Confirm(c) => {
                 !confirmation_current(&c.command, &c.state, &self.state)
                     || match c.command.as_ref() {
-                        Command::Tun { expected, .. } => **expected != self.core,
+                        Command::Tun { expected, enabled, .. } => {
+                            **expected != self.core
+                                || (*enabled && !self.can_manage_tun())
+                        }
+                        Command::TunService(_) => c.tun.as_ref().is_none_or(|(core, _)| {
+                            **core != self.core || !self.can_manage_tun()
+                        }),
                         Command::ApplyImpact(review) | Command::UndoImpact(review) => {
                             !review.current(&self.state, &self.core) || !self.inspect.reviewing(review)
-                        }
-                        #[cfg(unix)]
-                        Command::ExclusiveConfirmed(..) => {
-                            self.core.running || self.core.system || self.core.recovery
                         }
                         Command::RollbackCore(expected)
                         | Command::ResetCore(expected)
@@ -672,15 +687,6 @@ impl JetClash {
         }
     }
 
-    pub(super) fn finish_consent(&mut self, ticket: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = &mut self.dialog
-            && d.consumes_ticket(ticket)
-        {
-            d.ticket = None;
-            self.close_dialog(w, cx);
-        }
-    }
-
     fn open_dialog(&mut self, d: Dialog, w: &mut Window, cx: &mut Context<Self>) {
         if self.chain_editor.is_some()
             || self.share.is_some()
@@ -692,6 +698,7 @@ impl JetClash {
         {
             return self.decline_dialog(cx);
         }
+        self.tun_service.dismiss_followup();
         self.modal_focus.focus(w, cx);
         if let Purpose::Confirm(c) = &d.purpose {
             c.cancel.focus(w, cx);
@@ -818,20 +825,7 @@ impl JetClash {
             );
         }
         let label = match &cmd {
-            #[cfg(unix)]
-            Command::ExclusiveConfirmed(snapshot, _) => {
-                if !Arc::ptr_eq(snapshot, &self.state)
-                    || !detail.contains(jetclash_service::EXCLUSIVE_WARNING)
-                {
-                    return self.notify(
-                        t("请重新发起独占启动。", "Request exclusive start again.").into(),
-                        true,
-                        cx,
-                    );
-                }
-                t("独占启动", "Start exclusively")
-            }
-            Command::Probe(Probe::Service) => t("检查系统服务", "Check system service"),
+            Command::Tun { enabled: true, .. } => t("开启 TUN", "Enable TUN"),
             Command::Forwards(snapshot, forwards) => {
                 let before = &snapshot.network.forwards;
                 if forwards.len() < before.len() {
@@ -870,6 +864,39 @@ impl JetClash {
                 Purpose::Confirm(Confirmation {
                     command: Box::new(cmd),
                     state: self.state.clone(),
+                    tun: None,
+                    cancel: cx.focus_handle().tab_stop(true),
+                }),
+            ),
+            w,
+            cx,
+        );
+    }
+    pub(super) fn confirm_tun_service(
+        &mut self,
+        action: jetclash_tun::Action,
+        intent: tun::Intent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal()
+            || !self.can_manage_tun()
+            || self.suspended
+            || (!w.is_visible() && !driven())
+        {
+            return;
+        }
+        let (title, caption, button) = tun::consent(action);
+        self.open_dialog(
+            Dialog::simple(
+                title.into(),
+                caption.into(),
+                button,
+                Icon::Shield,
+                Purpose::Confirm(Confirmation {
+                    command: Box::new(Command::TunService(Some(action))),
+                    state: self.state.clone(),
+                    tun: Some((Box::new(self.core.clone()), intent)),
                     cancel: cx.focus_handle().tab_stop(true),
                 }),
             ),
@@ -1313,7 +1340,6 @@ impl JetClash {
             }
             Purpose::About => return self.close_dialog(w, cx),
             Purpose::Inspect(editor) => return self.copy(editor.read(cx).value().to_string(), cx),
-            Purpose::ApplyingExclusive => return,
             Purpose::Script { candidate, .. } => {
                 if clicked && self.can_edit_script() && !self.suspended && w.is_visible() {
                     let candidate = candidate.clone();
@@ -1335,6 +1361,23 @@ impl JetClash {
                 if !clicked || self.suspended || (!w.is_visible() && !driven()) {
                     return;
                 }
+                if let Command::TunService(action) = c.command.as_ref() {
+                    let (Some(action), Some((_, intent))) = (*action, &c.tun) else {
+                        return;
+                    };
+                    let intent = *intent;
+                    self.close_dialog(w, cx);
+                    self.request_tun_service(Some(action), intent, w, cx);
+                    return;
+                }
+                if matches!(*c.command, Command::Tun { enabled: true, .. }) {
+                    // Consume the offer once. A failed start must recheck the service.
+                    let cmd = *c.command.clone();
+                    self.close_dialog(w, cx);
+                    self.tun_service.status = None;
+                    self.send(cmd, cx);
+                    return;
+                }
                 *c.command.clone()
             }
             Purpose::Edit(on_submit) => match on_submit(self, &d.values(cx)) {
@@ -1342,36 +1385,9 @@ impl JetClash {
                 Err(error) => return self.notify(error.to_string(), true, cx),
             },
         };
-        if let Command::Probe(probe @ (Probe::CoreRelease | Probe::Service)) = cmd {
+        if let Command::Probe(probe @ Probe::CoreRelease) = cmd {
             self.close_dialog(w, cx);
             self.probe(probe, cx);
-            return;
-        }
-        #[cfg(unix)]
-        if let Command::ExclusiveConfirmed(snapshot, _) = &cmd {
-            if !clicked
-                || !matches!(d.purpose, Purpose::Confirm(_))
-                || !Arc::ptr_eq(snapshot, &self.state)
-            {
-                return;
-            }
-            // Consume before enqueue, even if the worker rejects the request.
-            if let Some(d) = &mut self.dialog {
-                d.purpose = Purpose::ApplyingExclusive;
-                d.error = None;
-            }
-            self.modal_focus.focus(w, cx);
-            let ticket = self.dispatch(cmd, cx);
-            if let Some(d) = &mut self.dialog {
-                d.ticket = ticket;
-                if ticket.is_none() {
-                    let reason = d.error.take().unwrap_or_else(|| {
-                        t("未能发起独占启动。", "Exclusive start was not submitted.").into()
-                    });
-                    self.close_dialog(w, cx);
-                    self.notify(reason, true, cx);
-                }
-            }
             return;
         }
         self.submit_command(cmd, cx);
@@ -1493,9 +1509,13 @@ impl JetClash {
                             }
                         }))
                 });
-                let choices = slot
-                    .child(caption)
-                    .child(row().flex_wrap().gap(px(8.)).children(buttons));
+                let choices = slot.child(caption).child(
+                    row()
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .children(buttons),
+                );
                 return choices.when_some(hint, |choices, hint| {
                     choices.child(
                         div()
@@ -1657,6 +1677,7 @@ impl JetClash {
         p: Palette,
         width: f32,
         height: f32,
+        w: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let Some(d) = &self.dialog else {
@@ -1667,10 +1688,7 @@ impl JetClash {
         let id = d.id;
         let prompt = matches!(
             d.purpose,
-            Purpose::Confirm(_)
-                | Purpose::ApplyingExclusive
-                | Purpose::Website { .. }
-                | Purpose::Script { .. }
+            Purpose::Confirm(_) | Purpose::Website { .. } | Purpose::Script { .. }
         );
         let busy = d.ticket.is_some();
         let installation = d.core_progress().map(CoreProgress::phase);
@@ -1703,11 +1721,28 @@ impl JetClash {
             title = d.button.into();
         }
         if !d.caption.is_empty() {
+            let caption = if i18n::rtl() && !quick && d.caption.len() <= 8192 {
+                let mut style = w.text_style();
+                let font = &self.display_preferences().font;
+                if !font.is_empty() {
+                    style.font_family = font.clone().into();
+                }
+                let limit = px((modal.content_width() - 6.).max(0.));
+                rtl_lines(&d.caption, |s| {
+                    w.text_system()
+                        .layout_line(s, px(14.), &[style.to_run(s.len())], None)
+                        .width
+                        <= limit
+                })
+            } else {
+                d.caption.clone()
+            };
             body = body.child(
-                text(d.caption.clone(), 14., p.dim)
+                text(caption, 14., p.dim)
                     .w_full()
                     .flex_shrink_0()
                     .whitespace_normal()
+                    .when(i18n::rtl(), |s| s.text_right())
                     .when(quick, |s| s.truncate()),
             );
         }
@@ -1839,10 +1874,7 @@ impl JetClash {
                     }
                 }
             }
-            Purpose::Confirm(_)
-            | Purpose::ApplyingExclusive
-            | Purpose::Website { .. }
-            | Purpose::Script { .. } => {}
+            Purpose::Confirm(_) | Purpose::Website { .. } | Purpose::Script { .. } => {}
         }
         let mut footer = row()
             .when(i18n::rtl(), |s| s.flex_row_reverse())
@@ -1894,9 +1926,7 @@ impl JetClash {
             None if busy => t("处理中…", "Applying…"),
             None => d.button,
         };
-        let submit = if matches!(&d.purpose, Purpose::Confirm(c) if c.destructive())
-            || matches!(d.purpose, Purpose::ApplyingExclusive)
-        {
+        let submit = if matches!(&d.purpose, Purpose::Confirm(c) if c.destructive()) {
             danger("submit", label, None, p)
         } else {
             let glyph = matches!(d.purpose, Purpose::Inspect(_)).then_some(Icon::Copy);

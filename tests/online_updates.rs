@@ -72,7 +72,7 @@ fn official_mihomo_release_and_temporary_core_switch() -> Result<()> {
     assert_eq!(original.version, update::BUNDLED);
     runtime.apply_core_update(prepared)?;
     let next = runtime.status();
-    assert!(next.running && !next.system && !next.tun && !next.service);
+    assert!(next.running && !next.system && !next.tun && next.pid.is_some());
     assert_eq!(next.version, tag);
     assert_eq!(next.mixed, original.mixed);
     assert_eq!(next.controller, original.controller);

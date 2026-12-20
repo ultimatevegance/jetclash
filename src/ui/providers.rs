@@ -9,8 +9,8 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    pub fn record(&mut self, done: usize, total: usize, failed: Vec<String>) {
-        if self.ticket.is_some() {
+    pub fn record(&mut self, ticket: u64, done: usize, total: usize, failed: Vec<String>) {
+        if self.ticket == Some(ticket) {
             self.done = done;
             self.total = total;
             self.failed = failed;
@@ -62,6 +62,11 @@ impl JetClash {
             return;
         };
         job.ticket = None;
+        // A route change can cancel a batch after a partial progress event.
+        // Those retry names belonged to the previous route.
+        if job.done != job.total {
+            job.failed.clear();
+        }
         if outcome.is_ok() {
             self.notify(t("提供器已更新", "Providers updated").into(), false, cx);
         }
@@ -167,5 +172,26 @@ impl JetClash {
                 ),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Progress;
+
+    #[test]
+    fn a_previous_batch_cannot_replace_new_retry_names() {
+        let mut job = Progress {
+            ticket: Some(8),
+            total: 3,
+            ..Default::default()
+        };
+        job.record(7, 2, 2, vec!["previous".into()]);
+        job.record(0, 1, 1, vec!["scheduled".into()]);
+        assert!(job.failed.is_empty() && job.done == 0 && job.total == 3);
+        job.record(8, 3, 3, vec!["current".into()]);
+        job.ticket = None;
+        job.record(8, 1, 3, vec![]);
+        assert_eq!(job.failed, ["current"]);
     }
 }

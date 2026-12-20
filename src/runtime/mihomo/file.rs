@@ -1,5 +1,4 @@
-//! Track the exact ordinary runtime file we published. Service configurations
-//! have their own lifetime and are never passed through this code.
+//! Track only the exact runtime file published for the supervised user process.
 use super::*;
 use std::fs::File;
 
@@ -15,10 +14,6 @@ pub(super) struct RuntimeFile {
 
 impl RuntimeFile {
     pub(super) fn publish(plan: &Plan) -> Result<Self> {
-        ensure!(
-            !plan.service,
-            "Service configuration belongs to the service"
-        );
         let path = plan.dir.join("config.yaml");
         let mut tmp = tempfile::NamedTempFile::new_in(&plan.dir)?;
         plan.write_to(&mut tmp)?;
@@ -88,6 +83,18 @@ impl Drop for RuntimeFile {
                 && now.ctime_nsec() == old.ctime_nsec()
                 && now.len() == old.len()
                 && now.uid() == old.uid()
+                && {
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.path
+                            .parent()
+                            .is_some_and(|dir| crate::watchdog::ordinary_idle(dir).is_ok())
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        true
+                    }
+                }
             {
                 let _ = fs::remove_file(&self.path);
             }
@@ -139,9 +146,6 @@ mod tests {
         }
         // A failed startup can drop the file before readiness.
         drop(RuntimeFile::publish(&plan)?);
-        assert!(!path.try_exists()?);
-        plan.service = true;
-        assert!(RuntimeFile::publish(&plan).is_err());
         assert!(!path.try_exists()?);
         Ok(())
     }

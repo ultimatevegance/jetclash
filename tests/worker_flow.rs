@@ -249,7 +249,8 @@ impl Session {
                     self.published += 1;
                 }
                 Ok(Event::Core(core)) => {
-                    assert!(!core.system && !core.tun && !core.service);
+                    assert!(!core.system && !core.tun);
+                    assert_eq!(core.running, core.pid.is_some());
                     self.core = core;
                 }
                 Ok(Event::Groups(groups)) => {
@@ -271,11 +272,13 @@ impl Session {
                 }
                 Ok(Event::Providers(_)) => self.providers += 1,
                 Ok(Event::ProviderProgress {
+                    ticket,
                     rules,
                     done,
                     total,
                     failed,
                 }) => {
+                    assert_ne!(ticket, 0);
                     self.progress.push((rules, done, total, failed));
                 }
                 Ok(
@@ -1678,24 +1681,34 @@ fn stop_discards_late_download_and_shutdown_does_not_wait_for_http() -> Result<(
     Ok(())
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "only a stale confirmation, with an ordinary core already running"]
-fn stale_exclusive_confirmation_is_rejected_before_any_service_call() -> Result<()> {
+fn stale_tun_confirmation_is_rejected_before_any_service_call() -> Result<()> {
     let mut w = Session::start(vec![])?;
     let old = w.state.clone();
     w.run(Command::Mode(Mode::Direct))?;
     for stale in [old, Arc::new((*w.state).clone())] {
-        for tun in [false, true] {
-            let ticket = w
-                .client
-                .send(Command::ExclusiveConfirmed(stale.clone(), tun))?;
+        for enabled in [false, true] {
+            let ticket = w.client.send(Command::Tun {
+                enabled,
+                snapshot: stale.clone(),
+                expected: Box::new(w.core.clone()),
+            })?;
             let reason = w.finish(ticket)?.unwrap_err();
             assert!(reason.contains("State changed"));
             assert_eq!(w.api().mode()?, "direct");
-            assert!(!w.core.service);
+            assert!(!w.core.tun && !w.core.tun_unknown);
         }
     }
+    let mut stale = w.core.clone();
+    stale.instance = None;
+    let ticket = w.client.send(Command::Tun {
+        enabled: true,
+        snapshot: w.state.clone(),
+        expected: Box::new(stale),
+    })?;
+    assert!(w.finish(ticket)?.unwrap_err().contains("State changed"));
+    assert_eq!(w.api().mode()?, "direct");
     w.reopen()?;
     Ok(())
 }

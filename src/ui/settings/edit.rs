@@ -228,7 +228,10 @@ impl JetClash {
                     n.bypass = v.get("bypass").trim().into();
                     n.pac_script = v.get("script").into();
                 }
-                "tun-config" => network::save(&mut n, key, v)?,
+                "tun-config" => {
+                    ensure!(!tun::config_locked(&app.core), "{}", tun::config_hint());
+                    network::save(&mut n, key, v)?;
+                }
                 "extra" => n.extra_yaml = v.get("config").into(),
                 _ => return edit_prefs(app.display_preferences().clone(), key, v, dark),
             }

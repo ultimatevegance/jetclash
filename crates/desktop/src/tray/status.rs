@@ -105,7 +105,7 @@ mod tests {
             assert_eq!(Status::from(&state), Status::Stopped);
             state.running = true;
             state.speed.push('1');
-            state.service = !state.service;
+            state.restart_blocked = !state.restart_blocked;
             state.mode = "global".into();
             assert_eq!(Status::from(&state), expected);
         }

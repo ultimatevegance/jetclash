@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Result;
-use jetclash::runtime::config::{network_section, yaml};
+use jetclash::runtime::config::{editor_section, network_section, yaml};
 use serde_json::{Map, Value};
 use std::net::{IpAddr, SocketAddr};
 
@@ -166,6 +166,26 @@ fn fields(key: Label) -> Vec<Field> {
     }
     let mut fields = vec![
         Field(
+            "mtu",
+            t("最大传输单元 (MTU)", "Maximum transmission unit (MTU)"),
+            Text(if tun::MANAGED {
+                "1500 · 1280–9000"
+            } else {
+                automatic
+            }),
+        ),
+        Field("auto-route", t("自动路由", "Automatic routing"), Flag(true)),
+        Field(
+            "dns-mode",
+            t("TUN DNS 模式", "TUN DNS mode"),
+            Choice(vec![
+                ("", automatic),
+                ("hijack", t("劫持", "Hijack")),
+                ("native", t("原生", "Native")),
+                ("disabled", t("禁用", "Disabled")),
+            ]),
+        ),
+        Field(
             "device",
             t("设备名称", "Device name"),
             Text(if cfg!(target_os = "macos") {
@@ -173,21 +193,31 @@ fn fields(key: Label) -> Vec<Field> {
                     "留空自动分配，或填 utun 加数字",
                     "Leave blank or enter utun followed by digits",
                 )
+            } else if cfg!(windows) {
+                t(
+                    "留空自动分配，或填 JetClash-1 等名称",
+                    "Leave blank or enter a name such as JetClash-1",
+                )
             } else {
                 automatic
             }),
         ),
-        Field("auto-route", t("自动路由", "Automatic routing"), Flag(true)),
-        Field("strict-route", t("严格路由", "Strict routing"), Flag(false)),
+        Field(
+            "strict-route",
+            if cfg!(target_os = "macos") {
+                t(
+                    "严格路由（仅 Windows 生效）",
+                    "Strict routing (Windows only)",
+                )
+            } else {
+                t("严格路由", "Strict routing")
+            },
+            Flag(false),
+        ),
         Field(
             "auto-detect-interface",
             t("自动选择出口网卡", "Detect outbound interface"),
             Flag(true),
-        ),
-        Field(
-            "mtu",
-            t("最大传输单元 (MTU)", "Maximum transmission unit (MTU)"),
-            Text(automatic),
         ),
         Field(
             "dns-hijack",
@@ -235,6 +265,7 @@ impl Field {
                 .unwrap_or(*default)
                 .to_string(),
             (_, None) if self.0 == "dns-hijack" => "any:53".into(),
+            (_, Some(value)) if self.0 == "mtu" && value == 0 => String::new(),
             (_, None) => String::new(),
             (Kind::Choice(_), Some(Value::String(s))) => s.to_ascii_lowercase(),
             (Kind::Mapping, Some(value)) => yaml(value).unwrap_or_else(|_| value.to_string()),
@@ -297,6 +328,8 @@ impl Field {
         let value = match self.2 {
             Kind::Mapping => {
                 let options = serde_saphyr::options! {
+                    strict_booleans: true,
+                    legacy_octal_numbers: true,
                     budget: serde_saphyr::budget! { max_documents: 1 },
                 };
                 serde_saphyr::from_str_with_options(text, options).map_err(|_| {
@@ -341,7 +374,7 @@ struct Editor {
 impl Editor {
     // Present hosts alongside the other fields only inside the editor.
     fn unpack(key: Label, source: &str) -> Result<(Body, Option<Body>)> {
-        let (mut body, mut wrapper) = network_section(source, key)?;
+        let (mut body, mut wrapper) = editor_section(source, key)?;
         if key == "dns" {
             ensure!(
                 !body.keys().any(|name| name.eq_ignore_ascii_case("hosts")),
@@ -386,11 +419,17 @@ impl Editor {
             let valid = match kind {
                 Kind::Flag(_) | Kind::Inheritable => value.is_boolean(),
                 Kind::Choice(options) => options.iter().any(|(s, _)| {
-                    !s.is_empty() && value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(s))
+                    (!s.is_empty() || *id == "dns-mode")
+                        && value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(s))
                 }),
-                Kind::Text(_) if *id == "mtu" => value
-                    .as_u64()
-                    .is_some_and(|v| v == 0 || (576..=65535).contains(&v)),
+                Kind::Text(_) if *id == "mtu" => value.as_u64().is_some_and(|v| {
+                    v == 0
+                        || if tun::MANAGED {
+                            (1280..=9000).contains(&v)
+                        } else {
+                            (576..=65535).contains(&v)
+                        }
+                }),
                 Kind::Text(_) => value.is_string(),
                 Kind::Mapping => value.is_object(),
                 Kind::Lines(_) => value
@@ -413,6 +452,18 @@ impl Editor {
         } else {
             validate_tun(&self.body)
         }
+    }
+
+    fn update(&mut self, v: &Values) -> Result<()> {
+        for field in &self.fields {
+            let text = if matches!(field.2, Kind::Flag(_)) {
+                if v.on(field.0) { "true" } else { "false" }
+            } else {
+                v.get(field.0)
+            };
+            field.update(&mut self.body, text)?;
+        }
+        Ok(())
     }
 
     fn finish(mut self, key: Label, source: &str, extra: &str) -> Result<String> {
@@ -477,6 +528,96 @@ fn section(n: &Network, id: Label) -> (Label, &str) {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn reset_label() -> Label {
+    t(
+        "替换不兼容的旧网卡设置",
+        "Replace incompatible adapter settings",
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn managed_editor(n: &Network) -> (Editor, bool) {
+    // The editor and the service validate the same settings. Never expose an
+    // unchecked advanced YAML field to the elevated service. If migrating an
+    // incompatible document, show the proposed replacement before consent.
+    let (mut editor, reset) = if jetclash::runtime::config::tun_options(n).is_ok()
+        && let Ok(editor) = Editor::load("tun", &n.tun_yaml)
+    {
+        (editor, false)
+    } else {
+        let mut editor =
+            Editor::load("tun", &Network::default().tun_yaml).expect("built-in TUN settings");
+        if let Ok((original, wrapper)) = network_section(&n.tun_yaml, "tun") {
+            editor.wrapper = wrapper;
+            if let Some(mtu) = original
+                .get("mtu")
+                .and_then(Value::as_u64)
+                .filter(|v| (1280..=9000).contains(v))
+            {
+                editor.body.insert("mtu".into(), mtu.into());
+            }
+        }
+        (editor, true)
+    };
+    if cfg!(target_os = "linux") {
+        editor.fields.retain(|field| field.0 == "mtu");
+    }
+    (editor, reset)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn managed_form(mut form: Form, n: &Network) -> Form {
+    let (editor, reset) = managed_editor(n);
+    form = form.caption(if cfg!(target_os = "linux") {
+        t(
+            "JetClash 自动分配网卡、选择出口并管理临时路由和 DNS。MTU 默认为 1500。保存不会开启 TUN。",
+            "JetClash assigns the adapter, selects the outbound interface and manages temporary routes and DNS. The default MTU is 1500. Saving leaves TUN off.",
+        )
+    } else {
+        t(
+            "DNS 设为自动时，仅在自动路由开启时设置系统 DNS。保存不会开启 TUN。",
+            "Automatic DNS sets system DNS only when automatic routing is on. Saving leaves TUN off.",
+        )
+    });
+    for field in &editor.fields {
+        if field.0 == "device" {
+            form = form.advanced();
+        }
+        form = field.add(form, &editor.body);
+        if reset && field.0 == "mtu" {
+            form = form.flag("reset-tun", reset_label(), false);
+        }
+    }
+    form
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn save_managed(n: &mut Network, v: &Values) -> Result<()> {
+    let (mut editor, reset) = managed_editor(n);
+    ensure!(!reset || v.on("reset-tun"), "{}", reset_label());
+    editor.update(v)?;
+    if editor.body.get("auto-route") == Some(&Value::Bool(false)) {
+        ensure!(
+            editor.body.get("strict-route") != Some(&Value::Bool(true)),
+            "{}",
+            t(
+                "严格路由需要开启自动路由。",
+                "Strict routing requires automatic routing."
+            )
+        );
+    }
+    let mut next = n.clone();
+    next.tun_stack = v.get("stack").to_ascii_lowercase();
+    let original = if reset { "" } else { &n.tun_yaml };
+    let extra = editor.extra.clone();
+    next.tun_yaml = editor.finish("tun", original, &extra)?;
+    next.validate()?;
+    jetclash::runtime::config::tun_options(&next)?;
+    *n = next;
+    Ok(())
+}
+
 pub(super) fn form(n: &Network, id: Label) -> Form {
     let (key, source) = section(n, id);
     let mut form = if key == "dns" {
@@ -495,14 +636,19 @@ pub(super) fn form(n: &Network, id: Label) -> Form {
             .choice(
                 "stack",
                 t("协议栈", "Stack"),
-                &n.tun_stack,
+                n.tun_stack.to_ascii_lowercase(),
                 vec![
                     ("mixed", "Mixed"),
                     ("gvisor", "gVisor"),
                     ("system", "System"),
+                    ("mips", "MIPS"),
                 ],
             )
     };
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if key == "tun" {
+        return managed_form(form, n);
+    }
     let Ok(editor) = Editor::load(key, source) else {
         return form.caption(t("原配置无法载入，请修复或清空 YAML，保存后重新打开。开关和协议栈由应用管理。", "Repair or clear the original YAML, save and reopen. The app controls enable and stack."))
             .code("repair", t("修复配置 · YAML", "Repair configuration · YAML"), source, "yaml");
@@ -528,18 +674,13 @@ pub(super) fn form(n: &Network, id: Label) -> Form {
 
 pub(super) fn save(n: &mut Network, id: Label, v: &Values) -> Result<()> {
     let (key, source) = section(n, id);
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if key == "tun" {
+        return save_managed(n, v);
+    }
     let result = match Editor::load(key, source) {
         Ok(mut editor) => {
-            for field in &editor.fields {
-                if matches!(field.2, Kind::Flag(_)) {
-                    field.update(
-                        &mut editor.body,
-                        if v.on(field.0) { "true" } else { "false" },
-                    )?;
-                } else {
-                    field.update(&mut editor.body, v.get(field.0))?;
-                }
-            }
+            editor.update(v)?;
             editor.finish(key, source, v.get("config"))?
         }
         Err(_) => {
@@ -568,6 +709,12 @@ pub(super) fn save(n: &mut Network, id: Label, v: &Values) -> Result<()> {
 }
 
 fn mtu_error() -> Label {
+    if tun::MANAGED {
+        return t(
+            "TUN 的 MTU 请留空、填 0 或 1280–9000。",
+            "Leave TUN MTU blank or enter 0 or 1280–9000.",
+        );
+    }
     t(
         "MTU 请留空、填 0 或 576–65535。",
         "Leave MTU blank or enter 0 or 576–65535.",
@@ -860,6 +1007,127 @@ fn validate_dns(body: &Body) -> Result<()> {
 mod tests {
     use super::{Editor, Label, Network, Result, network_section};
 
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn submit(n: &mut Network, changes: &[(&str, &str)]) -> Result<()> {
+        let v = super::form(n, "tun-config").test_values(changes);
+        super::save(n, "tun-config", &v)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn managed_editor_shares_service_limits_and_preserves_the_original_on_failure() -> Result<()> {
+        use jetclash::runtime::config::tun_options;
+        let mut n = Network {
+            tun_yaml: "# keep\nmtu: 0\n".into(),
+            ..Network::default()
+        };
+        submit(&mut n, &[("stack", "system"), ("mtu", "")])?;
+        assert_eq!(n.tun_yaml, "# keep\nmtu: 0\n");
+        assert!(!n.tun);
+        for (input, expected) in [("1280", 1280), ("9000", 9000), ("0", 1500), ("", 1500)] {
+            submit(&mut n, &[("stack", "gvisor"), ("mtu", input)])?;
+            assert_eq!(tun_options(&n)?.mtu, expected);
+        }
+        let valid = n.clone();
+        for mtu in ["100", "1279", "9001", "65536", "-1", "text"] {
+            assert!(submit(&mut n, &[("stack", "mixed"), ("mtu", mtu)]).is_err());
+            assert!(n == valid);
+        }
+        for yaml in ["tun: [", "tun: {file-descriptor: 9, mtu: 1350}\nnote: keep"] {
+            n.tun_yaml = yaml.into();
+            assert!(submit(&mut n, &[("mtu", "1350")]).is_err());
+            assert_eq!(n.tun_yaml, yaml);
+            submit(
+                &mut n,
+                &[("stack", "mixed"), ("mtu", "1350"), ("reset-tun", "true")],
+            )?;
+            assert!(!n.tun);
+            assert_eq!(tun_options(&n)?.mtu, 1350);
+            assert!(!n.tun_yaml.contains("file-descriptor"));
+            if yaml.contains("note") {
+                assert_eq!(
+                    network_section(&n.tun_yaml, "tun")?.1.unwrap()["note"],
+                    "keep"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_adapter_form_round_trips_both_panels_and_rejects_invalid_changes() -> Result<()> {
+        let original = "# comment\nnote: keep\ntun: {mtu: 0, dns-mode: NATIVE, dns-hijack: [], recvmsgx: false}";
+        let mut n = Network {
+            tun_yaml: original.into(),
+            ..Network::default()
+        };
+        submit(&mut n, &[("stack", "mips")])?;
+        assert_eq!(n.tun_yaml, original);
+        assert_eq!(n.tun_stack, "mips");
+        for mode in ["", "disabled", "native", "hijack"] {
+            submit(
+                &mut n,
+                &[
+                    ("device", "utun2048"),
+                    ("strict-route", "true"),
+                    ("auto-detect-interface", "false"),
+                    ("dns-mode", mode),
+                    ("dns-hijack", "tcp://any:53\nudp://[::1]:53"),
+                    ("route-exclude-address", "192.0.2.0/24\n2001:db8::/32"),
+                ],
+            )?;
+            let (body, wrapper) = network_section(&n.tun_yaml, "tun")?;
+            assert_eq!(wrapper.unwrap()["note"], "keep");
+            assert_eq!(body["device"], "utun2048");
+            assert_eq!(body["strict-route"], true);
+            assert_eq!(body["auto-detect-interface"], false);
+            assert_eq!(
+                body.get("dns-mode")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                mode
+            );
+            assert_eq!(body["dns-hijack"][1], "udp://[::1]:53");
+            assert_eq!(body["route-exclude-address"][0], "192.0.2.0/24");
+            assert_eq!(body["recvmsgx"], false);
+            assert!(!n.tun);
+            let before = n.clone();
+            submit(&mut n, &[])?;
+            assert!(n == before);
+        }
+        let before = n.clone();
+        for (key, value) in [
+            ("auto-route", "false"),
+            ("device", "../private"),
+            ("dns-mode", "private"),
+            ("dns-hijack", "tcp://private:0"),
+            ("route-exclude-address", "192.0.2.1/24"),
+            ("stack", "private"),
+        ] {
+            let err = submit(&mut n, &[(key, value)]).unwrap_err();
+            assert!(!format!("{err:#}").contains("private"));
+            assert!(n == before);
+        }
+        submit(
+            &mut n,
+            &[
+                ("strict-route", "false"),
+                ("auto-route", "false"),
+                ("dns-hijack", ""),
+                ("device", ""),
+                ("route-exclude-address", ""),
+                ("dns-mode", ""),
+            ],
+        )?;
+        let body = network_section(&n.tun_yaml, "tun")?.0;
+        assert_eq!(body["dns-hijack"], serde_json::json!([]));
+        assert!(!body.contains_key("device") && !body.contains_key("dns-mode"));
+        assert_eq!(body["auto-route"], false);
+        assert!(!n.tun);
+        Ok(())
+    }
+
     fn edit(key: Label, source: &str, changes: &[(&str, &str)]) -> Result<String> {
         let mut editor = Editor::load(key, source)?;
         for field in &editor.fields {
@@ -1140,6 +1408,23 @@ dns:
         let source = "enhanced-mode: fake-ip\nrespect-rules: true\nfake-ip-filter-mode: rule";
         assert_eq!(edit("dns", source, &[])?, source);
         assert!(edit("dns", source, &[("proxy-server-nameserver", "[]")]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn local_dns_fields_require_strings_even_when_a_profile_would_coerce_them() -> Result<()> {
+        let raw = "dns: {direct-nameserver: [true], fake-ip-filter: [00123], fallback-filter: {geoip-code: 001}}";
+        let profile = jetclash::runtime::config::parse(raw)?;
+        assert_eq!(profile["dns"]["direct-nameserver"][0], "true");
+        assert_eq!(profile["dns"]["fake-ip-filter"][0], "00123");
+        assert_eq!(profile["dns"]["fallback-filter"]["geoip-code"], "001");
+        assert!(edit("dns", raw, &[]).is_err());
+        let quoted = "dns: {direct-nameserver: ['true'], fake-ip-filter: ['00123'], fallback-filter: {geoip-code: '001'}}";
+        let changed = edit("dns", quoted, &[("ipv6", "false")])?;
+        let (body, _) = network_section(&changed, "dns")?;
+        for key in ["direct-nameserver", "fake-ip-filter", "fallback-filter"] {
+            assert_eq!(body[key], profile["dns"][key]);
+        }
         Ok(())
     }
 

@@ -226,8 +226,7 @@ fn rule(fields: &[String]) -> Checked<Value> {
     Ok(Value::String(result))
 }
 
-// Parse with the runtime limits, retaining the original scalar types. The
-// runtime's own parse normalizes credentials for Mihomo, not for storage.
+// Parse with the runtime limits and the same profile scalar rules.
 fn raw(yaml: &str) -> Option<Value> {
     let options = serde_saphyr::options! {
         budget:serde_saphyr::budget!{
@@ -342,7 +341,13 @@ impl Document {
                 || name.contains(',')
                 || matches!(
                     name,
-                    "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "GLOBAL"
+                    "DIRECT"
+                        | "REJECT"
+                        | "REJECT-DROP"
+                        | "PASS"
+                        | "PASS-RULE"
+                        | "COMPATIBLE"
+                        | "GLOBAL"
                 )
                 || [Nodes, Groups].into_iter().any(|other| {
                     self.items(other).iter().enumerate().any(|(i, v)| {

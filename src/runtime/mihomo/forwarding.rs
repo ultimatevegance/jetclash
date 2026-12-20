@@ -139,6 +139,14 @@ impl Gateway {
 }
 
 impl Gateways {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn bind_service(&self, doc: &mut Value) {
+        if !self.policies.is_empty() {
+            doc["listeners"] =
+                Value::Array(self.policies.values().map(|g| g.config.clone()).collect());
+        }
+    }
+
     pub(super) fn prepare(
         net: &Network,
         endpoints: &Endpoints,

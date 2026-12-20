@@ -25,8 +25,8 @@ jetclash-desktop = { path = "crates/desktop" }
 jetclash-diagnostics = { path = "crates/diagnostics" }
 jetclash-enhance = { path = "crates/enhance" }
 jetclash-i18n = { path = "crates/i18n" }
-jetclash-service = { path = "crates/service" }
 jetclash-subscription = { path = "crates/subscription" }
+jetclash-tun = { path = "crates/tun" }
 jetclash-updates = { path = "crates/updates" }
 libc = "0.2"
 percent-encoding = "2"
@@ -44,15 +44,15 @@ ureq = { version = "3.6", default-features = false, features = ["rustls", "json"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
-[build-dependencies]
-cc = "1"
-
 [dev-dependencies]
 socket2 = "0.6"
 tokio = { version = "1", features = ["test-util"] }
 
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+md-5 = "0.11"
+
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", features = ["signal"] }
+nix = { version = "0.32", features = ["signal", "socket", "uio"] }
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
