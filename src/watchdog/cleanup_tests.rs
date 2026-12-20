@@ -30,9 +30,16 @@ fn retire_only_original_with_exclusive_lock() -> Result<()> {
     let path = dir.join("config.yaml");
     let lock = fs::File::open(scratch.path().join("app.lock"))?;
     lock.try_lock()?;
-    assert!(launch.retire(&dir).is_err());
+    // Model a concurrent fork holding a copy of the descriptor until exec.
+    let _inherited = lock.try_clone()?;
+    let blocked = launch.retire(&dir).unwrap_err();
+    assert!(matches!(
+        blocked.downcast_ref::<fs::TryLockError>(),
+        Some(fs::TryLockError::WouldBlock)
+    ));
     assert!(path.is_file());
-    drop(lock);
+    // Closing one descriptor need not release a shared open file description.
+    lock.unlock()?;
     LaunchFile::pin(&dir, fs::symlink_metadata(&path)?)?
         .context("lock")?
         .retire(&dir)?;
