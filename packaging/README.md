@@ -178,6 +178,44 @@ and the resolved path. The first failure stops the check and reports the verific
 stage and any numeric OS error it can identify, or the exit status.
 It discards raw child diagnostics.
 
+### Native window and single-instance behavior
+
+On a Mac with Metal, sign in at the console as a standard user. Use a
+trusted checkout with the locked Cargo dependencies already cached. The
+check refuses an installed JetClash app, service, launch plist or startup
+script. Close other JetClash instances before testing.
+
+```sh
+python3 -I scripts/smoke-window.py --dist dist
+```
+
+To test a ZIP from a `candidate` run, check out that commit and use the
+ZIP's SHA-256 from the trusted **assemble** job. The directory only needs
+to contain the native `JetClash-macos-<arch>.zip`:
+
+```sh
+python3 -I scripts/smoke-window.py --dist "$ARCHIVE_DIR" --zip-sha256 "$ZIP_SHA256"
+```
+
+The verifier extracts an allowlisted set of files, checks the local
+signature policy and pins the external test process to the desktop and
+service hashes. It launches a temporary copy under `sandbox-exec` with
+loopback networking, a synthetic profile and a private writable directory.
+It observes window metadata without capturing pixels or sending keystrokes.
+The app starts hidden. A second launch must bring back the first window
+and keep the proxy working. The check then forces the app to exit, waits for
+the watchdog to remove the runtime configuration and release both ports,
+reopens the same profile and quits normally. It verifies the saved window
+size, single-instance lock, launch record, archive and network baseline.
+
+The manual `window` job runs the Windows version on a fresh Server 2025
+VM. It uses a medium-integrity process and a private desktop without
+Explorer. It identifies the window by process, title and client size,
+hides it and requests a normal close through Win32. Both tests use the
+packaged GPUI executable with ordinary Mihomo. They leave TUN off and
+do not verify visual appearance, real administrator dialogs or a physical
+network connection.
+
 ### Check TUN service status without opening the window
 
 On macOS and Windows, run the installed desktop executable as the original
@@ -275,7 +313,7 @@ Missing or rejected credentials fail that build.
   It needs no certificate or notary credentials.
 
 Configure these protections before enabling a tag. Manual package checks,
-including `assemble`, use local signatures and no signing credentials.
+including `assemble` and `candidate`, use local signatures and no signing credentials.
 
 ## Tests
 
@@ -302,14 +340,28 @@ recovery, repair and removal in isolated test environments on the target OSes.
    its runner. Neither mode uploads packages. `assemble` additionally retains
    CI artifacts for seven days. Manual runs cannot publish a release.
 
-   The [isolated VM checks](TUN.md) use existing administrator rights and
-   publish no artifacts. `service` tests upgrades and recovery with TUN off.
+   Choose **`candidate`** to test the assembled files. The **assemble** job
+   prints the SHA-256 of `SHA256SUMS.txt` and all eight asset hashes. Four
+   fresh guests download that same artifact by ID. Each checks every file
+   against the original manifest before and after its test. The macOS
+   guests also verify the original DMGs against their ZIPs. Only the older
+   installation used for upgrade testing is built again. The candidate
+   remains unchanged. Check each guest's `PASS: tested assembled
+   SHA256SUMS.txt` line against the **assemble** output. Record that run,
+   commit, artifact ID and checksums for the interactive tests. If a later
+   build changes any file, repeat the applicable checks on those bytes.
+
+   The individual [isolated VM checks](TUN.md) use existing administrator
+   rights and publish no artifacts. `service` tests upgrades and recovery with TUN off.
    `installed` extracts two verified release ZIPs built from one commit. A
    separate test process handles administration while the packaged desktop
    checks its service and runs the offline core check as a standard user.
    The second build uses the default release profile. The test verifies
    same-path upgrade, refusal of the old grant, repair, removal and a clean
    reinstall. It does not activate TUN or operate any authentication prompts.
+   `window` runs the [Windows window check](#native-window-and-single-instance-behavior).
+   `candidate` repeats `installed` on both Mac architectures and Windows
+   x64, plus `window` on a separate Windows guest.
    `adapter`, `resolver` and `desktop` route only synthetic ranges. `resolver`
    also tests system DNS. Only `takeover` may replace VM default routes; it
    requires the independent `vm_default_route` checkbox. Leave that checkbox

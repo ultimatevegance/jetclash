@@ -109,7 +109,7 @@ py -3.12 scripts/smoke-package.py
 
 ## 一次性虚拟机验收
 
-在 **Native CI and release** 工作流中手动选择范围。`scripts/ci-service.py` 仅接受本仓库 `main` 或 `feat/authorized-tun` 的指定提交，以及 GitHub 托管的全新虚拟机。测试拒绝已有安装，不使用个人配置、签名凭据或发布权限，不上传产物。下列记录分别覆盖 macOS 15 arm64、macOS 15 x86_64 和 Windows Server 2025 x64。每行链接对应独立提交。
+在 **Native CI and release** 工作流中手动选择范围。`scripts/ci-service.py` 仅接受本仓库 `main` 或 `feat/authorized-tun` 的指定提交，以及 GitHub 托管的全新虚拟机。测试拒绝已有安装，不使用个人配置、签名凭据或发布权限。下列独立运行均未上传产物，分别覆盖 macOS 15 arm64、macOS 15 x86_64 和 Windows Server 2025 x64。每行链接对应独立提交。
 
 | 范围与运行记录 | 验证内容 |
 | --- | --- |
@@ -118,12 +118,29 @@ py -3.12 scripts/smoke-package.py
 | [`resolver` · `e46386d`](https://github.com/ultimatevegance/jetclash/actions/runs/50659717164) | 使用每次新建的 `.jetclash.test` 域名验证系统解析器，覆盖 IPv4 自动模式、严格双栈 `hijack` 和 IPv4 `native`。本组与 `adapter` 均终止提交前后的客户端、活动核心和服务，核验清理。 |
 | [`desktop` · `092c006`](https://github.com/ultimatevegance/jetclash/actions/runs/50671968764) | 普通权限的桌面 Worker 使用真实命令和事件，验证同端口交接、节点选择、规则重载、关闭、退出和重开。强制终止 Worker 后两次重开均阻止新会话和维护。设置快照或内核状态过期时拒绝清理；用当前快照重试成功后保持停止，再单独启动普通代理。 |
 | [`takeover` · `bd5c5a8`](https://github.com/ultimatevegance/jetclash/actions/runs/50667739686) | 无排除项的 `mixed` 双栈，分别启用普通与严格路由。检查系统 DNS、目标地址的出口选择、回环 TCP/UDP 代理链及停止后的原出口。 |
+| [`installed` · `df00a55`](https://github.com/ultimatevegance/jetclash/actions/runs/50674961015) | 两代优化版 ZIP，每台虚拟机运行 18 次包内普通用户桌面程序。完成初装、原路径升级、旧授权拒绝、修复、卸载、重装和再次卸载。两次网络基线和安装文件比对均通过。macOS 另验升级包的 DMG。 |
 
 `adapter`、`resolver` 和 `desktop` 只接管合成网段 `198.18.0.0/16`，双栈另含 `fdfe:dcba:9876::/64`。只有 `resolver` 和 `takeover` 注册系统 DNS。只有 `takeover` 可以替换虚拟机默认路由，必须同时选择 `vm_default_route=true`；其他范围必须保持关闭。每次默认路由接管另设 25 秒超时。测试流量由本机回环 SOCKS5 应答，其他目标默认拒绝。选路检查对文档地址执行 UDP `connect`，不向它们发送数据。结束时对照代理、DNS、接口、默认路由及 Windows 相关防火墙规则的基线；日志只记录结果。
 
-另可手动选择 `installed`，使用同一提交的两份优化版 ZIP，首份使用优化级别 2，第二份使用默认发行配置。工作流在解压前后校验文件，记录包、桌面程序、服务的 SHA-256；macOS 另核验第二份构建的 DMG。测试程序留在安装目录外，绑定桌面和服务摘要。它使用运行器已有的管理员权限执行维护；普通用户直接运行包内桌面程序，通过 `--tun-service-status` 和 `--verify-install` 验证初装、原路径升级、拒绝旧授权、修复、卸载和重新安装。结束时比对安装文件和两轮网络基线。该范围不开启 TUN，不触发管理员弹窗。
+前五个范围使用发行配置的服务和独立测试客户端。macOS 复用安装脚本并检查双向 XPC；Windows 使用 SCM、LocalSystem 和降为中等完整性的客户端。
 
-前五个范围使用发行配置的服务和独立测试客户端。macOS 复用安装脚本并检查双向 XPC；Windows 使用 SCM、LocalSystem 和降为中等完整性的客户端。托管测试无法验证实际用户看到的认证界面、用户撤销后台许可、物理出口或最终 GPUI 窗口。下列桌面验收仍须按最终包摘要单独记录。
+### 安装包与窗口
+
+`installed` 使用同一提交的两份优化版 ZIP，首份使用优化级别 2，第二份使用默认发行配置。安装目录外的测试程序绑定桌面和服务摘要，使用运行器已有的管理员权限执行维护。普通用户运行包内的 `--tun-service-status` 和 `--verify-install`。以下 SHA-256 仅供复核 `df00a554bd1944ed5c449acc923d84660abf1ca9` 的升级测试，不能用来校验其他构建。
+
+| 平台 | 升级 ZIP SHA-256 | 升级 DMG SHA-256 |
+| --- | --- | --- |
+| Apple Silicon | `c27edba5b7d10a6b7e79dcd023313ee6ba6a70282c681c98baf83f47c231ff58` | `7ba7c9357dde775f2f27fc2ccfef610c430ffb3c6ead7011381785f039736a97` |
+| Intel Mac | `050dc1b7b5c74d510f55754d5e670f7f41539e53df91766b11512a8e40a82bdd` | `489de861fc522803032841762b2cbb7891f59d37e9470a3a2bf6d96d0c4398ce` |
+| Windows x64 | `efab948c5c733bba225a7b08c32df01212a8b5725c277e6ffdc185105bd2c783` | 无 |
+
+[原生窗口测试](README.md#native-window-and-single-instance-behavior)使用优化版 GPUI、合成配置及随机回环端口。逐项检查隐藏时的流量、二次启动唤回原窗口、强制退出后的锁和监听释放、重新启动替换过期记录、正常退出保存窗口尺寸并清理文件。Windows 的 `window` 范围仅在新建的 Server 2025 x64 虚拟机内运行，使用独立窗口站和普通用户令牌，不切换输入桌面。
+
+macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。Apple Silicon 本机测试 `386f08452425a40355c0c64399978c18378ca010` 的 ZIP（SHA-256 `9b5d16b335b8855d533973cb18dc684fbf23b58d05514689955d22851d423c57`）已通过上述五项及网络基线检查。该结果只覆盖这份本地构建。
+
+`candidate` 将四平台构建合并成一份保留七天的 CI 产物。三台新虚拟机用其中的原始 ZIP 作为 `installed` 的升级包，另一台 Windows 虚拟机用同一 ZIP 执行 `window`。只重新构建升级前的对照包。核对产物 ID、提交、`SHA256SUMS.txt` 本身和八个文件的 SHA-256；每台虚拟机都须在验收前后通过整份清单检查。macOS 另将原始 DMG 只读挂载并与 ZIP 比对。手动运行没有发布权限。
+
+`installed`、`window` 和 `candidate` 均不开启 TUN。窗口测试只观察窗口状态，不检查画面内容。真实管理员认证、后台许可撤销、实际桌面环境和物理网络出口仍须按最终包摘要单独验收。
 
 ## 两平台共用验收
 
