@@ -4,7 +4,7 @@
 use super::{
     api::Api,
     assets::{self, Workspace},
-    host::Changes,
+    host::{CORE_READY, Changes},
     network::{Audit, settle},
     platform,
 };
@@ -184,8 +184,9 @@ fn start(stack: &str, ipv6: bool, conflict: Option<usize>) -> Result<Fixture> {
     let mut process = platform::spawn_command(command, &work)?;
     let api = Api::new(work.controller.clone(), process.id());
     ensure!(
-        settle(IO, || api.version()),
-        "Private controller was not ready"
+        settle(CORE_READY, || api.version()),
+        "Private controller was not ready: conflict={conflict:?}, running={}",
+        process.running()?
     );
     ensure!(process.running()? && fs::metadata(&root)?.mode() & 0o077 == 0);
     Ok(Fixture {

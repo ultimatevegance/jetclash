@@ -23,6 +23,7 @@ use std::{
 use uuid::Uuid;
 
 const INVALID: &str = "Session unavailable";
+pub(super) const CORE_READY: Duration = Duration::from_secs(10);
 const REQUEST: Duration = Duration::from_secs(12);
 const LEASE: Duration = Duration::from_secs(8);
 const PREPARE: Duration = Duration::from_secs(60);
@@ -496,7 +497,7 @@ impl Child {
     }
 
     fn ready(&mut self) -> Result<()> {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + CORE_READY;
         while Instant::now() < until {
             ensure!(self.state.attached() && self.process.running()?, INVALID);
             if self.state.api.version()

@@ -108,7 +108,7 @@ fn disabled_core_checks_its_private_pipe_and_listener_before_and_after_reload() 
         let api = Api::new(endpoint.clone(), pid);
         drop(work);
         ensure!(
-            settle(Duration::from_secs(10), || api.version()),
+            settle(crate::host::CORE_READY, || api.version()),
             "Private pipe was not ready"
         );
         ensure!(process.running()? && reopen().is_err());
