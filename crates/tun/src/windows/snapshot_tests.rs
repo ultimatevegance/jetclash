@@ -76,6 +76,7 @@ fn name_and_guid_must_both_be_new_and_belong_to_one_live_adapter() -> Result<()>
         InterfaceLuid: NET_LUID_LH { Value: ID.luid },
         InterfaceIndex: ID.index,
         InterfaceGuid: GUID::from_u128(0x01020304_0506_0708_090a_0b0c0d0e0f10),
+        Type: IF_TYPE_PROP_VIRTUAL,
         OperStatus: IfOperStatusUp,
         MediaConnectState: MediaConnectStateConnected,
         ..Default::default()
@@ -89,7 +90,7 @@ fn name_and_guid_must_both_be_new_and_belong_to_one_live_adapter() -> Result<()>
     assert_eq!(inspect(&[row], true)?, Some(ID));
     assert!(inspect(&[row], false).is_err());
     assert!(inspect(&[row, row], true).is_err());
-    for n in 0..7 {
+    for n in 0..8 {
         let mut other = row;
         match n {
             0 => other.InterfaceIndex = 0,
@@ -98,15 +99,24 @@ fn name_and_guid_must_both_be_new_and_belong_to_one_live_adapter() -> Result<()>
             3 => other.MediaConnectState = 0,
             4 => other.InterfaceGuid.data1 ^= 1,
             5 => other.Alias[0] = b'j'.into(),
+            6 => other.Type = 6,
             _ => other.Alias[0] = b'T'.into(),
         }
         for active in [true, false] {
             assert!(inspect(&[other], active).is_err(), "{n}, active={active}");
         }
     }
-    row.InterfaceGuid.data1 ^= 1;
-    row.Alias[0] = b'T'.into();
-    assert!(inspect(&[row], false)?.is_none());
+    let mut other = row;
+    other.InterfaceGuid.data1 ^= 1;
+    other.Alias[0] = b'T'.into();
+    assert!(inspect(&[other], false)?.is_none());
+    assert!(inspect(&[row, other], true).is_err());
+    other.InterfaceIndex += 1;
+    assert!(inspect(&[row, other], true).is_err());
+    other.InterfaceLuid.Value = ID.luid + 1;
+    assert_eq!(inspect(&[row, other], true)?, Some(ID));
+    other.InterfaceIndex = ID.index;
+    assert!(inspect(&[row, other], true).is_err());
     Ok(())
 }
 
@@ -278,6 +288,49 @@ fn route(net: IpNet, gateway: &str) -> MIB_IPFORWARD_ROW2 {
         ValidLifetime: u32::MAX,
         ..Default::default()
     }
+}
+
+#[test]
+fn removal_requires_both_identifiers_to_be_free_in_every_ip_table() -> Result<()> {
+    ID.unbound(&[], &[], &[])?;
+    for family in [AF_INET, AF_INET6] {
+        for (luid, index) in [
+            (ID.luid, ID.index),
+            (ID.luid, ID.index + 1),
+            (ID.luid + 1, ID.index),
+            (ID.luid + 1, ID.index + 1),
+        ] {
+            let free = luid != ID.luid && index != ID.index;
+            let binding = MIB_IPINTERFACE_ROW {
+                Family: family,
+                InterfaceLuid: NET_LUID_LH { Value: luid },
+                InterfaceIndex: index,
+                ..Default::default()
+            };
+            let (mut addr, mut path) = if family == AF_INET {
+                (
+                    unicast("192.0.2.5/24"),
+                    route("192.0.2.0/24".parse()?, "192.0.2.1"),
+                )
+            } else {
+                (
+                    unicast("2001:db8::5/64"),
+                    route("2001:db8::/64".parse()?, "2001:db8::1"),
+                )
+            };
+            addr.InterfaceLuid.Value = luid;
+            addr.InterfaceIndex = index;
+            path.InterfaceLuid.Value = luid;
+            path.InterfaceIndex = index;
+            addresses(&[addr], None, true)?;
+            routes(&[path], None, &BTreeSet::new())?;
+            assert_eq!(ID.unbound(&[binding], &[], &[]).is_ok(), free);
+            assert_eq!(ID.unbound(&[], &[addr], &[]).is_ok(), free);
+            assert_eq!(ID.unbound(&[], &[], &[path]).is_ok(), free);
+            assert_eq!(ID.unbound(&[binding], &[addr], &[path]).is_ok(), free);
+        }
+    }
+    Ok(())
 }
 
 #[test]

@@ -2,7 +2,11 @@
 //! skips its class-installer call. Only retire the exact unplugged instance
 //! seen at Commit. Never open Wintun, enumerate removal candidates, remove
 //! a driver package or change IP configuration here.
-use super::{INVALID, Policy, assets, network, ownership::Device, settle, wide};
+use super::{
+    INVALID, Policy, assets, network,
+    ownership::{Device, remove_unplugged},
+    settle, wide,
+};
 use anyhow::{Context, Result, ensure};
 use std::{path::Path, ptr::null_mut, time::Duration};
 use windows_sys::Win32::{
@@ -111,20 +115,7 @@ impl Drop for Set {
     }
 }
 
-fn remove(dir: &Path, policy: &Policy, saved: &[u8], node: Node) -> Result<()> {
-    let verify = || -> Result<()> {
-        let id = network::unplugged(policy)?;
-        let device = node.device(policy, id, false)?;
-        device.verify(
-            dir,
-            &policy.adapter.device,
-            saved,
-            node.date(DEVPKEY_Device_LastRemovalDate)?,
-        )?;
-        ensure!(network::device_node(policy, false)?.is_none(), INVALID);
-        Ok(())
-    };
-    verify()?;
+fn prepare(policy: &Policy, node: &Node) -> Result<((Set, SP_DEVINFO_DATA), u32)> {
     // SAFETY: restrict this empty set to local network devices.
     let raw = unsafe { SetupDiCreateDeviceInfoList(&GUID_DEVCLASS_NET, null_mut()) };
     ensure!(raw != -1, INVALID);
@@ -167,18 +158,24 @@ fn remove(dir: &Path, policy: &Policy, saved: &[u8], node: Node) -> Result<()> {
             INVALID
         );
     }
-    verify()?;
+    Ok(((set, info), options.Flags))
+}
+
+fn uninstall((set, info): (Set, SP_DEVINFO_DATA)) -> Result<u32> {
+    let mut options = SP_DEVINSTALL_PARAMS_W {
+        cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32,
+        ..Default::default()
+    };
     // SAFETY: target only the rechecked device element. The caller has
     // verified process exit and holds the exclusive workspace lock.
     unsafe {
         ensure!(
             SetupDiCallClassInstaller(DIF_REMOVE, set.0, &info) != 0
-                && SetupDiGetDeviceInstallParamsW(set.0, &info, &mut options) != 0
-                && options.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT) == 0,
+                && SetupDiGetDeviceInstallParamsW(set.0, &info, &mut options) != 0,
             INVALID
         );
     }
-    Ok(())
+    Ok(options.Flags)
 }
 
 pub(super) fn reconcile(dir: &Path, policy: &Policy) -> Result<()> {
@@ -198,7 +195,23 @@ pub(super) fn reconcile(dir: &Path, policy: &Policy) -> Result<()> {
         INVALID
     );
     if let Some(node) = network::device_node(policy, true)? {
-        remove(dir, policy, &saved, Node(node))?;
+        let node = Node(node);
+        remove_unplugged(
+            || {
+                let id = network::unplugged(policy)?;
+                let device = node.device(policy, id, false)?;
+                device.verify(
+                    dir,
+                    &policy.adapter.device,
+                    &saved,
+                    node.date(DEVPKEY_Device_LastRemovalDate)?,
+                )?;
+                ensure!(network::device_node(policy, false)?.is_none(), INVALID);
+                Ok(())
+            },
+            || prepare(policy, &node),
+            uninstall,
+        )?;
     }
     Ok(())
 }

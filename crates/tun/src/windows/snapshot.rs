@@ -69,8 +69,38 @@ fn luid(id: NET_LUID_LH) -> u64 {
 }
 
 impl Interface {
-    pub(super) fn distinct(self, other: NET_LUID_LH, index: u32) -> bool {
+    fn distinct(self, other: NET_LUID_LH, index: u32) -> bool {
         self.luid != luid(other) && self.index != index
+    }
+
+    fn unique(self, rows: &[MIB_IF_ROW2]) -> bool {
+        rows.iter()
+            .filter(|row| !self.distinct(row.InterfaceLuid, row.InterfaceIndex))
+            .count()
+            == 1
+    }
+
+    // Unplugging can leave IP Helper rows behind while either identifier is
+    // still in use. Even a route unrelated to the fake address pools counts.
+    pub(super) fn unbound(
+        self,
+        interfaces: &[MIB_IPINTERFACE_ROW],
+        addresses: &[MIB_UNICASTIPADDRESS_ROW],
+        routes: &[MIB_IPFORWARD_ROW2],
+    ) -> Result<()> {
+        ensure!(
+            interfaces
+                .iter()
+                .all(|r| self.distinct(r.InterfaceLuid, r.InterfaceIndex))
+                && addresses
+                    .iter()
+                    .all(|r| self.distinct(r.InterfaceLuid, r.InterfaceIndex))
+                && routes
+                    .iter()
+                    .all(|r| self.distinct(r.InterfaceLuid, r.InterfaceIndex)),
+            INVALID
+        );
+        Ok(())
     }
 }
 
@@ -114,13 +144,17 @@ pub(super) fn interface(
                 && found.is_none()
                 && id.luid != 0
                 && id.index != 0
+                && row.Type == IF_TYPE_PROP_VIRTUAL
                 && row.OperStatus == IfOperStatusUp
                 && row.MediaConnectState == MediaConnectStateConnected,
             INVALID
         );
         found = Some(id);
     }
-    ensure!(found.is_some() == active, INVALID);
+    ensure!(
+        found.is_some() == active && found.is_none_or(|id| id.unique(rows)),
+        INVALID
+    );
     Ok(found)
 }
 
@@ -154,13 +188,7 @@ pub(super) fn unplugged(rows: &[MIB_IF_ROW2], name: &str, wanted: [u8; 16]) -> R
         found = Some(id);
     }
     let id = found.context(INVALID)?;
-    ensure!(
-        rows.iter()
-            .filter(|row| !id.distinct(row.InterfaceLuid, row.InterfaceIndex))
-            .count()
-            == 1,
-        INVALID
-    );
+    ensure!(id.unique(rows), INVALID);
     Ok(id)
 }
 

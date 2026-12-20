@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use jetclash_tun::hosted::{Adapter, Policy};
 use std::path::Path;
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{DI_NEEDREBOOT, DI_NEEDRESTART};
 
 const INVALID: &str = "Unconfirmed firewall ownership";
 
@@ -48,6 +49,24 @@ impl Device {
         );
         Ok(())
     }
+}
+
+/// Verify the unplugged device before opening it and again after preparing
+/// the exact SetupAPI element. Neither a pending restart nor an unsuccessful
+/// flags query can be treated as a completed uninstall. The caller must
+/// independently verify OS absence before retiring the session.
+pub(super) fn remove_unplugged<T>(
+    mut verify: impl FnMut() -> Result<()>,
+    open: impl FnOnce() -> Result<(T, u32)>,
+    remove: impl FnOnce(T) -> Result<u32>,
+) -> Result<()> {
+    const RESTART: u32 = DI_NEEDRESTART | DI_NEEDREBOOT;
+    verify()?;
+    let (target, flags) = open()?;
+    ensure!(flags & RESTART == 0, "Pending device restart");
+    verify()?;
+    ensure!(remove(target)? & RESTART == 0, "Device restart required");
+    Ok(())
 }
 
 pub(super) fn intent<'a>(
@@ -110,6 +129,64 @@ pub(super) fn examine(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn removal_requires_a_stable_target_and_unambiguous_installer_results() {
+        for fault in [
+            "unproven",
+            "open",
+            "pending restart",
+            "pending reboot",
+            "replaced",
+            "uninstall",
+            "readback",
+            "restart",
+            "reboot",
+            "success",
+        ] {
+            let checks = Cell::new(0);
+            let opened = Cell::new(false);
+            let called = Cell::new(false);
+            let result = remove_unplugged(
+                || {
+                    checks.set(checks.get() + 1);
+                    ensure!(fault != "unproven" && !(checks.get() == 2 && fault == "replaced"));
+                    Ok(())
+                },
+                || {
+                    assert_eq!(checks.get(), 1);
+                    opened.set(true);
+                    ensure!(fault != "open");
+                    let flags = match fault {
+                        "pending restart" => DI_NEEDRESTART,
+                        "pending reboot" => DI_NEEDREBOOT,
+                        _ => 0,
+                    };
+                    Ok((17, flags))
+                },
+                |target| {
+                    assert_eq!((target, checks.get()), (17, 2));
+                    called.set(true);
+                    ensure!(!matches!(fault, "uninstall" | "readback"));
+                    Ok(match fault {
+                        "restart" => DI_NEEDRESTART,
+                        "reboot" => DI_NEEDREBOOT,
+                        _ => 0,
+                    })
+                },
+            );
+            assert_eq!(opened.get(), fault != "unproven", "{fault}");
+            assert_eq!(
+                called.get(),
+                matches!(
+                    fault,
+                    "uninstall" | "readback" | "restart" | "reboot" | "success"
+                ),
+                "{fault}"
+            );
+            assert_eq!(result.is_ok(), fault == "success", "{fault}");
+        }
+    }
 
     #[test]
     fn unplugged_instance_must_have_the_same_installation_and_arrival() -> Result<()> {

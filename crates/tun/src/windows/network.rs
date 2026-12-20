@@ -138,16 +138,13 @@ pub fn unplugged(policy: &Policy) -> Result<Interface> {
     ensure!(device_node(policy, false)?.is_none(), INVALID);
     let id = rows!(GetIfTable2Ex,MibIfTableRaw,rows:MIB_IF_ROW2,
         snapshot::unplugged(rows,name,wanted))?;
-    rows!(GetIpInterfaceTable,AF_UNSPEC,rows:MIB_IPINTERFACE_ROW,
-        ensure!(rows.iter().all(|r| id.distinct(r.InterfaceLuid,r.InterfaceIndex)), INVALID));
-    rows!(GetUnicastIpAddressTable,AF_UNSPEC,rows:MIB_UNICASTIPADDRESS_ROW,{
-        ensure!(rows.iter().all(|r| id.distinct(r.InterfaceLuid,r.InterfaceIndex)), INVALID);
-        snapshot::addresses(rows,None,policy.ipv6)
-    })?;
-    rows!(GetIpForwardTable2,AF_UNSPEC,rows:MIB_IPFORWARD_ROW2,{
-        ensure!(rows.iter().all(|r| id.distinct(r.InterfaceLuid,r.InterfaceIndex)), INVALID);
-        snapshot::routes(rows,None,&BTreeSet::new())
-    })?;
+    rows!(GetIpInterfaceTable,AF_UNSPEC,interfaces:MIB_IPINTERFACE_ROW,
+    rows!(GetUnicastIpAddressTable,AF_UNSPEC,addresses:MIB_UNICASTIPADDRESS_ROW,
+        rows!(GetIpForwardTable2,AF_UNSPEC,routes:MIB_IPFORWARD_ROW2,{
+            id.unbound(interfaces,addresses,routes)?;
+            snapshot::addresses(addresses,None,policy.ipv6)?;
+            snapshot::routes(routes,None,&BTreeSet::new())
+        })))?;
     snapshot::dns_on(&adapters()?, policy, None, best_route)?;
     let normal = rows!(GetIfTable2Ex,MibIfTableNormal,rows:MIB_IF_ROW2,
         snapshot::unplugged(rows,name,wanted))?;
