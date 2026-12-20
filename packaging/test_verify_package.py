@@ -1,7 +1,7 @@
 """Offline package checks with temporary files and simulated platform tools."""
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import plistlib
 import runpy
 import shutil
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 
@@ -486,6 +486,63 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ZIP file list"):
             V["verify"](*self.args)
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX modes")
+    def test_macos_candidate_needs_only_the_pinned_zip_and_checks_local_trust(self):
+        PKG["archive"](self.app, self.zip)
+        shutil.rmtree(self.app)
+        dest = self.dist / "isolated"
+        dest.mkdir()
+        args = self.zip, PKG["digest"](self.zip), dest, *self.args[1:]
+        for invalid in ("", "0" * 64, args[1].upper()):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                V["unpack_candidate"](self.zip, invalid, *args[2:])
+        with self.assertRaisesRegex(ValueError, "native"):
+            V["unpack_candidate"](*args[:-1], "x86_64-apple-darwin")
+        self.assertEqual(list(dest.iterdir()), [])
+        self.run.assert_not_called()
+        trust = Mock()
+        with patch.dict(V["unpack_candidate"].__globals__, check_trust=trust):
+            app = V["unpack_candidate"](*args)
+        trust.assert_called_once_with(app, "-")
+        self.assertEqual(app, dest / self.app.name)
+        with self.assertRaisesRegex(ValueError, "empty private"):
+            V["unpack_candidate"](*args)
+        self.assertFalse(self.app.exists())
+
+    def test_candidate_rejects_changed_layout_and_link_before_writing_any_file(self):
+        dest = self.dist / "private"
+        dest.mkdir()
+        names = sorted(V["candidate_files"]("macos", "arm64"))
+        for issue in ("missing", "path", "case", "order", "link", "empty", "mode", "method"):
+            files = names.copy()
+            if issue == "missing":
+                files.pop()
+            if issue == "path":
+                files[-1] = "../unexpected"
+            if issue == "case":
+                files[-1] = files[-1].lower()
+            if issue == "order":
+                files.reverse()
+            with zipfile.ZipFile(self.zip, "w") as package:
+                for name in files:
+                    entry = zipfile.ZipInfo(name)
+                    entry.create_system = 3
+                    entry.compress_type = zipfile.ZIP_DEFLATED
+                    entry.external_attr = (0o100755 if "/MacOS/" in name else 0o100644) << 16
+                    if name == files[-1]:
+                        if issue == "link":
+                            entry.external_attr = 0o120777 << 16
+                        if issue == "mode":
+                            entry.external_attr = 0o100666 << 16
+                        if issue == "method":
+                            entry.compress_type = zipfile.ZIP_STORED
+                    package.writestr(entry, b"" if issue == "empty" and name == files[-1] else b"fixture")
+            with self.subTest(issue=issue), self.assertRaisesRegex(ValueError, "candidate"):
+                V["unpack_candidate"](self.zip, PKG["digest"](self.zip), dest, *self.args[1:])
+            self.assertEqual(list(dest.iterdir()), [])
+            self.assertFalse((self.dist / "unexpected").exists())
+        self.run.assert_not_called()
+
     def test_unsafe_zip_rejected_before_extraction(self):
         dest = self.dist / "install"
         dest.mkdir()
@@ -562,6 +619,21 @@ class VerificationTests(unittest.TestCase):
                     self.assertFalse(installed.exists())
                     self.assertFalse(self.smoke_home.exists())
                     if system == "windows":
+                        # Reproduce native Windows ordering on the POSIX checks runner.
+                        archive = app.with_suffix(".zip")
+                        ordered = sorted(V["inventory"](app).items(), key=lambda pair: PureWindowsPath(pair[0]))
+                        with zipfile.ZipFile(archive, "w") as package:
+                            for name, file in ordered:
+                                entry = zipfile.ZipInfo(name)
+                                entry.create_system = 3
+                                entry.external_attr = (0o100755 if name.endswith(".exe") else 0o100644) << 16
+                                package.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+                        dest = self.dist / "candidate-copy"
+                        dest.mkdir()
+                        copy = V["unpack_candidate"](archive, PKG["digest"](archive), dest, system,
+                                                     "x86_64", target)
+                        self.assertEqual(copy, dest / app.name)
+                        self.assertEqual((copy / service.name).read_bytes(), service.read_bytes())
                         original = service.read_bytes()
                         for data, error in ((None, "Missing Windows TUN service"),
                                              (machine_fixture(system, arm=True), "expected x86_64"),

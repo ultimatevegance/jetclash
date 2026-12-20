@@ -43,6 +43,18 @@ class ServiceFixtureTests(unittest.TestCase):
                             S["guard"]()
                     with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"]):
                         self.assertEqual(S["guard"](), target)
+                for scope in ("service", "adapter", "resolver", "desktop", "takeover", "window", "installed"):
+                    with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope,
+                                    JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"] if scope == "takeover" else "",
+                                    JETCLASH_TEST_CANDIDATE_SHA256="a" * 64):
+                        if scope == "installed" or (system == "win32" and scope == "window"):
+                            self.assertEqual(S["guard"](), target)
+                            for bad in ("", "0" * 63, "F" * 64, "g" * 64):
+                                with patch.dict(os.environ, {S["CANDIDATE"]: bad}), self.assertRaises(ValueError):
+                                    S["guard"]()
+                        else:
+                            with self.assertRaises(ValueError):
+                                S["guard"]()
                 with patch.dict(os.environ, JETCLASH_TEST_TAKEOVER=env["GITHUB_SHA"]), self.assertRaises(ValueError):
                     S["guard"]()
                 for key in env:

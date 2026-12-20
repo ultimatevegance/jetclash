@@ -5,6 +5,7 @@ packaged desktop with an external coordinator. Other scopes authorize a libtest 
 Neither test binaries nor grants leave the VM.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ TARGETS = {
     "x86_64-apple-darwin": ("darwin", "macOS"),
     "x86_64-pc-windows-msvc": ("win32", "Windows"),
 }
+CANDIDATE = "JETCLASH_TEST_CANDIDATE_SHA256"
 
 
 def guard():
@@ -39,6 +41,8 @@ def guard():
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and (scope in ("service", "adapter", "resolver", "desktop", "takeover", "installed")
                  or (scope == "window" and sys.platform == "win32"))
+            and (CANDIDATE not in os.environ or (scope in ("installed", "window")
+                 and re.fullmatch("[0-9a-f]{64}", os.environ[CANDIDATE])))
             and os.environ.get("JETCLASH_TEST_TAKEOVER", "") == (revision if scope == "takeover" else "")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
@@ -390,6 +394,22 @@ def package_env(generation):
     return env
 
 
+def candidate_digests():
+    """Only the verified, complete assembly produced in this workflow run."""
+    guard()
+    release = runpy.run_path(str(ROOT / "scripts/release-assets.py"))
+    folder = ROOT / "candidate"
+    manifest = folder / release["SUMS"]
+    expected = os.environ[CANDIDATE]
+    if release["verify"](folder, release["ASSETS"]) != expected:
+        raise ValueError("Candidate manifest changed in transit")
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("Candidate manifest changed after verification")
+    return {name: digest for digest, name in (
+        line.split("  ") for line in data.decode("ascii").splitlines())}
+
+
 def packaged(tmp, generation, target, mac):
     """Only the contents of the verified archive will enter the installation."""
     scope = "window" if generation == "window" else "installed"
@@ -398,22 +418,36 @@ def packaged(tmp, generation, target, mac):
     env = package_env(generation)
     system = "macos" if mac else "windows"
     arch = "arm64" if target.startswith("aarch64-") else "x86_64"
-    dist = ROOT / "dist"
-    subprocess.run([sys.executable, "-I", "scripts/package-jetclash.py"], check=True, env=env)
+    # In a candidate run only the previous generation is built here. Never
+    # substitute a rebuild for a missing, changed or invalid release archive.
+    candidate = CANDIDATE in os.environ and generation != "previous"
+    dist = ROOT / ("candidate" if candidate else "dist")
+    archive = dist / f"JetClash-{system}-{arch}.zip"
     smoke = runpy.run_path(str(ROOT / "scripts/smoke-package.py"))
     verify = smoke["VERIFY"]
-    staged = verify["verify"](dist, system, arch, target, release=mac)
-    archive = dist / f"JetClash-{system}-{arch}.zip"
-    digest = PKG["digest"](archive)
     extracted = tmp / generation
     extracted.mkdir()
-    verify["check_zip"](staged, archive, extract_to=extracted)
+    if candidate:
+        expected = candidate_digests()
+        digest = expected[archive.name]
+        app = verify["unpack_candidate"](archive, digest, extracted, system, arch, target)
+    else:
+        subprocess.run([sys.executable, "-I", "scripts/package-jetclash.py"], check=True, env=env)
+        staged = verify["verify"](dist, system, arch, target, release=mac)
+        digest = PKG["digest"](archive)
+        verify["check_zip"](staged, archive, extract_to=extracted)
+        app = extracted / staged.name
     smoke["check_copy"](extracted, system, arch, target, archive)
     if generation == "upgrade" and mac:
         dmg = runpy.run_path(str(ROOT / "scripts/package-dmg.py"))
-        image = dmg["build"](dist, system, arch, target)
+        if candidate:
+            image = archive.with_suffix(".dmg")
+            if PKG["digest"](image) != expected[image.name]:
+                raise ValueError("Candidate image changed in transit")
+            dmg["verify_image"](image, app, archive, system, arch, target)
+        else:
+            image = dmg["build"](dist, system, arch, target)
         print(f"{image.name} SHA-256: {PKG['digest'](image)}", flush=True)
-    app = extracted / staged.name
     verify["check_zip"](app, archive)
     if digest != PKG["digest"](archive):
         raise ValueError("Archive changed during package verification")
@@ -527,12 +561,20 @@ def main():
         test = "windows::scm::runner::installed_service"
     if os.path.lexists(install):
         raise ValueError("Refusing to touch an existing installation")
+    if CANDIDATE in os.environ:
+        candidate_digests()
+    elif os.path.lexists(ROOT / "candidate"):
+        raise ValueError("An assembled candidate requires the original manifest SHA-256")
     with tempfile.TemporaryDirectory(prefix="service-ci-") as tmp:
-        if os.environ["JETCLASH_TEST_SCOPE"] == "window":
-            windows_window(Path(tmp), target, install)
-            return
-        if os.environ["JETCLASH_TEST_SCOPE"] == "installed":
-            installed_packages(Path(tmp), target, mac, install, test)
+        scope = os.environ["JETCLASH_TEST_SCOPE"]
+        if scope in ("installed", "window"):
+            if scope == "window":
+                windows_window(Path(tmp), target, install)
+            else:
+                installed_packages(Path(tmp), target, mac, install, test)
+            if CANDIDATE in os.environ:
+                candidate_digests()
+                print("PASS: tested assembled SHA256SUMS.txt", os.environ[CANDIDATE], flush=True)
             return
         app = Path(tmp) / "current" / install.name
         upgrading = os.environ["JETCLASH_TEST_SCOPE"] == "service"

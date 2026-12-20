@@ -3,7 +3,7 @@
 
 import argparse
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import plistlib
 import runpy
 import shutil
@@ -26,10 +26,12 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def options(description, mac_only=False, *, release=False):
+def options(description, mac_only=False, *, release=False, pinned_zip=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
     parser.add_argument("--arch", choices=ARCHES, help="defaults to native Python CPU")
+    if pinned_zip:
+        parser.add_argument("--zip-sha256", help="verify a trusted CI ZIP without a staging tree")
     if release:
         parser.add_argument("--developer-id", help="require this full Developer ID Application identity")
         parser.add_argument("--release", action="store_true",
@@ -42,6 +44,8 @@ def options(description, mac_only=False, *, release=False):
         parser.error("unsupported host for this command")
     require(not args.dist.is_symlink(), "dist must not be a symlink")
     result = args.dist.absolute(), system, arch, f"{ARCHES[arch]}-{suffix}"
+    if pinned_zip:
+        return *result, args.zip_sha256
     if release:
         if args.developer_id is not None and (
                 system != "macos" or not PKG["DEVELOPER"].fullmatch(args.developer_id)):
@@ -94,6 +98,68 @@ def check_zip(app, archive, *, extract_to=None):
                     digest = PKG["digest"](dest)
             require(digest == PKG["digest"](path), f"ZIP content mismatch: {path}")
     return set(files.values())
+
+
+def candidate_files(system, arch):
+    """Paths from the checkout, never derived from names in a downloaded ZIP."""
+    require((system, arch) in {("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64")},
+            "Expected a local macOS or Windows x64 package")
+    mac = system == "macos"
+    app = Path("JetClash.app/Contents" if mac else "JetClash-windows-x86_64")
+    resources = app / "Resources" if mac else app
+    engines = resources / "engines"
+    paths = {resources / name for name in PKG["NOTICES"]}
+    paths.update(engines / name for name in (*PKG["DATA"], *PKG["ENGINE_LICENSES"]))
+    if mac:
+        paths.update([app / "Info.plist", app / "_CodeSignature/CodeResources",
+                      resources / "JetClash.icns"])
+        programs = {app / "MacOS" / name for name in ("jetclash", PKG["SERVICE"], "mihomo")}
+    else:
+        paths.add(app / "JetClash.svg")
+        programs = {app / "jetclash.exe", app / (PKG["SERVICE"] + ".exe"), engines / "mihomo.exe"}
+    return {path.as_posix(): path in programs for path in paths | programs}
+
+
+def unpack_candidate(archive, expected_sha256, dest, system, arch, target):
+    """Check an exact local-distribution archive independently of the build directory."""
+    layout = candidate_files(system, arch)
+    require(target == ENGINE["native_target"]()
+            and PKG["SYSTEMS"].get(target.partition("-")[2]) == system
+            and target.partition("-")[0] == ARCHES[arch], "Expected a native distribution")
+    require(not dest.is_symlink() and dest.is_dir() and not any(dest.iterdir()),
+            "Candidate extraction requires an empty private directory")
+    require(archive.name == f"JetClash-{system}-{arch}.zip"
+            and not archive.is_symlink() and archive.is_file()
+            and 0 < archive.stat().st_size <= 512 * 1024 * 1024
+            and PKG["digest"](archive) == expected_sha256, "Candidate ZIP SHA-256 mismatch")
+    # archive() sorts native Path objects before serializing the names with
+    # forward slashes. WindowsPath compares components case-insensitively.
+    names = sorted(layout, key=PureWindowsPath if system == "windows" else PurePosixPath)
+    with zipfile.ZipFile(archive) as package:
+        require(package.namelist() == names, "Unexpected candidate contents or order")
+        entries = package.infolist()
+        require(sum(entry.file_size for entry in entries) <= 512 * 1024 * 1024,
+                "Oversized candidate")
+        for name, entry in zip(names, entries, strict=True):
+            mode = entry.external_attr >> 16
+            # Windows stat may report no Unix execute bits even for a PE file.
+            modes = {0o755} if layout[name] else {0o644}
+            if system == "windows" and layout[name]:
+                modes.add(0o644)
+            require(entry.orig_filename == name and entry.create_system == 3
+                    and mode in {stat.S_IFREG | m for m in modes}
+                    and entry.compress_type == zipfile.ZIP_DEFLATED
+                    and not entry.flag_bits and 0 < entry.file_size <= 192 * 1024 * 1024,
+                    "Invalid candidate entry")
+        for name in names:
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with package.open(name) as src, path.open("xb") as out:
+                shutil.copyfileobj(src, out)
+            path.chmod(0o755 if layout[name] else 0o644)
+    app = verify(dest, system, arch, target, release=system == "macos", archive=archive)
+    require(PKG["digest"](archive) == expected_sha256, "Candidate changed during verification")
+    return app
 
 
 def check_resources(resources):

@@ -31,18 +31,23 @@ def clean_console():
         raise ValueError("Requires a clean, standard-user macOS console without a JetClash installation")
 
 
-def smoke(dist, system, arch, target):
+def smoke(dist, system, arch, target, zip_sha256=None):
     clean_console()
     if system != "macos" or target != VERIFY["ENGINE"]["native_target"]():
         raise ValueError("Use a native macOS ZIP")
     os.chdir(ROOT)
-    app = VERIFY["verify"](dist, system, arch, target, release=True)
     archive = dist / f"JetClash-macos-{arch}.zip"
-    digest = PKG["digest"](archive)
     with tempfile.TemporaryDirectory(prefix="jetclash-window-") as tmp:
         root = Path(tmp).resolve(strict=True)
-        VERIFY["check_zip"](app, archive, extract_to=root)
-        copy = VERIFY["verify"](root, system, arch, target, archive=archive, release=True)
+        if zip_sha256 is None:
+            app = VERIFY["verify"](dist, system, arch, target, release=True)
+            digest = PKG["digest"](archive)
+            VERIFY["check_zip"](app, archive, extract_to=root)
+            copy = VERIFY["verify"](root, system, arch, target, archive=archive, release=True)
+        else:
+            app = None
+            digest = zip_sha256
+            copy = VERIFY["unpack_candidate"](archive, digest, root, system, arch, target)
         binaries = copy / "Contents/MacOS"
         observer = root / "observe"
         subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-fblocks", "-mmacosx-version-min=13.0",
@@ -58,7 +63,11 @@ def smoke(dist, system, arch, target):
             client = CI["client"](binaries / "jetclash-service", True, None, packaged=binaries / "jetclash")
             if not client.resolve().is_relative_to((ROOT / "target").resolve()):
                 raise ValueError("Unexpected window test executable")
-            CI["check_copy"](app, copy)
+            if app is not None:
+                CI["check_copy"](app, copy)
+            VERIFY["check_zip"](copy, archive)
+            if PKG["digest"](archive) != digest:
+                raise ValueError("Archive changed before window test")
             CI["exercise"](client, "runner::window::macos::packaged_window",
                            CI["baseline"](True), True, None, cwd=root)
         finally:
@@ -68,7 +77,8 @@ def smoke(dist, system, arch, target):
             else:
                 os.environ["CARGO_NET_OFFLINE"] = offline
             clean_console()
-        CI["check_copy"](app, copy)
+        if app is not None:
+            CI["check_copy"](app, copy)
         VERIFY["check_zip"](copy, archive)
         if PKG["digest"](archive) != digest:
             raise ValueError("Archive changed during window test")
@@ -76,4 +86,4 @@ def smoke(dist, system, arch, target):
 
 
 if __name__ == "__main__":
-    smoke(*VERIFY["options"](__doc__, mac_only=True))
+    smoke(*VERIFY["options"](__doc__, mac_only=True, pinned_zip=True))

@@ -1,0 +1,31 @@
+name: Service test tools
+description: Check a fresh hosted VM and prepare the locked native dependencies
+inputs:
+  desktop:
+    description: Whether the test also compiles a GPUI application
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      with:
+        python-version: '3.12'
+        architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+    - name: Verify the checkout and prepare the test coordinator
+      shell: bash
+      run: |
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+        cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
+    - uses: ./.github/actions/desktop-tools
+      if: inputs.desktop == 'true'
+    - name: Prepare native GPUI dependencies for offline builds
+      if: inputs.desktop == 'true'
+      shell: bash
+      run: |
+        cargo fetch --locked --target "$NATIVE_TARGET"
+        python -I scripts/ci-native.py setup
+    - name: Prepare pinned engines
+      shell: bash
+      run: python -I scripts/prepare-engines.py

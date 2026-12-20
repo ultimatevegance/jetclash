@@ -1,5 +1,6 @@
 /target/
 /dist/
+/candidate/
 **/target/
 **/.DS_Store
 /engines/*

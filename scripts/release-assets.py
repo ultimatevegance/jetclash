@@ -212,6 +212,8 @@ def main():
         stage(Path("dist"), Path("staged"), os.environ["NATIVE_TARGET"])
     elif task == "assemble":
         checksum = assemble(Path("incoming"), Path("release"))
+        print(f"{SUMS} SHA-256: {checksum}")
+        print((Path("release") / SUMS).read_text("ascii"), end="")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             print("manifest=" + checksum, file=out)
     else:
