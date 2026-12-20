@@ -1,11 +1,14 @@
 //! `cargo test --test mihomo -- --ignored`. The only destination is an
 //! ephemeral loopback fixture; this suite never touches system networking.
+#[path = "support/ports.rs"]
+mod fixture_ports;
 #[path = "mihomo/privacy.rs"]
 mod privacy;
 #[path = "support/vless.rs"]
 mod vless;
 
 use anyhow::{Result, bail, ensure};
+use fixture_ports::FixturePorts;
 use jetclash::{
     controller::Controller,
     data::{Mode, STARTER, State},
@@ -30,18 +33,22 @@ fn jetclash_core_supervisor() -> Result<()> {
     jetclash::watchdog::libtest_entry()
 }
 
-fn state() -> Result<State> {
-    FixturePorts::default().state()
+#[cfg(target_os = "macos")]
+#[test]
+fn fixture_claim_outlives_the_released_pair() -> Result<()> {
+    let mut ports = FixturePorts::default();
+    let port = ports.pair(HOST)?.2;
+    assert!((16384..32768).contains(&port));
+    let _tcp = TcpListener::bind((HOST, port))?;
+    let _udp = UdpSocket::bind((HOST, port))?;
+    assert_eq!(
+        FixturePorts::claim(port).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+    drop(ports);
+    FixturePorts::claim(port)?;
+    Ok(())
 }
-
-fn socket_pair() -> Result<(TcpListener, UdpSocket, u16)> {
-    FixturePorts::default().pair(HOST)
-}
-
-// Validation compares port numbers even when the OS separates protocols
-// or address families. Remember numbers after releasing a listener for startup.
-#[derive(Default)]
-struct FixturePorts(std::collections::HashSet<u16>);
 
 impl FixturePorts {
     fn state(&mut self) -> Result<State> {
@@ -54,50 +61,11 @@ impl FixturePorts {
     fn tcp(&mut self) -> Result<TcpListener> {
         for _ in 0..64 {
             let tcp = TcpListener::bind((HOST, 0))?;
-            if self.0.insert(tcp.local_addr()?.port()) {
+            if self.used.insert(tcp.local_addr()?.port()) {
                 return Ok(tcp);
             }
         }
         bail!("no distinct loopback TCP port")
-    }
-
-    fn udp(&mut self, host: impl Into<IpAddr>) -> Result<UdpSocket> {
-        let host = host.into();
-        for _ in 0..64 {
-            let udp = UdpSocket::bind((host, 0))?;
-            if self.0.insert(udp.local_addr()?.port()) {
-                return Ok(udp);
-            }
-        }
-        bail!("no distinct UDP port on {host}")
-    }
-
-    fn pair(&mut self, host: impl Into<IpAddr>) -> Result<(TcpListener, UdpSocket, u16)> {
-        let host = host.into();
-        for _ in 0..64 {
-            // On Darwin, an outbound datagram can take a released ephemeral
-            // port while another test is validating its profile. Request a
-            // random user port below the default ephemeral range instead.
-            #[cfg(target_os = "macos")]
-            let candidate = 16384 + uuid::Uuid::new_v4().as_fields().1 % 16384;
-            #[cfg(not(target_os = "macos"))]
-            let candidate = 0;
-            let tcp = match TcpListener::bind((host, candidate)) {
-                Ok(tcp) => tcp,
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
-                Err(e) => return Err(e.into()),
-            };
-            let port = tcp.local_addr()?.port();
-            if !self.0.insert(port) {
-                continue;
-            }
-            match UdpSocket::bind((host, port)) {
-                Ok(udp) => return Ok((tcp, udp, port)),
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        bail!("no distinct TCP/UDP port on {host}")
     }
 }
 
@@ -156,7 +124,8 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Vec<u8>> {
 #[ignore = "requires the verified native Mihomo executable"]
 fn actual_proxy_controller_selection_and_shutdown() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
     core.start(&s)?;
     let status = core.status();
@@ -247,7 +216,8 @@ fn stop_waits_for_the_engine_before_reusing_the_runtime() -> Result<()> {
     };
 
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     s.network.builtins = false;
     s.profile_mut(s.active)?.yaml = "rules: ['MATCH,REJECT']\n".into();
     let mut core = Mihomo::new(root.path());
@@ -447,9 +417,10 @@ fn profile_switch_restores_live_selection_and_isolates_identical_group_names() -
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
     let mut core = Mihomo::new(root.path());
-    let mut original = state()?;
-    let (reserved, _unused, port) = socket_pair()?;
-    let destination = TcpListener::bind((HOST, 0))?;
+    let mut ports = FixturePorts::default();
+    let mut original = ports.state()?;
+    let (reserved, _unused, port) = ports.pair(HOST)?;
+    let destination = ports.tcp()?;
     original.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Tcp,
@@ -525,10 +496,11 @@ fn profile_switch_restores_live_selection_and_isolates_identical_group_names() -
 fn forwarding_is_validated_on_activation_without_blocking_inactive_profiles() -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (local, _original_udp, port) = socket_pair()?;
-    let destination = TcpListener::bind((HOST, 0))?;
+    let (local, _original_udp, port) = ports.pair(HOST)?;
+    let destination = ports.tcp()?;
     s.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Tcp,
@@ -572,11 +544,12 @@ fn forwarding_is_validated_on_activation_without_blocking_inactive_profiles() ->
 fn forwarding_retarget_rolls_back_then_restarts_and_releases_on_delete() -> Result<()> {
     use jetclash::data::{ForwardProtocol, PortForward};
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
-    let (a, _unused, first) = socket_pair()?;
-    let (b, _also_unused, second) = socket_pair()?;
-    let (local, _udp, port) = socket_pair()?;
+    let (a, _unused, first) = ports.pair(HOST)?;
+    let (b, _also_unused, second) = ports.pair(HOST)?;
+    let (local, _udp, port) = ports.pair(HOST)?;
     s.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Tcp,
@@ -835,7 +808,8 @@ fn forwarding_udp_reuse_preserves_distinct_policies_and_reply_ports() -> Result<
 #[ignore = "requires the verified native Mihomo executable"]
 fn bad_profiles_port_conflicts_and_commit_errors_restore_previous_route() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut s = state()?;
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
     let mut core = Mihomo::new(root.path());
     let held = TcpListener::bind((HOST, 0))?;
     s.network.mixed_port = held.local_addr()?.port();

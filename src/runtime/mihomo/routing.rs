@@ -192,14 +192,15 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut state = State::default();
         state.profiles[0].yaml = "proxy-groups:\n  - {name: Route, type: select, proxies: [REJECT, DIRECT]}\nrules: ['MATCH,Route']".into();
+        let mut ports = crate::fixture_ports::FixturePorts::default();
         #[cfg(target_os = "macos")]
-        let target = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0))?;
+        let target = ports.udp(std::net::Ipv6Addr::LOCALHOST)?;
         #[cfg(not(target_os = "macos"))]
-        let target = UdpSocket::bind((LOCAL, 0))?;
-        let client = UdpSocket::bind((LOCAL, 0))?;
+        let target = ports.udp(LOCAL)?;
+        let client = ports.udp(LOCAL)?;
         let dest = target.local_addr()?;
-        state.network.mixed_port = unused(&state.network, dest.port())?;
-        let port = unused(&state.network, dest.port())?;
+        state.network.mixed_port = ports.pair(LOCAL)?.2;
+        let (_tcp_guard, reserved, port) = ports.pair(LOCAL)?;
         state.network.forwards.push(PortForward {
             enabled: true,
             protocol: ForwardProtocol::Udp,
@@ -209,6 +210,7 @@ mod tests {
             proxy: String::new(),
         });
         let mut core = Mihomo::new(root.path());
+        drop(reserved);
         core.start(&state)?;
         let before = core.status();
         // A close/rebind instead of a handoff would fail while this duplicate

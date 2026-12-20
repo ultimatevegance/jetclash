@@ -12,6 +12,10 @@ pub mod watchdog;
 pub mod worker;
 
 #[cfg(test)]
+#[path = "../tests/support/ports.rs"]
+mod fixture_ports;
+
+#[cfg(test)]
 #[test]
 fn jetclash_core_supervisor() -> anyhow::Result<()> {
     watchdog::libtest_entry()

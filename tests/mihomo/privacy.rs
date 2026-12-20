@@ -1,4 +1,4 @@
-use super::{Controller, HOST, Mihomo, State, socket_pair, state};
+use super::{Controller, FixturePorts, HOST, Mihomo, State};
 use anyhow::{Context, Result, ensure};
 use jetclash::{
     data::{ForwardProtocol, PortForward},
@@ -14,22 +14,21 @@ use std::{
 };
 use uuid::Uuid;
 
-fn fixture() -> Result<(State, TcpListener)> {
-    let mut s = state()?;
-    let target = TcpListener::bind((HOST, 0))?;
-    let (_mixed, _udp, mixed) = socket_pair()?;
-    let local = TcpListener::bind((HOST, 0))?;
-    s.network.mixed_port = mixed;
+fn fixture() -> Result<(State, TcpListener, FixturePorts)> {
+    let mut ports = FixturePorts::default();
+    let mut s = ports.state()?;
+    let target = ports.tcp()?;
+    let local = ports.pair(HOST)?.2;
     s.network.log_level = "debug".into();
     s.network.forwards.push(PortForward {
         enabled: true,
         protocol: ForwardProtocol::Tcp,
-        local_port: local.local_addr()?.port(),
+        local_port: local,
         target_host: HOST.to_string(),
         target_port: target.local_addr()?.port(),
         proxy: String::new(),
     });
-    Ok((s, target))
+    Ok((s, target, ports))
 }
 
 // Never derive Debug or propagate parser, controller or engine diagnostics to libtest.
@@ -114,7 +113,7 @@ fn lifetime() -> Result<()> {
     let root = dir.path();
     let (_store, _) = jetclash::data::Store::open(root.to_owned())?;
     let path = root.join("runtime/config.yaml");
-    let (s, _target) = fixture()?;
+    let (s, _target, _ports) = fixture()?;
     let mut core = Mihomo::new(root);
     core.start(&s)?;
     let id = Identity::read(root, core.status().controller)?;
@@ -185,7 +184,7 @@ fn restart(reload: bool) -> Result<()> {
         // Only create new scratch data. Skip destructors to exercise watchdog EOF.
         let dir = tempfile::Builder::new().prefix("owner-").tempdir_in(".")?;
         let (_store, _) = jetclash::data::Store::open(dir.path().to_owned())?;
-        let (s, _target) = fixture()?;
+        let (s, _target, _ports) = fixture()?;
         let mut core = Mihomo::new(dir.path());
         core.start(&s)?;
         let port = core.status().controller;
@@ -234,7 +233,7 @@ fn restart(reload: bool) -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let (s, _target) = fixture()?;
+    let (s, _target, _ports) = fixture()?;
     let mut core = Mihomo::new(&root);
     core.start(&s)?;
     Identity::read(&root, core.status().controller)?;
