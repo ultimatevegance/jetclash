@@ -15,7 +15,7 @@ pub(crate) fn guard(system: &str) -> Result<()> {
     let scope = option_env!("JETCLASH_TEST_SCOPE").context("Missing manual CI scope")?;
     ensure!(
         sha.len() == 40
-            && matches!(scope, "service" | "adapter")
+            && matches!(scope, "service" | "adapter" | "resolver")
             && sha.bytes().all(|b| b.is_ascii_hexdigit())
             && matches!(
                 std::env::var("GITHUB_REF").as_deref(),
@@ -65,6 +65,7 @@ fn exercise_at(
         "profile":{"store-selected":false}, "mode":"rule", "log-level":"silent",
         "ipv6":ipv6, "tun":adapter.render(ipv6),
         "dns":{"enable":true,"ipv6":ipv6,"enhanced-mode":"fake-ip","fake-ip-range":"198.18.0.1/16",
+               "use-system-hosts":false,"fake-ip-filter-mode":"whitelist","fake-ip-filter":["+.jetclash.test"],
                "nameserver":["127.0.0.1:1"],"default-nameserver":["127.0.0.1:1"]},
         "proxy-groups":[{"name":"Local","type":"select","proxies":["REJECT"]}],
         "rules":["MATCH,REJECT"]

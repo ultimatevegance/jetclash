@@ -34,7 +34,7 @@ def guard():
             and os.environ.get("GITHUB_REPOSITORY") == "ultimatevegance/jetclash"
             and os.environ.get("GITHUB_REF") in ("refs/heads/feat/authorized-tun", "refs/heads/main")
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("JETCLASH_TEST_SCOPE") in ("service", "adapter")
+            and os.environ.get("JETCLASH_TEST_SCOPE") in ("service", "adapter", "resolver")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
             and re.fullmatch("[0-9a-f]{40}", revision)
@@ -99,12 +99,15 @@ def check_result(result):
     # A mistyped exact test filter otherwise returns success with zero tests.
     if result.returncode or not re.search(r"^test result: ok\. 1 passed; 0 failed;", result.stdout, re.M):
         raise ValueError("The service lifecycle test did not pass")
-    if os.environ.get("JETCLASH_TEST_SCOPE") == "adapter":
+    scope = os.environ.get("JETCLASH_TEST_SCOPE")
+    if scope == "adapter":
         for report in ("isolated adapter matrix",
                        "desktop termination and explicit recovery, armed=false",
                        "desktop termination and explicit recovery, armed=true"):
             if result.stdout.splitlines().count("PASS: " + report) != 1:
                 raise ValueError("Incomplete adapter results: " + report)
+    if scope == "resolver" and result.stdout.splitlines().count("PASS: isolated resolver matrix") != 1:
+        raise ValueError("Incomplete resolver results")
 
 
 def baseline(mac):

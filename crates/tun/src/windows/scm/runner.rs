@@ -49,12 +49,14 @@ fn client(ch: &mut Channel) -> Result<()> {
     })?;
     ensure!(crate::status() == Status::Ready);
     send(ch, "clean")?;
-    if adapter::enabled() {
-        for case in adapter::CASES {
+    if let Some((_, cases)) = adapter::selected() {
+        for case in cases {
             expect(ch, "adapter")?;
             case.run()?;
             send(ch, "released")?;
         }
+    }
+    if adapter::enabled() {
         for armed in [false, true] {
             expect(ch, "terminate")?;
             crate::runner::recovery::lost_desktop(armed)?;
@@ -184,14 +186,16 @@ fn installed_service() -> Result<()> {
         expect(&mut ch, "clean")?;
         ensure!(fs::read_dir(&data)?.count() == 1);
         println!("PASS: demand start, disabled service core, busy repair rejected and clean stop");
-        if adapter::enabled() {
-            for case in adapter::CASES {
+        if let Some((scope, cases)) = adapter::selected() {
+            for case in cases {
                 send(&mut ch, "adapter")?;
                 expect(&mut ch, "released")?;
                 ensure!(fs::read_dir(&data)?.count() == 1);
                 println!("PASS: {case:?}");
             }
-            println!("PASS: isolated adapter matrix");
+            println!("PASS: isolated {scope} matrix");
+        }
+        if adapter::enabled() {
             for armed in [false, true] {
                 send(&mut ch, "terminate")?;
                 expect(&mut ch, "recovered")?;

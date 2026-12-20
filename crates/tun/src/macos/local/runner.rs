@@ -111,13 +111,15 @@ fn installed_service() -> Result<()> {
             Ok(())
         })?;
         println!("PASS: disabled service core, maintenance exclusion and clean stop");
-        if adapter::enabled() {
-            for case in adapter::CASES {
+        if let Some((scope, cases)) = adapter::selected() {
+            for case in cases {
                 ready(&grant)?;
                 case.run()?;
                 println!("PASS: {case:?}");
             }
-            println!("PASS: isolated adapter matrix");
+            println!("PASS: isolated {scope} matrix");
+        }
+        if adapter::enabled() {
             for armed in [false, true] {
                 ready(&grant)?;
                 crate::runner::recovery::lost_desktop(armed)?;

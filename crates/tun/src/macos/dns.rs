@@ -149,6 +149,19 @@ fn parse(text: &str) -> Option<Snapshot> {
             return None;
         }
         if r.target != 0 {
+            #[cfg(test)]
+            if crate::runner::adapter::selected().is_some_and(|(s, _)| s == "resolver") {
+                // Only fixed facts, never scutil output or machine addresses.
+                eprintln!(
+                    "VM resolver: global={global}, addresses={}, supplemental={}, A={}, AAAA={}, special={}, first={}, reachable={reachable}",
+                    r.target,
+                    flags.contains("Supplemental"),
+                    flags.contains("Request A records"),
+                    flags.contains("Request AAAA records"),
+                    r.special,
+                    r.order == Some(1),
+                );
+            }
             let ipv6 = match flags {
                 "Supplemental, Request A records" => false,
                 "Supplemental, Request A records, Request AAAA records" => true,

@@ -20,8 +20,9 @@ class ServiceFixtureTests(unittest.TestCase):
                        CARGO_NET_OFFLINE="true", NATIVE_TARGET=target, JETCLASH_TEST_SCOPE="service")
             with patch.dict(os.environ, env, clear=True), patch("sys.platform", system):
                 self.assertEqual(S["guard"](), target)
-                with patch.dict(os.environ, JETCLASH_TEST_SCOPE="adapter"):
-                    self.assertEqual(S["guard"](), target)
+                for scope in ["adapter", "resolver"]:
+                    with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope):
+                        self.assertEqual(S["guard"](), target)
                 for key in env:
                     with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
                         with self.assertRaises(ValueError):
@@ -46,6 +47,11 @@ class ServiceFixtureTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "adapter results"):
                         S["check_result"](subprocess.CompletedProcess([], 0, stdout="\n".join(partial + [line])))
             S["check_result"](subprocess.CompletedProcess([], 0, stdout="\n".join(reports + [line])))
+        with patch.dict(os.environ, JETCLASH_TEST_SCOPE="resolver"):
+            with self.assertRaisesRegex(ValueError, "resolver results"):
+                S["check_result"](subprocess.CompletedProcess([], 0, stdout="\n".join(reports + [line])))
+            S["check_result"](subprocess.CompletedProcess(
+                [], 0, stdout="PASS: isolated resolver matrix\n" + line))
         with self.assertRaises(ValueError) as error:
             S["restored"]({"DNS": "private", "Proxy": "private"}, {"DNS": "other"})
         self.assertEqual(str(error.exception), "Changed VM state: DNS, Proxy")

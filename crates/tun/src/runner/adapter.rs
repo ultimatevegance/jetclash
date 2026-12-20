@@ -1,12 +1,12 @@
 //! Explicitly opted-in, isolated device checks. The only auto-routes are
-//! the two reserved test pools. No default route, DNS registration, remote
-//! resolver, user node, profile or direct outbound is part of this fixture.
+//! the two reserved test pools. System DNS registration needs a separate
+//! selection. There are no remote upstreams, user nodes or direct outbounds.
 use super::*;
 use crate::hosted::{DNS4, DNS6, V4, V6};
 use ipnet::IpNet;
 use std::{
     io::{Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
 };
 
 const V4_POOL: &str = "198.18.0.0/16";
@@ -34,12 +34,13 @@ fn exclusions(pool: IpNet) -> Result<Vec<String>> {
     Ok(out.into_iter().map(|n| n.to_string()).collect())
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Case {
     stack: &'static str,
     auto: bool,
     ipv6: bool,
     strict: bool,
+    dns: &'static str,
 }
 
 pub(crate) const CASES: &[Case] = &[
@@ -48,32 +49,66 @@ pub(crate) const CASES: &[Case] = &[
         auto: false,
         ipv6: false,
         strict: false,
+        dns: "disabled",
     },
     Case {
         stack: "mixed",
         auto: true,
         ipv6: false,
         strict: false,
+        dns: "disabled",
     },
     Case {
         stack: "gvisor",
         auto: true,
         ipv6: true,
         strict: false,
+        dns: "disabled",
     },
     Case {
         stack: "system",
         auto: true,
         ipv6: true,
         strict: true,
+        dns: "disabled",
     },
     Case {
         stack: "mips",
         auto: true,
         ipv6: true,
         strict: false,
+        dns: "disabled",
     },
 ];
+
+const RESOLVERS: &[Case] = &[
+    Case {
+        dns: "",
+        ..CASES[1]
+    },
+    Case {
+        dns: "hijack",
+        strict: true,
+        ipv6: true,
+        ..CASES[1]
+    },
+    Case {
+        dns: "native",
+        ..CASES[1]
+    },
+];
+
+pub(crate) fn selected() -> Option<(&'static str, &'static [Case])> {
+    let scope = option_env!("JETCLASH_TEST_SCOPE")?;
+    if std::env::var("JETCLASH_TEST_SCOPE").ok()? != scope {
+        return None;
+    }
+    match scope {
+        "adapter" => Some((scope, CASES)),
+        "resolver" => Some((scope, RESOLVERS)),
+        _ => None,
+    }
+}
 
 impl Case {
     pub(super) fn settings(self) -> Result<Adapter> {
@@ -85,23 +120,26 @@ impl Case {
             }
         }
         let adapter = Adapter::settings(
-            json!({"auto-route":self.auto, "strict-route":self.strict, "dns-mode":"disabled",
+            json!({"auto-route":self.auto, "strict-route":self.strict, "dns-mode":self.dns,
                 "route-exclude-address":cuts, "dns-hijack":["any:53"]}),
             self.stack,
         )?;
         ensure!(
-            !adapter.registers_dns() && (!self.auto || !adapter.route_exclude_address.is_empty())
+            adapter.registers_dns() == (self.dns != "disabled")
+                && (!self.auto || !adapter.route_exclude_address.is_empty())
         );
         Ok(adapter)
     }
 
     pub(crate) fn run(self) -> Result<()> {
         super::guard(if cfg!(windows) { "Windows" } else { "macOS" })?;
-        ensure!(enabled());
+        ensure!(selected().is_some_and(|(_, cases)| cases.contains(&self)));
         exercise(self.settings()?, self.ipv6, |session, doc| {
             session.commit().context("Native activation")?;
             check(session, doc, true)?;
-            if self.auto {
+            if self.dns != "disabled" {
+                system_resolver(self.ipv6).context("System DNS adoption")?;
+            } else if self.auto {
                 exchange(false).context("TUN IPv4")?;
                 if self.ipv6 {
                     exchange(true).context("TUN IPv6")?;
@@ -116,14 +154,47 @@ impl Case {
 }
 
 pub(crate) fn enabled() -> bool {
-    option_env!("JETCLASH_TEST_SCOPE") == Some("adapter")
-        && std::env::var("JETCLASH_TEST_SCOPE").as_deref() == Ok("adapter")
+    matches!(selected(), Some(("adapter", _)))
 }
 
 pub(super) fn exchange(ipv6: bool) -> Result<()> {
-    // A single A query for ci.jetclash.test. Expect the same fake IPv4 on
-    // each transport, including DNS over an IPv6 tunnel.
-    let query = b"\x72\x26\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x02ci\x08jetclash\x04test\x00\x00\x01\x00\x01";
+    probe(ipv6, "ci", false).map(|_| ())
+}
+
+fn system_resolver(ipv6: bool) -> Result<()> {
+    // Use the ordinary OS lookup first, with a fresh absolute name. A direct
+    // query to the tunnel or a cached response cannot stand in for this test.
+    let label = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("{label}.jetclash.test.");
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let addresses = (name.as_str(), 80)
+            .to_socket_addrs()
+            .map(|list| list.map(|a| a.ip()).collect::<Vec<_>>());
+        let _ = tx.send(addresses);
+    });
+    let addresses = rx
+        .recv_timeout(Duration::from_secs(5))
+        .context("Resolver timeout")??;
+    let v4 = probe(false, &label, false)?;
+    let v6 = ipv6.then(|| probe(true, &label, true)).transpose()?;
+    // IPv4-only uplinks can suppress AAAA in getaddrinfo even with a
+    // configured IPv6 tunnel. Check every returned address either way.
+    ensure!(
+        addresses.contains(&v4) && addresses.iter().all(|a| *a == v4 || Some(*a) == v6),
+        "System lookup did not use the session's Fake IP pool"
+    );
+    Ok(())
+}
+
+fn probe(ipv6: bool, label: &str, aaaa: bool) -> Result<IpAddr> {
+    ensure!((1..=63).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let mut bytes = b"\x72\x26\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00".to_vec();
+    bytes.push(label.len() as u8);
+    bytes.extend_from_slice(label.as_bytes());
+    bytes.extend_from_slice(b"\x08jetclash\x04test\x00");
+    bytes.extend_from_slice(&[0, if aaaa { 28 } else { 1 }, 0, 1]);
+    let query = bytes.as_slice();
     let dest = SocketAddr::new(if ipv6 { DNS6 } else { DNS4 }.parse()?, 53);
     let source = if ipv6 { V6 } else { V4 }.parse::<IpNet>()?.addr();
     let udp = UdpSocket::bind(if ipv6 { "[::]:0" } else { "0.0.0.0:0" })?;
@@ -149,7 +220,7 @@ pub(super) fn exchange(ipv6: bool) -> Result<()> {
         answer(query, &buffer[..n])? == fake,
         "Inconsistent DNS answers"
     );
-    Ok(())
+    Ok(fake)
 }
 
 fn answer(query: &[u8], reply: &[u8]) -> Result<IpAddr> {
@@ -167,18 +238,85 @@ fn answer(query: &[u8], reply: &[u8]) -> Result<IpAddr> {
         .strip_prefix(&[0xc0, 12])
         .or_else(|| rr.strip_prefix(&query[12..query.len() - 4]))
         .context("DNS owner")?;
-    ensure!(record.len() == 14 && record[..4] == [0, 1, 0, 1] && record[8..10] == [0, 4]);
-    let addr = IpAddr::from(<[u8; 4]>::try_from(&record[10..])?);
+    let question = &query[query.len() - 4..];
+    ensure!(record.len() >= 10 && record[..4] == *question);
+    let (addr, pool, link) = match question {
+        [0, 1, 0, 1] if record[8..10] == [0, 4] => (
+            IpAddr::from(<[u8; 4]>::try_from(&record[10..])?),
+            V4_POOL,
+            V4,
+        ),
+        [0, 28, 0, 1] if record[8..10] == [0, 16] => (
+            IpAddr::from(<[u8; 16]>::try_from(&record[10..])?),
+            V6_POOL,
+            V6,
+        ),
+        _ => anyhow::bail!("Unexpected DNS record"),
+    };
     ensure!(
-        V4_POOL.parse::<IpNet>()?.contains(&addr) && !V4.parse::<IpNet>()?.trunc().contains(&addr)
+        pool.parse::<IpNet>()?.contains(&addr) && !link.parse::<IpNet>()?.trunc().contains(&addr)
     );
     Ok(addr)
 }
 
 #[test]
+fn only_matching_dns_records_from_the_fake_pools_count() -> Result<()> {
+    for (kind, fake, link, outside) in [
+        (1, "198.18.0.4", DNS4, "198.19.0.4"),
+        (28, "fdfe:dcba:9876::4", DNS6, "fdfe:dcba:9877::4"),
+    ] {
+        let mut query =
+            b"\x72\x26\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x02ci\x08jetclash\x04test\x00"
+                .to_vec();
+        query.extend([0, kind, 0, 1]);
+        let reply = |address: &str, compressed| -> Result<Vec<u8>> {
+            let mut message = query.clone();
+            message[2] |= 0x80;
+            message[7] = 1;
+            if compressed {
+                message.extend([0xc0, 12]);
+            } else {
+                message.extend(&query[12..query.len() - 4]);
+            }
+            let data = match address.parse()? {
+                IpAddr::V4(ip) => ip.octets().to_vec(),
+                IpAddr::V6(ip) => ip.octets().to_vec(),
+            };
+            message.extend([0, kind, 0, 1, 0, 0, 0, 1, 0, data.len() as u8]);
+            message.extend(data);
+            Ok(message)
+        };
+        for compressed in [false, true] {
+            let message = reply(fake, compressed)?;
+            ensure!(answer(&query, &message)? == fake.parse::<IpAddr>()?);
+            for end in 0..message.len() {
+                ensure!(answer(&query, &message[..end]).is_err());
+            }
+            for i in [
+                0,
+                3,
+                7,
+                14,
+                query.len(),
+                message.len() - 1 - if kind == 1 { 4 } else { 16 },
+            ] {
+                let mut changed = message.clone();
+                changed[i] ^= 1;
+                ensure!(answer(&query, &changed).is_err());
+            }
+            for bad in [link, outside] {
+                ensure!(answer(&query, &reply(bad, compressed)?).is_err());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn isolated_routes_exclude_every_other_network() -> Result<()> {
-    for case in CASES {
+    for case in CASES.iter().chain(RESOLVERS) {
         let adapter = case.settings()?;
+        ensure!(adapter.registers_dns() == RESOLVERS.contains(case));
         let cuts = adapter
             .route_exclude_address
             .iter()

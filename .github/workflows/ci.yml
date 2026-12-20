@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Check, package, assemble, or test a service or isolated virtual adapter on disposable VMs"
+        description: "Check, package, assemble, or test installation, adapters or system DNS on disposable VMs"
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, service, adapter]
+        options: [check, package, assemble, service, adapter, resolver]
 
 permissions:
   contents: read
@@ -56,11 +56,13 @@ jobs:
       - run: python -m unittest discover -s packaging
 
   # Manual and branch-only. No secrets, signing, artifacts or user profiles.
-  # Only the adapter scope commits a session, limited to synthetic ranges.
+  # Adapter and resolver scopes route only synthetic ranges. Only resolver
+  # registers temporary DNS servers on the VM.
   service:
     needs: checks
     if: >-
-      github.event_name == 'workflow_dispatch' && (inputs.scope == 'service' || inputs.scope == 'adapter') &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver') &&
       github.repository == 'ultimatevegance/jetclash' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
     strategy:
@@ -104,7 +106,7 @@ jobs:
 
   native:
     needs: checks
-    if: inputs.scope != 'service' && inputs.scope != 'adapter'
+    if: inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver'
     strategy:
       fail-fast: false
       matrix:
