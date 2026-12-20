@@ -506,26 +506,9 @@ impl Controller {
     }
 
     #[cfg(any(target_os = "macos", windows))]
-    pub(crate) fn inline_proxy_providers(&self) -> Result<BTreeMap<String, Vec<String>>> {
-        let rows = self.get::<Providers>(provider_path(false))?;
-        Ok(rows
-            .providers
-            .into_iter()
-            .filter_map(|(name, Object(provider))| {
-                if !provider.vehicle_type?.eq_ignore_ascii_case("inline") {
-                    return None;
-                }
-                let nodes = provider.proxies?;
-                if nodes.is_empty()
-                    || nodes
-                        .iter()
-                        .any(|n| n.name.is_empty() || n.kind.is_empty() || n.all.is_some())
-                {
-                    return None;
-                }
-                Some((name, nodes.into_iter().map(|n| n.name).collect()))
-            })
-            .collect())
+    pub(crate) fn inline_proxy_providers(&self) -> Result<InlineProviders> {
+        self.get::<Providers<Object<InlineNode>>>(provider_path(false))?
+            .inline()
     }
 
     pub fn update_provider(&self, name: &str, rules: bool) -> Result<()> {
@@ -670,8 +653,60 @@ fn segment(name: &str) -> Result<String> {
 }
 
 #[derive(Deserialize)]
-struct Providers {
-    providers: BTreeMap<String, Object<ProviderInfo>>,
+struct Providers<T = Proxy> {
+    providers: BTreeMap<String, Object<ProviderInfo<T>>>,
+}
+
+// Only the pinned core's inline snapshots need instance IDs. Avoid retaining
+// history, group members and per-test results for every node on this path.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Deserialize)]
+struct InlineNode {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    id: Option<uuid::Uuid>,
+    all: Option<de::IgnoredAny>,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Default)]
+pub(crate) struct InlineProviders {
+    pub names: BTreeMap<String, Vec<String>>,
+    pub ids: std::collections::HashSet<uuid::Uuid>,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl Providers<Object<InlineNode>> {
+    fn inline(self) -> Result<InlineProviders> {
+        const INVALID: &str = "Invalid provider snapshot";
+        let mut result = InlineProviders::default();
+        for (name, Object(provider)) in self.providers {
+            if !provider
+                .vehicle_type
+                .is_some_and(|v| v.eq_ignore_ascii_case("inline"))
+            {
+                continue;
+            }
+            let nodes = provider.proxies.unwrap_or_default();
+            ensure!(!nodes.is_empty(), INVALID);
+            let mut names = Vec::with_capacity(nodes.len());
+            for Object(node) in nodes {
+                ensure!(
+                    !node.name.is_empty()
+                        && !node.kind.is_empty()
+                        && node.all.is_none()
+                        && node.id.is_some_and(|id| id.get_version_num() == 4
+                            && id.get_variant() == uuid::Variant::RFC4122
+                            && result.ids.insert(id)),
+                    INVALID
+                );
+                names.push(node.name);
+            }
+            result.names.insert(name, names);
+        }
+        Ok(result)
+    }
 }
 
 impl Providers {
@@ -690,7 +725,7 @@ impl Providers {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProviderInfo {
+struct ProviderInfo<T> {
     #[serde(rename = "type", default)]
     kind: String,
     #[serde(alias = "vehicle_type", alias = "vehicle-type")]
@@ -699,7 +734,7 @@ struct ProviderInfo {
     rule_count: Option<usize>,
     #[serde(alias = "proxy_count", alias = "count")]
     proxy_count: Option<usize>,
-    proxies: Option<Vec<Proxy>>,
+    proxies: Option<Vec<T>>,
     #[serde(alias = "updated_at", alias = "updated")]
     updated_at: Option<String>,
 }
@@ -1066,6 +1101,36 @@ mod tests {
         for missing in [json!({}), json!({"ruleCount":null,"count":7})] {
             assert!(!format!("{:#}", counts(missing).unwrap_err()).contains(&name));
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn inline_outbounds_require_unique_instance_ids_even_when_names_match() -> Result<()> {
+        let id = uuid::Uuid::new_v4();
+        let next = uuid::Uuid::new_v4();
+        let node = json!({"type":"Direct","name":"Node","id":id});
+        let read = |proxies: Value| -> Result<InlineProviders> {
+            serde_json::from_value::<Providers<Object<InlineNode>>>(json!({"providers":{
+                "Group":{"vehicleType":"Compatible","proxies":[{"name":"Group","type":"Selector","all":["Node"]}]},
+                "Source":{"vehicleType":"Inline","proxies":proxies}
+            }}))?.inline()
+        };
+        let loaded = read(json!([node,{"type":"Direct","name":"Node","id":next}]))?;
+        assert_eq!(loaded.names.len(), 1);
+        assert_eq!(loaded.names["Source"], ["Node", "Node"]);
+        assert_eq!(loaded.ids, std::collections::HashSet::from([id, next]));
+        for bad in [
+            json!([]),
+            json!([node, node]),
+            json!([{"name":"Node","type":"Direct"}]),
+            json!([{"name":"Node","type":"Direct","id":uuid::Uuid::nil()}]),
+            json!([{"name":"Node","type":"Selector","all":[],"id":id}]),
+            json!([{"name":"","type":"Direct","id":id}]),
+            json!([["Node", "Direct", id, null]]),
+        ] {
+            assert!(read(bad).is_err());
+        }
+        Ok(())
     }
 
     #[test]

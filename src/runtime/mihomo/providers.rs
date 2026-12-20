@@ -312,16 +312,47 @@ impl Feeds {
     }
 
     pub(super) fn verify(&self, api: &Controller, doc: Option<&Value>) -> Result<()> {
-        if !self.0.is_empty() {
-            let rows = &doc.context(INVALID)?["proxy-providers"];
-            let loaded = api.inline_proxy_providers()?;
-            ensure!(
-                self.0.keys().all(|name| loaded
+        self.verify_after(api, doc, None)
+    }
+
+    // v1.19.35 assigns every newly constructed outbound a fresh UUID, even
+    // when its name and type survive a change to its server or credentials.
+    // Compare across the same serialized reload, including any rollback.
+    pub(super) fn before_reload(
+        &self,
+        api: &Controller,
+        next: &Self,
+    ) -> Result<Option<HashSet<Uuid>>> {
+        if self.0.is_empty() && next.0.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(api.inline_proxy_providers()?.ids))
+    }
+
+    pub(super) fn verify_after(
+        &self,
+        api: &Controller,
+        doc: Option<&Value>,
+        previous: Option<&HashSet<Uuid>>,
+    ) -> Result<()> {
+        if self.0.is_empty() && previous.is_none() {
+            return Ok(());
+        }
+        let rows = &doc.context(INVALID)?["proxy-providers"];
+        let loaded = api.inline_proxy_providers()?;
+        ensure!(
+            previous.is_none_or(|old| old.is_disjoint(&loaded.ids))
+                && loaded.names.len() == rows.as_object().map_or(0, Map::len)
+                && loaded
+                    .names
+                    .keys()
+                    .all(|name| rows[name]["type"] == "inline")
+                && self.0.keys().all(|name| loaded
+                    .names
                     .get(name)
                     .is_some_and(|nodes| matches_nodes(&rows[name], nodes))),
-                INVALID
-            );
-        }
+            INVALID
+        );
         Ok(())
     }
 

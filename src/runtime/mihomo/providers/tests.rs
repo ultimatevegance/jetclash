@@ -148,6 +148,14 @@ fn snapshot_reload_preserves_live_choices_or_restores_the_previous_plan() -> Res
         batch.updates.insert("feed".into(), downloaded(&bytes)?);
         let mut candidate = snapshot.clone();
         let writes = batch.prepare(&mut candidate)?;
+        let previous = snapshot.feeds.before_reload(&api, &candidate.feeds)?;
+        assert_eq!(previous.as_ref().unwrap().len(), 2);
+        assert!(
+            snapshot
+                .feeds
+                .verify_after(&api, snapshot.hosted.as_deref(), previous.as_ref())
+                .is_err()
+        );
         assert!(
             candidate
                 .feeds
@@ -177,7 +185,11 @@ fn snapshot_reload_preserves_live_choices_or_restores_the_previous_plan() -> Res
             || Ok(()),
             || {
                 committing = true;
-                candidate.feeds.verify(&api, candidate.hosted.as_deref())?;
+                candidate.feeds.verify_after(
+                    &api,
+                    candidate.hosted.as_deref(),
+                    previous.as_ref(),
+                )?;
                 if fault == "cache-changed" {
                     fs::write(&file, b"another owner")?;
                 }
@@ -196,7 +208,9 @@ fn snapshot_reload_preserves_live_choices_or_restores_the_previous_plan() -> Res
                     .contains("Previous configuration restored")
             );
         }
-        snapshot.feeds.verify(&api, snapshot.hosted.as_deref())?;
+        snapshot
+            .feeds
+            .verify_after(&api, snapshot.hosted.as_deref(), previous.as_ref())?;
         assert_eq!(api.selections()?, selected);
         assert_eq!(api.mode()?, "direct");
         let cfg = api.config()?;
@@ -236,6 +250,58 @@ fn snapshot_reload_preserves_live_choices_or_restores_the_previous_plan() -> Res
         } else {
             assert!(prepared(&cache, doc.clone(), state.active, None).is_err());
         }
+    }
+    // The core uses multiple .NET filter passes and mutates a mapping in
+    // place when applying overrides. Two different payloads can give the
+    // same ordered list even when the proxy objects have all changed.
+    let mut spec = doc;
+    let row = &mut spec["proxy-providers"]["feed"];
+    row["filter"] = "^Two$`^(Three|Four)$".into();
+    row["override"]["proxy-name"] = json!([{"pattern":"^(Three|Four)$","target":"Other"}]);
+    for first in ["Three", "Four"] {
+        let mut candidate = prepared(&cache, spec.clone(), state.active, Some(&snapshot))?;
+        Arc::make_mut(candidate.hosted.as_mut().unwrap())["proxy-providers"]["feed"]["payload"]
+            [0]["name"] = first.into();
+        let previous = snapshot.feeds.before_reload(&api, &candidate.feeds)?;
+        if first == "Four" {
+            candidate.feeds.verify(&api, candidate.hosted.as_deref())?;
+            assert!(
+                candidate
+                    .feeds
+                    .verify_after(&api, candidate.hosted.as_deref(), previous.as_ref())
+                    .is_err()
+            );
+        }
+        state.profiles[0].yaml = inline(&candidate)?;
+        let prev = core.live.as_ref().unwrap().plan.clone();
+        let next = Plan::build(
+            &root,
+            &state,
+            state.active(),
+            Some(&prev),
+            Target::Local,
+            None,
+            None,
+        )?;
+        next.validate()?;
+        core.transition(
+            prev,
+            next,
+            false,
+            Replay::Exact,
+            || Ok(()),
+            || {
+                candidate
+                    .feeds
+                    .verify_after(&api, candidate.hosted.as_deref(), previous.as_ref())
+            },
+        )?;
+        assert_eq!(
+            api.inline_proxy_providers()?.names["feed"],
+            ["Region/Two", "Region/Other"]
+        );
+        assert_eq!(api.selections()?, selected);
+        snapshot = candidate;
     }
     core.stop()?;
     assert!(!cache.join("config.yaml").exists());

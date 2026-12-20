@@ -944,6 +944,8 @@ impl Live {
     }
     fn verify(&self, plan: &Plan) -> Result<()> {
         let status = self.api.config()?;
+        #[cfg(any(target_os = "macos", windows))]
+        plan.feeds.verify(&self.api, plan.hosted.as_deref())?;
         self.verify_config(plan, &status)
     }
     fn verify_config(&self, plan: &Plan, status: &crate::controller::LiveConfig) -> Result<()> {
@@ -960,8 +962,6 @@ impl Live {
             lease.verify(&self.process, status)?;
         }
         plan.rules.verify(&self.api)?;
-        #[cfg(any(target_os = "macos", windows))]
-        plan.feeds.verify(&self.api, plan.hosted.as_deref())?;
         // A service-owned process is checked by the service using its own
         // process handle. The desktop cannot enumerate root-owned sockets.
         if let Some(listener) = plan.dns
@@ -1011,6 +1011,8 @@ impl Live {
         let retired = self.plan.gateways.used_inbounds();
         self.retired.record(retired.clone(), Instant::now());
         #[cfg(any(target_os = "macos", windows))]
+        let previous = self.plan.feeds.before_reload(&self.api, &plan.feeds)?;
+        #[cfg(any(target_os = "macos", windows))]
         if self.tunnel.is_some() {
             self.api.reload_hosted(plan.service_document()?)?;
         } else {
@@ -1019,7 +1021,10 @@ impl Live {
         #[cfg(not(any(target_os = "macos", windows)))]
         self.api.reload(&plan.document())?;
         self.api.close_forwarded(&retired)?;
-        self.verify(&plan)?;
+        self.verify_config(&plan, &self.api.config()?)?;
+        #[cfg(any(target_os = "macos", windows))]
+        plan.feeds
+            .verify_after(&self.api, plan.hosted.as_deref(), previous.as_ref())?;
         self.forwards.prepare(&plan)?;
         self.publish_config(&plan)?;
         plan.apply_selections(&self.api)?;
