@@ -6,7 +6,7 @@ use crate::{
     Status,
     hosted::wire::{self, Channel},
     runner::{
-        adapter,
+        Generation, adapter, generation,
         recovery::{self, Loss},
     },
     windows::{Pipe, identity::Desktop, pipe, probe},
@@ -27,9 +27,16 @@ fn expect(ch: &mut Channel, step: &str) -> Result<()> {
 }
 
 fn client(ch: &mut Channel) -> Result<()> {
+    let generation = generation()?;
     let install = Installation::desktop().context("Standard client identity")?;
     let before = crate::status();
-    ensure!(before == Status::NotInstalled, "Initial state: {before:?}");
+    if generation == Generation::Upgrade {
+        ensure!(before == Status::NeedsRepair, "Upgrade state: {before:?}");
+        let old = Service::open(false)?.context("Old registration")?;
+        ensure!(old.start(&install).is_err() && old.status()?.dwCurrentState == SERVICE_STOPPED);
+    } else {
+        ensure!(before == Status::NotInstalled, "Initial state: {before:?}");
+    }
     send(ch, "standard")?;
     expect(ch, "registered")?;
     ensure!(Service::open(true).is_err());
@@ -52,6 +59,9 @@ fn client(ch: &mut Channel) -> Result<()> {
             .dwCurrentState
             == SERVICE_STOPPED
     );
+    if generation == Generation::Previous {
+        return send(ch, "parked");
+    }
     crate::runner::disabled_session(|| {
         ensure!(crate::status() == Status::Busy);
         send(ch, "busy")?;
@@ -80,6 +90,15 @@ fn client(ch: &mut Channel) -> Result<()> {
             })?;
             send(ch, "recovered")?;
         }
+    }
+    if generation == Generation::Upgrade {
+        expect(ch, "disabled")?;
+        ensure!(crate::status() == Status::NeedsRepair);
+        let service = Service::open(false)?.context(INVALID)?;
+        ensure!(
+            service.start(&install).is_err() && service.status()?.dwCurrentState == SERVICE_STOPPED
+        );
+        send(ch, "blocked")?;
     }
     expect(ch, "repaired")?;
     ensure!(crate::status() == Status::Ready);
@@ -228,6 +247,7 @@ fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()
 #[ignore = "installs a real LocalSystem service on a disposable, manually selected GitHub runner"]
 fn installed_service() -> Result<()> {
     crate::runner::guard("Windows")?;
+    let generation = generation()?;
     identity::elevated(false)?;
     let mut session = 0;
     // SAFETY: read only the session ID of this process.
@@ -238,9 +258,15 @@ fn installed_service() -> Result<()> {
     let pin = std::hint::black_box(option_env!("JETCLASH_PACKAGED_SERVICE")).context("No pin")?;
     ensure!(pin == format!("jetclash-service:{}", install.service_hash));
     ensure!(Desktop::open(std::process::id()).is_err());
-    ensure!(!install.root.join("service-data").try_exists()? && Service::open(true)?.is_none());
+    if generation == Generation::Upgrade {
+        let service = Service::open(true)?.context("Old registration")?;
+        ensure!(service.status()?.dwCurrentState == SERVICE_STOPPED && !service.current(&install)?);
+        ensure!(fs::read_dir(identity::private_root()?)?.count() == 1);
+    } else {
+        ensure!(!install.root.join("service-data").try_exists()? && Service::open(true)?.is_none());
+    }
     helper(&install, std::process::id(), Action::Install, false)?;
-    ensure!(Service::open(true)?.is_none());
+    ensure!(Service::open(true)?.is_some() == (generation == Generation::Upgrade));
     println!("PASS: protected installation and elevated desktop rejected");
     let mut station = standard::Station::create(&install.owner)?;
     let (channel, process, client) =
@@ -249,7 +275,36 @@ fn installed_service() -> Result<()> {
     expect(&mut ch, "standard")?;
     let desktop = Desktop::open(client)?;
     ensure!(desktop.session == session && desktop.owner == install.owner);
-    helper(&install, client, Action::Install, true).context("Install")?;
+    if generation == Generation::Upgrade {
+        helper(&install, client, Action::Install, false)?;
+        ensure!(verify_registration(&install).is_err());
+        helper(&install, client, Action::Repair, true).context("Upgrade")?;
+        verify_registration(&install)?;
+        println!("PASS: upgrade rejected stale authorization and bound both new binaries");
+    } else {
+        helper(&install, client, Action::Install, true).context("Install")?;
+    }
+    if generation == Generation::Previous {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+
+        let old = install.verify_server(running(&install)?)?;
+        send(&mut ch, "registered")?;
+        expect(&mut ch, "ready")?;
+        let service = Service::open(true)?.context(INVALID)?;
+        service.quiesce()?;
+        // SAFETY: the original service process handle remains pinned here.
+        ensure!(unsafe { WaitForSingleObject(old.as_raw_handle(), 10_000) } == WAIT_OBJECT_0);
+        service.configure(None, true)?;
+        send(&mut ch, "stopped")?;
+        expect(&mut ch, "parked")?;
+        standard::exited(process)?;
+        ensure!(service.current(&install)? && service.status()?.dwCurrentState == SERVICE_STOPPED);
+        println!("PASS: previous generation idle and registered for upgrade");
+        return Ok(());
+    }
     let result = (|| -> Result<()> {
         let pid = running(&install)?;
         let original = install.verify_server(pid)?;
@@ -281,6 +336,7 @@ fn installed_service() -> Result<()> {
         drop(original);
         let held = install.verify_server(active)?;
         helper(&install, client, Action::Repair, false).context("Reject busy repair")?;
+        helper(&install, client, Action::Uninstall, false).context("Reject busy removal")?;
         ensure!(running(&install)? == active);
         send(&mut ch, "preserved")?;
         expect(&mut ch, "clean")?;
@@ -312,12 +368,35 @@ fn installed_service() -> Result<()> {
         }
         let before_repair = running(&install)?;
         let _previous = install.verify_server(before_repair)?;
+        if generation == Generation::Upgrade {
+            let maintenance = File::options()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(install.root.join(".service-maintenance"))?;
+            helper(&install, client, Action::Repair, false).context("Competing maintenance")?;
+            ensure!(running(&install)? == before_repair);
+            drop(maintenance);
+            // Interrupt after disabling demand start. A probe must leave
+            // the registration disabled until the explicit repair below.
+            service.quiesce()?;
+            send(&mut ch, "disabled")?;
+            expect(&mut ch, "blocked")?;
+            ensure!(
+                service.status()?.dwCurrentState == SERVICE_STOPPED
+                    && !service.current(&install)?
+            );
+        }
         helper(&install, client, Action::Repair, true).context("Repair")?;
         ensure!(running(&install)? != before_repair);
         drop(held);
         send(&mut ch, "repaired")?;
         expect(&mut ch, "verified")?;
         println!("PASS: verified repair via installed maintenance helper");
+        if generation == Generation::Upgrade {
+            println!("PASS: explicit repair restored an interrupted registration");
+        }
         Ok(())
     })();
     let removal = helper(&install, client, Action::Uninstall, true);

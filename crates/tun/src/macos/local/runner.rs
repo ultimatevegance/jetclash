@@ -2,7 +2,7 @@
 //! The VM already grants sudo. This does not test the administrator sheet.
 use super::*;
 use crate::runner::{
-    adapter,
+    Generation, adapter, generation,
     recovery::{self, Loss},
 };
 use anyhow::Context;
@@ -81,6 +81,49 @@ fn ready(grant: &Grant) -> Result<()> {
     Ok(())
 }
 
+fn upgrade() -> Result<Grant> {
+    let (grant, installed) = inspect().map_err(|_| anyhow::anyhow!("Upgraded identity"))?;
+    let old = installed.grant.as_ref().context("Old service missing")?;
+    ensure!(
+        old.uid == grant.uid
+            && old.desktop != grant.desktop
+            && old.service != grant.service
+            && old.sha256 != grant.sha256
+            && old.current()
+            && job_loaded()?
+    );
+    ensure!(status() == Status::NeedsRepair && peer().is_err());
+    // Even knowing the old service pin must not let the new client in.
+    ensure!(channel(&old.service) == -1 && channel(&grant.service) == -1);
+    maintenance(Action::Install, &grant, false)?;
+    maintenance(Action::Repair, old, false)?;
+    ensure!(Installation::inspect()? == installed && old.current() && job_loaded()?);
+    maintenance(Action::Repair, &grant, true)?;
+    ready(&grant)?;
+    ensure!(!old.current() && channel(&old.service) == -1);
+    println!("PASS: upgrade rejected stale authorization and bound both new binaries");
+    Ok(grant)
+}
+
+fn unloaded(grant: &Grant) -> Result<()> {
+    // Reproduce the durable state after bootout but before an installer can
+    // exchange the protected tree. Never disable or enable a background item.
+    ready(grant)?;
+    let (code, _) = utility::run(
+        Command::new("/usr/bin/sudo").args(["-n", "/bin/launchctl", "bootout", "system", PLIST]),
+        Duration::from_secs(10),
+    )?;
+    ensure!(code == 0 && grant.current() && !job_loaded()?);
+    let state = status();
+    ensure!(state == Status::NeedsRepair, "Unloaded job: {state:?}");
+    maintenance(Action::Install, grant, false)?;
+    ensure!(!job_loaded()?);
+    maintenance(Action::Repair, grant, true)?;
+    ready(grant)?;
+    println!("PASS: explicit repair restored an interrupted registration");
+    Ok(())
+}
+
 fn interrupt(grant: &Grant, which: Loss, child: u32) -> Result<()> {
     crate::runner::guard("macOS")?;
     ensure!(adapter::enabled() && peer()? == *grant && job_loaded()? && status() == Status::Busy);
@@ -124,18 +167,32 @@ fn interrupt(grant: &Grant, which: Loss, child: u32) -> Result<()> {
 #[ignore = "installs a real LaunchDaemon on a disposable, manually selected GitHub runner"]
 fn installed_service() -> Result<()> {
     crate::runner::guard("macOS")?;
-    ensure!(local_build() && status() == Status::NotInstalled && !job_loaded()?);
-    let (grant, _) = inspect().map_err(|_| anyhow::anyhow!("Test client identity"))?;
-    ensure!(fs::metadata("/dev/console")?.uid() == grant.uid);
-    ensure!(!exists(Path::new("/private/var/db/jetclash"))?);
-    expired(&grant).context("Reject expired authorization")?;
-    println!("PASS: expired installation rejected before registration");
-    let mut wrong = grant.clone();
-    wrong.desktop[0] ^= 1;
-    maintenance(Action::Install, &wrong, false).context("Reject incorrect desktop hash")?;
-    ensure!(status() == Status::NotInstalled && !job_loaded()?);
-    println!("PASS: unapproved desktop rejected before installation");
-    maintenance(Action::Install, &grant, true).context("Install")?;
+    ensure!(local_build());
+    let generation = generation()?;
+    let grant = if generation == Generation::Upgrade {
+        upgrade().context("Replace old service")?
+    } else {
+        ensure!(status() == Status::NotInstalled && !job_loaded()?);
+        let (grant, _) = inspect().map_err(|_| anyhow::anyhow!("Test client identity"))?;
+        ensure!(fs::metadata("/dev/console")?.uid() == grant.uid);
+        ensure!(!exists(Path::new("/private/var/db/jetclash"))?);
+        expired(&grant).context("Reject expired authorization")?;
+        println!("PASS: expired installation rejected before registration");
+        let mut wrong = grant.clone();
+        wrong.desktop[0] ^= 1;
+        maintenance(Action::Install, &wrong, false).context("Reject incorrect desktop hash")?;
+        ensure!(status() == Status::NotInstalled && !job_loaded()?);
+        println!("PASS: unapproved desktop rejected before installation");
+        maintenance(Action::Install, &grant, true).context("Install")?;
+        grant
+    };
+    if generation == Generation::Previous {
+        ready(&grant)?;
+        crate::runner::disabled_session(|| Ok(()))?;
+        ready(&grant)?;
+        println!("PASS: previous generation idle and registered for upgrade");
+        return Ok(());
+    }
     let result = (|| -> Result<()> {
         ready(&grant).context("Verify installed job, consent and XPC")?;
         let previous = fs::metadata(DIR)?.ino();
@@ -149,6 +206,7 @@ fn installed_service() -> Result<()> {
         crate::runner::disabled_session(|| {
             ensure!(status() == Status::Busy);
             maintenance(Action::Repair, &grant, false).context("Reject busy repair")?;
+            maintenance(Action::Uninstall, &grant, false).context("Reject busy removal")?;
             ensure!(fs::metadata(DIR)?.ino() == previous);
             Ok(())
         })?;
@@ -178,6 +236,9 @@ fn installed_service() -> Result<()> {
         ready(&grant).context("Verify repaired job and XPC")?;
         ensure!(fs::metadata(DIR)?.ino() != previous);
         println!("PASS: repaired generation");
+        if generation == Generation::Upgrade {
+            unloaded(&grant)?;
+        }
         Ok(())
     })();
     let removal = maintenance(Action::Uninstall, &grant, true);

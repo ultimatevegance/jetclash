@@ -43,10 +43,12 @@ def guard():
     return target
 
 
-def client(service, mac):
+def client(service, mac, generation):
     env = os.environ.copy()
-    for key in (PKG["LOCAL_MODE"], PKG["CORE_PIN"], PKG["SERVICE_PIN"]):
+    for key in (PKG["LOCAL_MODE"], PKG["CORE_PIN"], PKG["SERVICE_PIN"], "JETCLASH_TEST_GENERATION"):
         env.pop(key, None)
+    if generation is not None:
+        env["JETCLASH_TEST_GENERATION"] = generation
     if mac:
         env[PKG["LOCAL_MODE"]] = "local"
         env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
@@ -65,7 +67,7 @@ def client(service, mac):
     return artifacts[0]
 
 
-def stage(app, mac):
+def stage(app, mac, generation=None):
     files = app / "Contents/MacOS" if mac else app
     data = app / "Contents/Resources/engines" if mac else app / "engines"
     ext = "" if mac else ".exe"
@@ -84,10 +86,11 @@ def stage(app, mac):
         subprocess.run([*sign, "--identifier", PKG["TUN_ID"], service], check=True)
     else:
         PKG["copy"](PKG["build"](False, "windows", service=True), service, True)
-    PKG["copy"](client(service, mac), desktop, True)
+    PKG["copy"](client(service, mac, generation), desktop, True)
     if mac:
         info = {"CFBundleExecutable": "jetclash", "CFBundleIdentifier": PKG["APP_ID"],
-                "CFBundlePackageType": "APPL", "CFBundleVersion": "1", "CFBundleName": "JetClash"}
+                "CFBundlePackageType": "APPL", "CFBundleVersion": "2" if generation == "upgrade" else "1",
+                "CFBundleName": "JetClash"}
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         subprocess.run([*sign, app], check=True)
         PKG["check_signatures"](app)
@@ -95,11 +98,23 @@ def stage(app, mac):
     return desktop.relative_to(app)
 
 
-def check_result(result):
+def check_result(result, generation=None):
     # A mistyped exact test filter otherwise returns success with zero tests.
     if result.returncode or not re.search(r"^test result: ok\. 1 passed; 0 failed;", result.stdout, re.M):
         raise ValueError("The service lifecycle test did not pass")
     scope = os.environ.get("JETCLASH_TEST_SCOPE")
+    if scope == "service":
+        required = {
+            "previous": ["previous generation idle and registered for upgrade"],
+            "upgrade": ["upgrade rejected stale authorization and bound both new binaries",
+                        "explicit repair restored an interrupted registration"],
+        }
+        if generation not in required:
+            raise ValueError("Missing service generation")
+        reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]
+        for report in required[generation]:
+            if reports.count("PASS: " + report) != 1:
+                raise ValueError("Incomplete service results: " + report)
     if scope == "adapter":
         for report in ("isolated adapter matrix",
                        "desktop termination and explicit recovery, armed=false",
@@ -158,6 +173,55 @@ def restored(before, after):
     print("PASS: VM proxy, DNS, interface and routing baseline restored", flush=True)
 
 
+def replace_build(install, previous, upgrade, mac):
+    """Replace only known fixture files, preserving the existing OS grant and journals."""
+    prefix = Path("Contents/MacOS") if mac else Path()
+    suffix = "" if mac else ".exe"
+    programs = {prefix / (name + suffix) for name in ("jetclash", "jetclash-service")}
+    changed = set()
+    files = {p.relative_to(previous) for p in previous.rglob("*") if p.is_file()}
+    if files != {p.relative_to(upgrade) for p in upgrade.rglob("*") if p.is_file()}:
+        raise ValueError("Unexpected upgrade contents")
+    for file in files:
+        old, new, dest = previous / file, upgrade / file, install / file
+        if (any(p.is_symlink() or not p.is_file() for p in (old, new, dest))
+                or dest.resolve() != install.resolve() / file
+                or PKG["digest"](old) != PKG["digest"](dest)):
+            raise ValueError("Installation changed during the upgrade test")
+        if PKG["digest"](new) != PKG["digest"](old):
+            changed.add(file)
+    allowed = programs | ({Path("Contents/Info.plist"), Path("Contents/_CodeSignature/CodeResources")}
+                          if mac else set())
+    if not programs <= changed <= allowed:
+        raise ValueError("Expected two different client and service generations with identical assets")
+    for file in sorted(changed):
+        dest = install / file
+        # Create beside the destination to inherit its ACL. Never copy locks
+        # or the service-data directory into or out of Program Files.
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
+            staged = Path(tmp.name)
+        try:
+            PKG["copy"](upgrade / file, staged, file in programs)
+            staged.replace(dest)
+        finally:
+            staged.unlink(missing_ok=True)
+        if PKG["digest"](dest) != PKG["digest"](upgrade / file):
+            raise ValueError("Unexpected installed file after upgrade")
+    if mac:
+        PKG["check_signatures"](install)
+
+
+def exercise(install, executable, test, before, mac, generation):
+    try:
+        result = subprocess.run([install / executable, "--ignored", "--exact", test, "--nocapture",
+                                 "--test-threads=1", "--color=never"], timeout=420, text=True,
+                                encoding="utf-8", errors="replace", stdout=subprocess.PIPE)
+        print(result.stdout, end="")
+    finally:
+        restored(before, baseline(mac))
+    check_result(result, generation)
+
+
 def main():
     target = guard()
     os.chdir(ROOT)
@@ -178,18 +242,30 @@ def main():
     if os.path.lexists(install):
         raise ValueError("Refusing to touch an existing installation")
     with tempfile.TemporaryDirectory(prefix="service-ci-") as tmp:
-        app = Path(tmp) / install.name
-        executable = stage(app, mac)
+        app = Path(tmp) / "current" / install.name
+        upgrading = os.environ["JETCLASH_TEST_SCOPE"] == "service"
+        if upgrading:
+            # Two distinct optimized builds from this same checked-out SHA.
+            # The real helper has no test switches or generation markers.
+            previous = Path(tmp) / "previous" / install.name
+            key = "CARGO_PROFILE_RELEASE_OPT_LEVEL"
+            if key in os.environ:
+                raise ValueError("Unexpected release build override")
+            os.environ[key] = "2"
+            try:
+                old = stage(previous, mac, "previous")
+            finally:
+                del os.environ[key]
+        generation = "upgrade" if upgrading else None
+        executable = stage(app, mac, generation)
         # Copy into a newly created tree, inheriting the destination ACL.
         # On failure leave ambiguous state to VM disposal; no forced cleanup.
-        shutil.copytree(app, install, copy_function=shutil.copy)
+        shutil.copytree(previous if upgrading else app, install, copy_function=shutil.copy)
         before = baseline(mac)
-        result = subprocess.run([install / executable, "--ignored", "--exact", test, "--nocapture",
-                                 "--test-threads=1", "--color=never"], timeout=420, text=True,
-                                encoding="utf-8", errors="replace", stdout=subprocess.PIPE)
-        print(result.stdout, end="")
-        restored(before, baseline(mac))
-        check_result(result)
+        if upgrading:
+            exercise(install, old, test, before, mac, "previous")
+            replace_build(install, previous, app, mac)
+        exercise(install, executable, test, before, mac, generation)
         shutil.rmtree(install)
 
 

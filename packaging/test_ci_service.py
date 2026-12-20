@@ -2,7 +2,9 @@
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -60,11 +62,56 @@ class ServiceFixtureTests(unittest.TestCase):
 
     @patch.dict(os.environ, JETCLASH_TEST_SCOPE="service")
     def test_exactly_one_executed_test(self):
+        previous = "test fixture ... PASS: previous generation idle and registered for upgrade\n"
+        upgrade = ("PASS: upgrade rejected stale authorization and bound both new binaries\n"
+                   "PASS: explicit repair restored an interrupted registration\n")
         for status, passed, failed in [(0, 0, 0), (0, 1, 1), (1, 1, 0), (0, 2, 0), (0, 1, 0)]:
             line = f"test result: ok. {passed} passed; {failed} failed; 0 ignored"
-            result = subprocess.CompletedProcess([], status, stdout=line)
-            if (status, passed, failed) == (0, 1, 0):
-                S["check_result"](result)
-            else:
+            for generation, reports in [("previous", previous), ("upgrade", upgrade)]:
+                result = subprocess.CompletedProcess([], status, stdout=reports + line)
+                if (status, passed, failed) == (0, 1, 0):
+                    S["check_result"](result, generation)
+                else:
+                    with self.assertRaises(ValueError):
+                        S["check_result"](result, generation)
+                for wrong in (None, "previous" if generation == "upgrade" else "upgrade"):
+                    with self.assertRaises(ValueError):
+                        S["check_result"](result, wrong)
+                for bad in ("", reports * 2):
+                    with self.assertRaises(ValueError):
+                        S["check_result"](subprocess.CompletedProcess([], status, stdout=bad + line), generation)
+
+    def test_only_replace_known_programs_and_preserve_the_registration(self):
+        for mac in [False, True]:
+            with self.subTest(mac=mac), tempfile.TemporaryDirectory() as tmp:
+                old, new, install = (Path(tmp) / name for name in ("previous", "upgrade", "install"))
+                prefix = Path("Contents/MacOS") if mac else Path()
+                desktop, service, core = [prefix / (name if mac else name + ".exe")
+                                          for name in ("jetclash", "jetclash-service", "mihomo")]
+                (old / prefix).mkdir(parents=True)
+                for file in [desktop, service, core]:
+                    (old / file).write_bytes(b"old")
+                shutil.copytree(old, new)
+                shutil.copytree(old, install)
+                private = install / "service-data/owner"
+                private.parent.mkdir()
+                private.write_bytes(b"held")
+                args = (install, old, new, mac)
+                (new / desktop).write_bytes(b"updated")
                 with self.assertRaises(ValueError):
-                    S["check_result"](result)
+                    S["replace_build"](*args)
+                (new / service).write_bytes(b"updated")
+                (new / core).write_bytes(b"other")
+                with self.assertRaises(ValueError):
+                    S["replace_build"](*args)
+                (new / core).write_bytes(b"old")
+                (install / desktop).write_bytes(b"other")
+                with self.assertRaises(ValueError):
+                    S["replace_build"](*args)
+                (install / desktop).write_bytes(b"old")
+                with patch.dict(S["PKG"], check_signatures=lambda path: self.assertEqual(path, install)):
+                    S["replace_build"](*args)
+                for file in [desktop, service]:
+                    self.assertEqual((install / file).read_bytes(), b"updated")
+                self.assertEqual((install / core).read_bytes(), b"old")
+                self.assertEqual(private.read_bytes(), b"held")

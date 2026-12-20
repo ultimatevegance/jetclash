@@ -10,6 +10,27 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Generation {
+    Single,
+    Previous,
+    Upgrade,
+}
+
+pub(crate) fn generation() -> Result<Generation> {
+    Ok(
+        match (
+            option_env!("JETCLASH_TEST_SCOPE"),
+            option_env!("JETCLASH_TEST_GENERATION"),
+        ) {
+            (Some("service"), Some("previous")) => Generation::Previous,
+            (Some("service"), Some("upgrade")) => Generation::Upgrade,
+            (Some("adapter" | "resolver"), None) => Generation::Single,
+            _ => anyhow::bail!("Invalid test generation"),
+        },
+    )
+}
+
 pub(crate) fn guard(system: &str) -> Result<()> {
     let sha = option_env!("JETCLASH_SERVICE_CI").context("Missing manual CI build opt-in")?;
     let scope = option_env!("JETCLASH_TEST_SCOPE").context("Missing manual CI scope")?;
