@@ -8,10 +8,14 @@ pub(super) enum Status {
     System,
     Tun,
     Both,
+    Warning,
 }
 
 impl From<&State> for Status {
     fn from(state: &State) -> Self {
+        if state.switch_failed {
+            return Self::Warning;
+        }
         match (state.running, state.system, state.tun) {
             (false, _, _) => Self::Stopped,
             (true, false, false) => Self::Local,
@@ -33,6 +37,7 @@ impl Status {
             Self::System => [63, 235, 186],
             Self::Tun => [91, 202, 255],
             Self::Both => [201, 166, 255],
+            Self::Warning => [255, 117, 101],
         };
         let scale = edge as f32 / 18.;
         let coverage = |distance: f32| (0.5 - distance * scale).clamp(0., 1.);
@@ -41,6 +46,11 @@ impl Status {
             let x = offset(i as u32 % edge);
             let y = offset(i as u32 / edge);
             let outer = match self {
+                // Exclamation mark, including a gap in the monochrome template.
+                Self::Warning => {
+                    let dy = (i as u32 / edge) as f32 / scale + 0.5 / scale - 14.;
+                    x.max((dy + 1.75).abs() - 1.25).min(x.hypot(dy - 2.4)) - 1.
+                }
                 Self::Stopped => (x - 2.).max(0.).hypot(y) - 1.,
                 Self::System => x.hypot(y) - 3.,
                 _ => (x + y - 3.8) * std::f32::consts::FRAC_1_SQRT_2,
@@ -102,7 +112,21 @@ mod tests {
     }
 
     #[test]
-    fn all_five_marks_survive_taskbar_downsampling() {
+    fn warning_restores_latest_confirmed_mark() {
+        let mut state = State {
+            switch_failed: true,
+            ..Default::default()
+        };
+        assert_eq!(Status::from(&state), Status::Warning);
+        state.running = true;
+        state.tun = true;
+        assert_eq!(Status::from(&state), Status::Warning);
+        state.switch_failed = false;
+        assert_eq!(Status::from(&state), Status::Tun);
+    }
+
+    #[test]
+    fn all_six_marks_survive_taskbar_downsampling() {
         for (edge, template, png) in [
             (
                 36,
@@ -128,6 +152,7 @@ mod tests {
                 Status::System,
                 Status::Tun,
                 Status::Both,
+                Status::Warning,
             ] {
                 let rgba = status.render(&base, edge, template);
                 assert!(rgba[..base.len() / 2] == base[..base.len() / 2]);

@@ -96,8 +96,172 @@ fn tray_selection_uses_the_actual_node_within_budget() {
     assert_eq!(tray_latency(Delay::Untested), None);
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Switch {
+    Profile,
+    Mode,
+    Proxy(String),
+    Reload,
+}
+
+impl Switch {
+    pub(super) fn for_command(cmd: &Command) -> Option<Self> {
+        match cmd {
+            Command::Activate(_) => Some(Self::Profile),
+            Command::Mode(_) => Some(Self::Mode),
+            Command::Select { group, .. } => Some(Self::Proxy(group.clone())),
+            Command::Reactivate => Some(Self::Reload),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Switches {
+    // Keep superseded tickets until Done so they cannot fall through to a dialog.
+    tickets: HashMap<u64, Option<Switch>>,
+    failures: VecDeque<(Switch, String)>,
+    showing: Option<Instant>,
+}
+
+impl Switches {
+    fn attempt(&mut self, key: Switch, result: Option<Result<u64, String>>) -> Option<Instant> {
+        for pending in self.tickets.values_mut() {
+            if pending.as_ref() == Some(&key) {
+                *pending = None;
+            }
+        }
+        let mut dismiss = None;
+        if self.failures.front().is_some_and(|(k, _)| k == &key) {
+            dismiss = self.showing.take();
+        }
+        self.failures.retain(|(k, _)| k != &key);
+        match result {
+            Some(Ok(ticket)) => {
+                self.tickets.insert(ticket, Some(key));
+            }
+            Some(Err(reason)) => self.failures.push_back((key, reason)),
+            None => {} // Window actions own their own dialog and completion.
+        }
+        dismiss
+    }
+
+    fn finish(&mut self, ticket: u64, outcome: &Result<(), String>) -> bool {
+        let Some(key) = self.tickets.remove(&ticket) else {
+            return false;
+        };
+        if let (Some(key), Err(reason)) = (key, outcome)
+            && reason != jetclash::worker::PROFILE_SUPERSEDED
+        {
+            self.failures.push_back((key, reason.clone()));
+        }
+        true
+    }
+
+    fn warning(&self) -> bool {
+        self.failures.len() > usize::from(self.showing.is_some())
+    }
+
+    fn dismiss(&mut self, opened: Option<Instant>) {
+        if opened.is_some() && self.showing == opened {
+            self.showing = None;
+            self.failures.pop_front();
+        }
+    }
+
+    // A modal, another notice or losing focus interrupts the reading period.
+    fn present(&mut self, ready: bool, opened: Option<Instant>, now: Instant) -> Option<String> {
+        if !ready || self.showing != opened {
+            self.showing = None;
+        }
+        if !ready || self.showing.is_some() {
+            return None;
+        }
+        let (_, reason) = self.failures.front()?;
+        self.showing = Some(now);
+        Some(localized(reason))
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn switch_queue_failure_survives_inactivity_and_restarts_after_interruption() {
+    let mut switches = Switches::default();
+    let now = Instant::now();
+    let later = now + Duration::from_secs(90);
+    switches.attempt(Switch::Mode, Some(Err("queue full".into())));
+    assert!(switches.present(false, None, now).is_none());
+    assert!(switches.warning());
+    assert_eq!(
+        switches.present(true, None, later).as_deref(),
+        Some("queue full")
+    );
+    assert!(!switches.warning());
+    assert!(switches.present(true, Some(later), later).is_none());
+    assert!(switches.present(false, Some(later), later).is_none());
+    assert!(switches.warning());
+    let resumed = later + Duration::from_secs(60);
+    assert_eq!(
+        switches.present(true, None, resumed).as_deref(),
+        Some("queue full")
+    );
+    switches.dismiss(Some(later));
+    assert_eq!(switches.showing, Some(resumed));
+    switches.dismiss(Some(resumed));
+    assert!(!switches.warning());
+    assert!(switches.present(true, None, resumed).is_none());
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn switch_supersession_and_retries_ignore_obsolete_completions() {
+    let mut switches = Switches::default();
+    switches.attempt(Switch::Profile, Some(Ok(1)));
+    switches.attempt(Switch::Profile, Some(Ok(2)));
+    assert!(switches.finish(2, &Ok(())));
+    assert!(switches.finish(1, &Err("old".into())));
+    assert!(!switches.warning());
+    switches.attempt(Switch::Profile, Some(Ok(3)));
+    assert!(switches.finish(3, &Err(jetclash::worker::PROFILE_SUPERSEDED.into())));
+    assert!(!switches.warning());
+    switches.attempt(Switch::Mode, Some(Ok(4)));
+    switches.attempt(Switch::Mode, Some(Err("queue full".into())));
+    assert!(switches.finish(4, &Ok(())));
+    assert!(switches.warning());
+    let now = Instant::now();
+    assert_eq!(
+        switches.present(true, None, now).as_deref(),
+        Some("queue full")
+    );
+    assert_eq!(switches.attempt(Switch::Mode, None), Some(now));
+    assert!(!switches.warning());
+    assert!(!switches.finish(5, &Err("window".into())));
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn switch_failures_are_independent_across_groups_and_profile() {
+    let mut switches = Switches::default();
+    switches.attempt(Switch::Proxy("a".into()), Some(Ok(1)));
+    switches.attempt(Switch::Proxy("b".into()), Some(Ok(2)));
+    switches.attempt(Switch::Profile, Some(Ok(3)));
+    assert!(switches.finish(2, &Err("second".into())));
+    assert!(switches.finish(1, &Err("first".into())));
+    assert!(switches.finish(3, &Ok(())));
+    let now = Instant::now();
+    assert_eq!(switches.present(true, None, now).as_deref(), Some("second"));
+    assert!(switches.warning());
+    switches.dismiss(Some(now));
+    assert_eq!(switches.present(true, None, now).as_deref(), Some("first"));
+    assert!(!switches.warning());
+    switches.dismiss(Some(now));
+    assert!(switches.failures.is_empty());
+    assert!(switches.tickets.is_empty());
+}
+
 #[derive(Default)]
 pub(super) struct Integration {
+    switches: Switches,
     handle: Option<Desktop>,
     state: TrayState,
     hidden_since: Option<Instant>,
@@ -138,6 +302,83 @@ fn set_visible(w: &Window, visible: bool) -> bool {
 }
 
 impl JetClash {
+    pub(super) fn switch_attempt(
+        &mut self,
+        key: Switch,
+        result: Option<Result<u64, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = self.desktop.switches.attempt(key, result)
+            && self.notice.as_ref().and_then(|n| n.opened) == Some(old)
+        {
+            self.notice = None;
+        }
+        self.sync_warning();
+        cx.notify();
+    }
+
+    pub(super) fn switch_done(
+        &mut self,
+        ticket: u64,
+        outcome: &Result<(), String>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.desktop.switches.finish(ticket, outcome) {
+            return false;
+        }
+        self.pending.remove(&ticket);
+        self.present_switch(w, cx);
+        true
+    }
+
+    fn sync_warning(&mut self) {
+        let warning = self.desktop.switches.warning();
+        if warning != self.desktop.state.switch_failed
+            && let Some(handle) = &mut self.desktop.handle
+        {
+            self.desktop.state.switch_failed = warning;
+            if handle.update(&self.desktop.state).is_err() {
+                // Retry on the next poll without replacing the original error.
+                self.desktop.state.switch_failed = !warning;
+            }
+        }
+    }
+
+    pub(super) fn dismiss_switch(&mut self, opened: Option<Instant>) {
+        self.desktop.switches.dismiss(opened);
+    }
+
+    pub(super) fn present_switch(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let opened = self.notice.as_ref().and_then(|n| n.opened);
+        let own_notice = opened.is_some() && self.desktop.switches.showing == opened;
+        let ready = !self.suspended
+            && w.is_window_active()
+            && w.is_visible()
+            && !self.modal()
+            && (own_notice
+                || !self
+                    .notice
+                    .as_ref()
+                    .is_some_and(|n| n.error && n.opened.is_some()));
+        if !ready && own_notice {
+            self.notice = None;
+            cx.notify();
+        }
+        let now = Instant::now();
+        if let Some(value) = self.desktop.switches.present(ready, opened, now) {
+            self.notice = Some(shell::Notice {
+                value,
+                error: true,
+                opened: Some(now),
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                copied: None,
+            });
+            cx.notify();
+        }
+        self.sync_warning();
+    }
+
     pub(super) fn tray_group(&self, name: &str) -> Option<&Group> {
         self.groups.iter().find(|g| {
             self.core.running
@@ -277,9 +518,10 @@ impl JetClash {
         }
     }
     pub(super) fn sync_speed(&mut self, cx: &mut Context<Self>) {
-        let speed = self.tray_speed();
+        // Warning-only updates reuse this snapshot, including the latest rate.
+        self.desktop.state.speed = self.tray_speed();
         if let Some(handle) = &mut self.desktop.handle
-            && let Err(e) = handle.update_speed(&speed)
+            && let Err(e) = handle.update_speed(&self.desktop.state.speed)
         {
             self.notify(e.to_string(), true, cx);
         }
@@ -336,6 +578,7 @@ impl JetClash {
             groups.push((g.name.clone(), g.now.clone(), nodes));
         }
         self.desktop.state = TrayState {
+            switch_failed: self.desktop.switches.warning(),
             running: self.core.running,
             service: self.core.service,
             lightweight: self.desktop.lightweight,
@@ -376,12 +619,13 @@ impl JetClash {
         }
     }
     fn poll_desktop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.present_switch(w, cx);
         if let Some(notice) = &mut self.notice
             && notice
                 .opened
                 .is_some_and(|start| start.elapsed().as_secs() >= if notice.error { 9 } else { 3 })
         {
-            notice.opened = None;
+            self.desktop.switches.dismiss(notice.opened.take());
             cx.notify();
         }
         let incoming = bridge::take();
@@ -618,10 +862,10 @@ impl JetClash {
             Action::CopyEnv => self.copy_env(cx),
             Action::Mode(name) => {
                 if let Some(mode) = Mode::parse(&name) {
-                    self.send(Command::Mode(mode), cx);
+                    self.desktop_switch(Command::Mode(mode), cx);
                 }
             }
-            Action::Select(group, name) => self.send(
+            Action::Select(group, name) => self.desktop_switch(
                 Command::Select {
                     group,
                     node: Some(name),
@@ -630,11 +874,11 @@ impl JetClash {
             ),
             Action::Profile(id) => {
                 if let Ok(id) = Uuid::parse_str(&id) {
-                    self.send(Command::Activate(id), cx);
+                    self.desktop_switch(Command::Activate(id), cx);
                 }
             }
             Action::UpdateProfiles => self.refresh_profiles(None, cx),
-            Action::ReactivateProfiles => self.send(Command::Reactivate, cx),
+            Action::ReactivateProfiles => self.desktop_switch(Command::Reactivate, cx),
             Action::Lightweight => self.lite(w, cx),
             Action::ExitLightweight => {
                 show_window(w, cx);

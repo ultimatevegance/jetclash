@@ -172,7 +172,7 @@ fn tun_scope(core: &CoreStatus) -> Option<(&'static str, &'static str)> {
     core.tun.then(|| {
         (
             if core.system {
-                t("系统代理已开启", "System proxy is on")
+                t("JetClash 已设置系统代理", "System proxy set by JetClash")
             } else {
                 t("TUN 模式", "TUN mode")
             },
@@ -187,8 +187,8 @@ fn tun_scope(core: &CoreStatus) -> Option<(&'static str, &'static str)> {
 impl JetClash {
     // Process health and traffic capture are independent. In particular, on a
     // fresh install a running core has not changed the user's routing.
-    fn network_scope(&self) -> (&'static str, &'static str) {
-        if self.core.recovery {
+    fn network_scope(core: &CoreStatus, pac: bool) -> (&'static str, &'static str) {
+        if core.recovery {
             return (
                 t("需要恢复系统代理", "Proxy recovery needed"),
                 t(
@@ -197,7 +197,7 @@ impl JetClash {
                 ),
             );
         }
-        if !self.core.running {
+        if !core.running {
             return (
                 t("本地代理已停止", "Local proxy offline"),
                 t(
@@ -206,42 +206,42 @@ impl JetClash {
                 ),
             );
         }
-        if self.core.control_unavailable {
+        if core.usable_port().is_none() {
             return (
                 t("无法确认内核状态", "Cannot confirm core status"),
                 t("请先停止正在运行的内核", "Stop the current core first"),
             );
         }
-        if let Some(scope) = tun_scope(&self.core) {
+        if let Some(scope) = tun_scope(core) {
             return scope;
         }
-        match self.core.system {
-            true if self.state.network.pac => (
-                t("自动代理已开启", "Auto proxy is on"),
+        // The lease records our last write. Other apps or a network change
+        // can alter the effective OS settings without releasing the lease.
+        if core.system {
+            (
+                if pac {
+                    t("JetClash 已设置 PAC", "PAC set by JetClash")
+                } else {
+                    t("JetClash 已设置系统代理", "System proxy set by JetClash")
+                },
                 t(
-                    "支持自动代理的应用将按 PAC 脚本分流。",
-                    "Supported apps follow your PAC script.",
+                    "可在「设置 → 网络与代理」中检查当前系统代理。",
+                    "Check the current system proxy in Settings → Network.",
                 ),
-            ),
-            true => (
-                t("系统代理已开启", "System proxy is on"),
+            )
+        } else {
+            (
+                t("本地代理已就绪", "Local proxy ready"),
                 t(
-                    "遵循系统代理设置的应用将使用 JetClash。",
-                    "Apps that follow system settings use JetClash.",
+                    "复制底部地址，在应用中设置 HTTP 或 SOCKS5 代理。",
+                    "Copy the address below to set up HTTP or SOCKS5 in your app.",
                 ),
-            ),
-            false => (
-                t("系统代理已关闭", "System proxy is off"),
-                t(
-                    "仅手动配置了本地代理端口的应用会使用 JetClash。",
-                    "Only apps configured for the local port use JetClash.",
-                ),
-            ),
+            )
         }
     }
 
     fn overview_heading(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
-        let (title, detail) = self.network_scope();
+        let (title, detail) = Self::network_scope(&self.core, self.state.network.pac);
         let mut line = row()
             .gap(px(12.))
             .flex_shrink_0()
@@ -1074,7 +1074,28 @@ fn chevron(p: Palette) -> Svg {
 
 #[cfg(test)]
 mod tun_tests {
-    use super::{CoreStatus, tun_scope};
+    use super::{CoreStatus, JetClash, tun_scope};
+
+    #[test]
+    fn overview_distinguishes_local_access_from_proxy_configuration() {
+        let mut core = CoreStatus::default();
+        let title = |core: &CoreStatus, pac| JetClash::network_scope(core, pac).0;
+        assert_eq!(title(&core, false), "Local proxy offline");
+        core.running = true;
+        assert_eq!(title(&core, false), "Cannot confirm core status");
+        core.mixed = 4321;
+        for pac in [false, true] {
+            assert_eq!(title(&core, pac), "Local proxy ready");
+            assert!(JetClash::network_scope(&core, pac).1.contains("SOCKS5"));
+        }
+        core.system = true;
+        assert_eq!(title(&core, false), "System proxy set by JetClash");
+        assert_eq!(title(&core, true), "PAC set by JetClash");
+        core.control_unavailable = true;
+        assert_eq!(title(&core, true), "Cannot confirm core status");
+        core.recovery = true;
+        assert_eq!(title(&core, false), "Proxy recovery needed");
+    }
 
     #[test]
     fn tun_presentation_dashboard_limits_routing_claims() {
@@ -1090,7 +1111,7 @@ mod tun_tests {
             assert_eq!(
                 title,
                 if system {
-                    "System proxy is on"
+                    "System proxy set by JetClash"
                 } else {
                     "TUN mode"
                 }

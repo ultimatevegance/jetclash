@@ -421,8 +421,8 @@ impl Worker {
                         (true, true) => "Exclusive service",
                         (true, false) => "Local core",
                     };
-                    let text=format!("JetClash {}\n{}\nMihomo {}\nExecution mode: {}\nSystem proxy: {}  ·  TUN (core report): {}\nMixed: {}  ·  Mode: {}\nProfiles: {}\nTime: {}",
-                        env!("CARGO_PKG_VERSION"),checks::system_info(),status.version,execution,status.system,system_info_tun(&status),
+                    let text=format!("JetClash {}\n{}\nMihomo {}\nExecution mode: {}\nSystem proxy (JetClash lease active): {}  ·  Recovery needed: {}\nTUN (core report): {}\nMixed: {}  ·  Mode: {}\nProfiles: {}\nTime: {}",
+                        env!("CARGO_PKG_VERSION"),checks::system_info(),status.version,execution,status.system,status.recovery,system_info_tun(&status),
                         status.mixed,state.network.mode.as_str(),state.profiles.len(),timestamp(now(),"%F %T"));
                     Event::Detail("系统信息 · System information".into(),text)
                 }

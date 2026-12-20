@@ -43,6 +43,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
+    pub switch_failed: bool,
     pub running: bool,
     pub service: bool,
     pub lightweight: bool,

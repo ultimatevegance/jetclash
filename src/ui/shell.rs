@@ -668,6 +668,7 @@ impl JetClash {
                                     && n.opened == opened
                                 {
                                     n.opened = None;
+                                    app.dismiss_switch(opened);
                                     if !app.modal() {
                                         app.focus.focus(w, cx);
                                     }

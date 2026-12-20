@@ -294,8 +294,8 @@ impl JetClash {
                         Cpu,
                         t("启动时运行 Mihomo", "Start Mihomo on launch"),
                         t(
-                            "不自动开启系统代理",
-                            "System proxy stays off until you enable it."
+                            "启动内核不会自动更改系统代理。",
+                            "Starting the core leaves your system proxy unchanged."
                         ),
                         pref.start_core
                     );

@@ -126,7 +126,8 @@ fn visible(s: &State, key: &str) -> bool {
 
 // Speed is independent of the menu. Ignore data for omitted sections, too.
 fn same_layout(a: &State, b: &State) -> bool {
-    a.running == b.running
+    a.switch_failed == b.switch_failed
+        && a.running == b.running
         && a.service == b.service
         && a.lightweight == b.lightweight
         && a.language == b.language
@@ -407,6 +408,20 @@ fn rows(s: &State) -> Vec<Row> {
     if result.is_empty() {
         result.push(show());
     }
+    if s.switch_failed {
+        result.insert(0, Separator);
+        result.insert(
+            0,
+            item(
+                t(
+                    "Switch failed. Open JetClash",
+                    "切换失败，打开 JetClash 查看",
+                    "切換失敗，開啟 JetClash 查看",
+                ),
+                Show,
+            ),
+        );
+    }
     result
 }
 
@@ -432,6 +447,95 @@ mod native {
 
     // Opaque, library-generated IDs keep subscription text out of the event protocol.
     type Routes = HashMap<MenuId, (Action, Option<(CheckMenuItem, bool)>)>;
+
+    // Menu events carry only an opaque ID. Keep the live menu installed until
+    // its clicks are drained on the UI thread. Intermediate snapshots never
+    // become clickable, so only the latest replacement needs to be retained.
+    struct Menus<M> {
+        live: Routes,
+        pending: Option<(M, Routes)>,
+    }
+
+    impl<M> Menus<M> {
+        fn new() -> Self {
+            Self {
+                live: Routes::new(),
+                pending: None,
+            }
+        }
+
+        fn rebuild(&mut self, menu: M, routes: Routes, queued: bool) -> Option<M> {
+            self.pending = Some((menu, routes));
+            if queued { None } else { self.install() }
+        }
+
+        fn latest(&mut self) -> &mut Routes {
+            self.pending
+                .as_mut()
+                .map_or(&mut self.live, |(_, routes)| routes)
+        }
+
+        fn drain(
+            &mut self,
+            ids: impl Iterator<Item = MenuId>,
+            actions: &mut Vec<Action>,
+        ) -> Option<M> {
+            for id in ids {
+                if let Some((action, check)) = self.live.get(&id) {
+                    // Native check items toggle eagerly. The host may reject the action.
+                    if let Some((item, value)) = check {
+                        item.set_checked(*value);
+                        if !item.is_enabled() {
+                            continue;
+                        }
+                    }
+                    actions.push(action.clone());
+                }
+            }
+            self.install()
+        }
+
+        fn install(&mut self) -> Option<M> {
+            let (menu, routes) = self.pending.take()?;
+            self.live = routes;
+            Some(menu)
+        }
+    }
+
+    #[test]
+    fn queued_retry_uses_live_routes_across_repeated_rebuilds() {
+        let mut menus = Menus::new();
+        let routes = |id: &str, action| Routes::from([(MenuId::new(id), (action, None))]);
+        let retry = Action::Select("group".into(), "retry".into());
+        assert_eq!(
+            menus.rebuild(0, routes("live", retry.clone()), false),
+            Some(0)
+        );
+        let mut queued = vec![MenuId::new("live")];
+        for n in 1..100 {
+            assert!(
+                menus
+                    .rebuild(n, routes("intermediate", Action::Quit), !queued.is_empty())
+                    .is_none()
+            );
+        }
+        queued.push(MenuId::new("live"));
+        assert!(
+            menus
+                .rebuild(100, routes("latest", Action::Show), !queued.is_empty())
+                .is_none()
+        );
+        assert!(menus.latest().contains_key(&MenuId::new("latest")));
+        let mut actions = Vec::new();
+        assert_eq!(menus.drain(queued.into_iter(), &mut actions), Some(100));
+        assert_eq!(actions, [retry.clone(), retry]);
+        actions.clear();
+        let ids = ["live", "intermediate", "latest"]
+            .into_iter()
+            .map(MenuId::new);
+        assert_eq!(menus.drain(ids, &mut actions), None);
+        assert_eq!(actions, [Action::Show]);
+    }
 
     // A changed selection in a truncated list may bring a new item into view.
     // In that case regenerate the routes along with the menu.
@@ -517,7 +621,7 @@ mod native {
         icon: TrayIcon,
         base: Vec<u8>,
         status: Status,
-        routes: Routes,
+        menus: Menus<Menu>,
         last: Option<State>,
     }
 
@@ -539,7 +643,7 @@ mod native {
                 icon: builder.build()?,
                 base,
                 status,
-                routes: Routes::new(),
+                menus: Menus::new(),
                 last: None,
             };
             tray.update(&State::default())?;
@@ -590,7 +694,7 @@ mod native {
                 }
                 if stable && can_recheck(last, state) {
                     let relabel = visible(state, "proxies") && last.latencies != state.latencies;
-                    for (action, check) in self.routes.values_mut() {
+                    for (action, check) in self.menus.latest().values_mut() {
                         if relabel
                             && let Action::Select(group, name) = action
                             && let Some((item, _)) = check
@@ -635,24 +739,20 @@ mod native {
             append_rows(rows(state), &mut routes, &|item| menu.append(item))?;
             self.icon
                 .set_show_menu_on_left_click(opens_menu(&state.tray_event));
-            self.icon.set_menu(Some(Box::new(menu)));
-            self.routes = routes;
+            if let Some(menu) = self
+                .menus
+                .rebuild(menu, routes, !MenuEvent::receiver().is_empty())
+            {
+                self.icon.set_menu(Some(Box::new(menu)));
+            }
             self.last = Some(state.clone());
             Ok(())
         }
 
-        pub(crate) fn poll(&self, actions: &mut Vec<Action>) {
-            for event in MenuEvent::receiver().try_iter() {
-                if let Some((action, check)) = self.routes.get(&event.id) {
-                    // Native check items toggle eagerly. The host may reject the action.
-                    if let Some((item, value)) = check {
-                        item.set_checked(*value);
-                        if !item.is_enabled() {
-                            continue;
-                        }
-                    }
-                    actions.push(action.clone());
-                }
+        pub(crate) fn poll(&mut self, actions: &mut Vec<Action>) {
+            let ids = MenuEvent::receiver().try_iter().map(|event| event.id);
+            if let Some(menu) = self.menus.drain(ids, actions) {
+                self.icon.set_menu(Some(Box::new(menu)));
             }
             for event in TrayIconEvent::receiver().try_iter() {
                 if matches!(event, TrayIconEvent::Click {
@@ -690,6 +790,26 @@ fn label(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warning_rebuilds_and_preserves_custom_routes() {
+        let normal = State {
+            tray_menu: vec!["exit".into(), "settings".into()],
+            language: "en".into(),
+            ..Default::default()
+        };
+        let mut failed = normal.clone();
+        failed.switch_failed = true;
+        assert!(!same_layout(&normal, &failed));
+        assert!(!same_layout(&failed, &normal));
+        assert!(matches!(rows(&failed).as_slice(), [
+            Row::Item(text, Action::Show, None, true), Row::Separator,
+            Row::Item(_, Action::Quit, ..), Row::Item(_, Action::Settings, ..)
+        ] if text == "Switch failed. Open JetClash"));
+        failed.switch_failed = false;
+        assert!(same_layout(&failed, &normal));
+        assert_eq!(rows(&failed).len(), 2);
+    }
 
     #[test]
     fn latencies_are_group_specific_and_never_change_routes() {

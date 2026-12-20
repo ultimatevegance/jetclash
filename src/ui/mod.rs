@@ -179,6 +179,7 @@ impl JetClash {
                 share.hide();
                 app.modal_focus.focus(w, cx);
             }
+            app.present_switch(w, cx);
             app.watch(w);
             cx.notify();
         })
@@ -190,6 +191,7 @@ impl JetClash {
             } else {
                 app.close_share(w, cx);
             }
+            app.present_switch(w, cx);
             app.watch(w);
         })
         .detach();
@@ -328,6 +330,17 @@ impl JetClash {
         cx.notify();
     }
     fn dispatch(&mut self, cmd: Command, cx: &mut Context<Self>) -> Option<u64> {
+        self.dispatch_from(cmd, false, cx)
+    }
+    fn desktop_switch(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        self.dispatch_from(cmd, true, cx);
+    }
+    fn dispatch_from(
+        &mut self,
+        cmd: Command,
+        desktop: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
         if driven()
             && matches!(&cmd,Command::System(_)|Command::Tun { .. }|Command::Network(_)|Command::Probe(Probe::Service)
             if !matches!(&cmd,Command::Network(n) if !n.tun && !n.allow_lan))
@@ -375,8 +388,12 @@ impl JetClash {
                 | Command::EditConnectionRule { .. }
                 | Command::Restore(_)
         );
+        let switch = desktop::Switch::for_command(&cmd);
         match self.client.send(cmd) {
             Ok(ticket) => {
+                if let Some(key) = switch {
+                    self.switch_attempt(key, desktop.then_some(Ok(ticket)), cx);
+                }
                 if busy {
                     self.pending.insert(ticket);
                 }
@@ -384,7 +401,11 @@ impl JetClash {
                 Some(ticket)
             }
             Err(err) => {
-                self.notify(err.to_string(), true, cx);
+                if desktop && let Some(key) = switch {
+                    self.switch_attempt(key, Some(Err(err.to_string())), cx);
+                } else {
+                    self.notify(err.to_string(), true, cx);
+                }
                 None
             }
         }
@@ -777,6 +798,10 @@ impl JetClash {
             Event::Notice(value) => self.notify(value, false, cx),
             Event::Error(value) => self.notify(value, true, cx),
             Event::Done(ticket, outcome) => {
+                if self.switch_done(ticket, &outcome, w, cx) {
+                    self.revision = self.revision.wrapping_add(1);
+                    return true;
+                }
                 self.finish_consent(ticket, w, cx);
                 if self.inspect.rule_download_done(ticket, &outcome)
                     || self.finish_impact(ticket, &outcome, w, cx)
