@@ -2,6 +2,7 @@
 //! the two reserved test pools. System DNS registration needs a separate
 //! selection. There are no remote upstreams, user nodes or direct outbounds.
 mod traffic;
+use super::fixture::exclusions;
 use super::*;
 use crate::hosted::{DNS4, DNS6, V4, V6};
 use ipnet::IpNet;
@@ -13,27 +14,6 @@ use std::{
 const V4_POOL: &str = "198.18.0.0/16";
 const V6_POOL: &str = "fdfe:dcba:9876::/64";
 const WAIT: Duration = Duration::from_secs(3);
-
-// Remove the opposite half at each bit on the path to the desired CIDR.
-// Confirm coverage independently before sending the exclusion list.
-fn exclusions(pool: IpNet) -> Result<Vec<String>> {
-    let mut subnet = IpNet::new(pool.addr(), 0)?.trunc();
-    let mut out = Vec::new();
-    for bits in 1..=pool.prefix_len() {
-        let mut halves = subnet.subnets(bits)?;
-        let a = halves.next().context("Missing lower half")?;
-        let b = halves.next().context("Missing upper half")?;
-        let (keep, exclude) = if a.contains(&pool) { (a, b) } else { (b, a) };
-        ensure!(keep.contains(&pool) && !exclude.contains(&pool));
-        out.push(exclude);
-        subnet = keep;
-    }
-    ensure!(subnet == pool && !out.is_empty());
-    let mut all = out.clone();
-    all.push(pool);
-    ensure!(IpNet::aggregate(&all) == [IpNet::new(pool.addr(), 0)?.trunc()]);
-    Ok(out.into_iter().map(|n| n.to_string()).collect())
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Case {
@@ -265,7 +245,7 @@ pub(super) fn interruption(dual: bool) -> Result<Case> {
     Ok(case)
 }
 
-fn exchange(ipv6: bool) -> Result<()> {
+pub(super) fn exchange(ipv6: bool) -> Result<()> {
     probe(ipv6, "ci", false).map(|_| ())
 }
 

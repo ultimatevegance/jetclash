@@ -1,8 +1,11 @@
 //! Compiled only into the libtest client used by scripts/ci-service.py.
 pub(crate) mod adapter;
+pub(crate) mod desktop;
+pub(crate) mod fixture;
 pub(crate) mod recovery;
 use crate::hosted::{Adapter, Policy, Reservation, Session, interrupted};
 use anyhow::{Context, Result, ensure};
+pub(crate) use fixture::{guard, port_pair};
 use serde_json::{Value, json};
 use std::{
     net::{TcpListener, UdpSocket},
@@ -31,37 +34,6 @@ pub(crate) fn generation() -> Result<Generation> {
     )
 }
 
-pub(crate) fn guard(system: &str) -> Result<()> {
-    let sha = option_env!("JETCLASH_SERVICE_CI").context("Missing manual CI build opt-in")?;
-    let scope = option_env!("JETCLASH_TEST_SCOPE").context("Missing manual CI scope")?;
-    ensure!(
-        sha.len() == 40
-            && matches!(scope, "service" | "adapter" | "resolver")
-            && sha.bytes().all(|b| b.is_ascii_hexdigit())
-            && matches!(
-                std::env::var("GITHUB_REF").as_deref(),
-                Ok("refs/heads/feat/authorized-tun" | "refs/heads/main")
-            )
-    );
-    for (key, expected) in [
-        ("JETCLASH_SERVICE_CI", sha),
-        ("JETCLASH_TEST_SCOPE", scope),
-        ("GITHUB_SHA", sha),
-        ("GITHUB_ACTIONS", "true"),
-        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        ("GITHUB_REPOSITORY", "ultimatevegance/jetclash"),
-        ("RUNNER_ENVIRONMENT", "github-hosted"),
-        ("RUNNER_OS", system),
-        ("CARGO_NET_OFFLINE", "true"),
-    ] {
-        ensure!(
-            std::env::var(key).as_deref() == Ok(expected),
-            "Expected a disposable service test runner"
-        );
-    }
-    Ok(())
-}
-
 fn exercise(
     adapter: Adapter,
     ipv6: bool,
@@ -69,20 +41,6 @@ fn exercise(
 ) -> Result<()> {
     let desktop = tempfile::tempdir()?;
     exercise_at(desktop.path(), adapter, ipv6, run)
-}
-
-// The two ephemeral port allocators are independent. Only retry a conflict
-// while allocating a fresh pair. Cleanup always rebinds the original port.
-pub(crate) fn port_pair() -> Result<(TcpListener, UdpSocket)> {
-    for _ in 0..32 {
-        let tcp = TcpListener::bind(("127.0.0.1", 0))?;
-        match UdpSocket::bind(tcp.local_addr()?) {
-            Ok(udp) => return Ok((tcp, udp)),
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    anyhow::bail!("No free loopback port pair")
 }
 
 fn exercise_at(

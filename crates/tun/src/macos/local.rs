@@ -106,6 +106,10 @@ const PROMPT: &str = r#"on run argv
 end run"#;
 
 fn bootstrap(action: Action, grant: &Grant) -> Result<String> {
+    bootstrap_for(action, grant, std::process::id())
+}
+
+fn bootstrap_for(action: Action, grant: &Grant, pid: u32) -> Result<String> {
     let action = match action {
         Action::Install => "--install",
         Action::Repair => "--repair",
@@ -114,7 +118,8 @@ fn bootstrap(action: Action, grant: &Grant) -> Result<String> {
     };
     let sha = &grant.sha256;
     ensure!(
-        grant.uid != 0
+        (2..=i32::MAX as u32).contains(&pid)
+            && grant.uid != 0
             && grant.uid != u32::MAX
             && sha.len() == 64
             && sha
@@ -128,8 +133,7 @@ fn bootstrap(action: Action, grant: &Grant) -> Result<String> {
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     Ok(format!(
-        "set -- {action} {} {} {desktop} {sha} {}\n{}",
-        std::process::id(),
+        "set -- {action} {pid} {} {desktop} {sha} {}\n{}",
         grant.uid,
         monotonic()? + 105,
         include_str!("bootstrap.sh")

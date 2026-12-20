@@ -1,4 +1,4 @@
-//! Launch a non-administrative copy of this same test executable. Only reduce
+//! Launch the installed test client without administrator rights. Only reduce
 //! our own rights. No account creation, credentials or changes to UAC policy.
 use super::*;
 use std::{
@@ -198,9 +198,16 @@ impl Station {
 
 pub(super) fn spawn(pipe: &str, station: &mut Station) -> Result<(OwnedHandle, u32)> {
     let token = restricted(&station.acl).context("Restrict the CI runner's own token")?;
-    let exe = std::env::current_exe()?;
+    let exe = identity::program_dir()?.join("jetclash.exe");
+    let test = if option_env!("JETCLASH_TEST_SCOPE") == Some("desktop") {
+        crate::runner::fixture::desktop_only()?;
+        "installed_desktop"
+    } else {
+        ensure!(exe == std::env::current_exe()?);
+        "windows::scm::runner::standard_client"
+    };
     let mut command = wide(format!(
-        r#""{}" --ignored --exact windows::scm::runner::standard_client --test-threads=1 --color=never"#,
+        r#""{}" --ignored --exact {test} --test-threads=1 --color=never"#,
         exe.display()
     ));
     let mut env = Vec::new();

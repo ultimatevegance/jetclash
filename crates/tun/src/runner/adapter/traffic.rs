@@ -2,73 +2,10 @@
 //! fixture accepts only a loopback destination we hold open. It never dials
 //! that destination or forwards a packet. No system resolver is needed.
 use super::*;
-use std::{io::ErrorKind, thread, time::Instant};
+use crate::runner::fixture::respond;
+use std::{io::ErrorKind, thread};
 
 const NAME: &str = "echo.jetclash.test";
-
-fn accept(listener: &TcpListener) -> Result<TcpStream> {
-    listener.set_nonblocking(true)?;
-    let end = Instant::now() + WAIT;
-    let (mut stream, addr) = loop {
-        match listener.accept() {
-            Ok(pair) => break pair,
-            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < end => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) => return Err(e).context("Missing loopback proxy request"),
-        }
-    };
-    ensure!(addr.ip().is_loopback());
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(WAIT))?;
-    stream.set_write_timeout(Some(WAIT))?;
-    let mut greeting = [0; 3];
-    stream.read_exact(&mut greeting)?;
-    ensure!(greeting == [5, 1, 0]);
-    stream.write_all(&[5, 0])?;
-    Ok(stream)
-}
-
-fn address(prefix: [u8; 3], port: u16) -> [u8; 10] {
-    let [a, b, c] = prefix;
-    let [hi, lo] = port.to_be_bytes();
-    [a, b, c, 1, 127, 0, 0, 1, hi, lo]
-}
-
-fn respond(
-    proxy: &TcpListener,
-    udp: Option<&UdpSocket>,
-    target: u16,
-    nonce: [u8; 16],
-) -> Result<TcpStream> {
-    let mut control = accept(proxy)?;
-    let mut request = [0; 10];
-    control.read_exact(&mut request)?;
-    let mut reply = nonce;
-    reply.reverse();
-    if let Some(socket) = udp {
-        ensure!(request == [5, 3, 0, 1, 0, 0, 0, 0, 0, 0]);
-        control.write_all(&address([5, 0, 0], socket.local_addr()?.port()))?;
-        socket.set_read_timeout(Some(WAIT))?;
-        let mut packet = [0; 64];
-        let (n, peer) = socket
-            .recv_from(&mut packet)
-            .context("Missing SOCKS datagram")?;
-        ensure!(peer.ip().is_loopback() && n == nonce.len() + 10);
-        ensure!(packet[..10] == address([0; 3], target) && packet[10..n] == nonce);
-        packet[10..n].copy_from_slice(&reply);
-        ensure!(socket.send_to(&packet[..n], peer)? == n);
-    } else {
-        ensure!(request == address([5, 1, 0], target));
-        control.write_all(&address([5, 0, 0], proxy.local_addr()?.port()))?;
-        let mut data = [0; 16];
-        control.read_exact(&mut data)?;
-        ensure!(data == nonce);
-        control.write_all(&reply)?;
-    }
-    // Retain the connection until the caller has checked its live tracker.
-    Ok(control)
-}
 
 fn tracker(
     rows: &Value,

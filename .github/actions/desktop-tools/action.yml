@@ -1,0 +1,34 @@
+name: Desktop build tools
+description: Select native Metal or Windows SDK tools for JetClash
+runs:
+  using: composite
+  steps:
+    - name: Select an Xcode with Metal
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+        xcodebuild -version
+        echo 'kernel void probe() {}' > "$RUNNER_TEMP/probe.metal"
+        xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
+        xcrun -sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
+        echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+    - name: Configure x64 Windows SDK shader compiler, libclang and NASM
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" -File |
+          Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+        if (!$fxc) { throw 'Missing Windows SDK x64 fxc.exe' }
+        "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+        $llvm = "$env:ProgramFiles\LLVM\bin"
+        if (!(Test-Path "$llvm\libclang.dll")) { throw 'Missing LLVM libclang.dll' }
+        "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+        $zip = "$env:RUNNER_TEMP\nasm.zip"
+        curl.exe -qfsSL --proto '=https' --retry 3 --max-time 120 -o $zip https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip
+        if ($LASTEXITCODE -ne 0) { throw 'NASM download failed' }
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7') { throw 'Unexpected NASM SHA-256' }
+        Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\tools"
+        $bin = "$env:RUNNER_TEMP\tools\nasm-3.02"
+        "$bin" >> $env:GITHUB_PATH
+        & "$bin\nasm.exe" -v

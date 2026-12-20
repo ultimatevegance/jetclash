@@ -4267,6 +4267,7 @@ dependencies = [
  "fancy-regex",
  "gpui",
  "gpui-kit",
+ "ipnet",
  "jetclash-backup",
  "jetclash-desktop",
  "jetclash-diagnostics",

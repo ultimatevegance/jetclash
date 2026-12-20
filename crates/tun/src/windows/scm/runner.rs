@@ -382,21 +382,58 @@ fn interrupt(
     })
 }
 
-#[test]
-#[ignore = "installs a real LocalSystem service on a disposable, manually selected GitHub runner"]
-fn installed_service() -> Result<()> {
+fn administrator() -> Result<(Installation, u32)> {
     crate::runner::guard("Windows")?;
-    let generation = generation()?;
     identity::elevated(false)?;
     let mut session = 0;
     // SAFETY: read only the session ID of this process.
     ensure!(unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0);
     ensure!(identity::active_session(session), "No active local console");
     let install = Installation::open(identity::test_account()?).context("Program Files ACL")?;
-    ensure!(std::env::current_exe()? == install.root.join("jetclash.exe"));
     let pin = std::hint::black_box(option_env!("JETCLASH_PACKAGED_SERVICE")).context("No pin")?;
     ensure!(pin == format!("jetclash-service:{}", install.service_hash));
     ensure!(Desktop::open(std::process::id()).is_err());
+    Ok((install, session))
+}
+
+#[test]
+#[ignore = "launches the installed desktop test on a disposable Windows VM"]
+fn installed_desktop() -> Result<()> {
+    crate::runner::fixture::desktop_only()?;
+    let (install, session) = administrator()?;
+    let data = install.root.join("service-data");
+    ensure!(!data.try_exists()? && Service::open(true)?.is_none());
+    let mut station = standard::Station::create(&install.owner)?;
+    let (channel, process, client) =
+        pipe::test_client(&install.owner, |name| standard::spawn(name, &mut station))?;
+    let mut ch = Channel::new(channel, TIMEOUT);
+    let desktop = Desktop::open(client)?;
+    ensure!(desktop.session == session && desktop.owner == install.owner);
+    crate::runner::desktop::run(&mut ch, |action| {
+        ensure!(desktop.alive());
+        if action == Action::Uninstall {
+            ensure!(fs::read_dir(&data)?.count() == 1);
+            running(&install)?;
+        }
+        helper(&install, client, action, true)?;
+        if action == Action::Install {
+            running(&install)?;
+        }
+        Ok(())
+    })?;
+    standard::exited(process)?;
+    ensure!(Service::open(true)?.is_none() && !data.try_exists()?);
+    ensure!(!install.root.join(".service-maintenance").try_exists()?);
+    println!("PASS: desktop test exited and service removal was verified");
+    Ok(())
+}
+
+#[test]
+#[ignore = "installs a real LocalSystem service on a disposable, manually selected GitHub runner"]
+fn installed_service() -> Result<()> {
+    let generation = generation()?;
+    let (install, session) = administrator()?;
+    ensure!(std::env::current_exe()? == install.root.join("jetclash.exe"));
     if generation == Generation::Upgrade {
         let service = Service::open(true)?.context("Old registration")?;
         ensure!(service.status()?.dwCurrentState == SERVICE_STOPPED && !service.current(&install)?);

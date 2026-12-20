@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Check, package, assemble, or test installation, adapters or system DNS on disposable VMs"
+        description: "Check, package, assemble, or test service, adapter, system DNS or desktop handoff on disposable VMs"
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, service, adapter, resolver]
+        options: [check, package, assemble, service, adapter, resolver, desktop]
 
 permissions:
   contents: read
@@ -56,13 +56,13 @@ jobs:
       - run: python -m unittest discover -s packaging
 
   # Manual and branch-only. No secrets, signing, artifacts or user profiles.
-  # Adapter and resolver scopes route only synthetic ranges. Only resolver
+  # Adapter, resolver and desktop route only synthetic ranges. Only resolver
   # registers temporary DNS servers on the VM.
   service:
     needs: checks
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver') &&
+      (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' || inputs.scope == 'desktop') &&
       github.repository == 'ultimatevegance/jetclash' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
     strategy:
@@ -76,7 +76,7 @@ jobs:
           - os: windows-2025
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.scope == 'desktop' && 75 || 30 }}
     env:
       NATIVE_TARGET: ${{ matrix.target }}
       GIT_CONFIG_COUNT: '1'
@@ -96,6 +96,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
+      - uses: ./.github/actions/desktop-tools
+        if: inputs.scope == 'desktop'
+      - name: Prepare the native desktop dependencies for offline tests
+        if: inputs.scope == 'desktop'
+        shell: bash
+        run: |
+          cargo fetch --locked --target "$NATIVE_TARGET"
+          python -I scripts/ci-native.py setup
       - run: python -I scripts/prepare-engines.py
       - name: Exercise service registration, identity, repair and removal
         env:
@@ -106,7 +114,7 @@ jobs:
 
   native:
     needs: checks
-    if: inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver'
+    if: inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' && inputs.scope != 'desktop'
     strategy:
       fail-fast: false
       matrix:
@@ -147,34 +155,8 @@ jobs:
             libxcb-xinput-dev libxcb-xinerama0-dev libxcb-util-dev libxkbcommon0 \
             libxcb-randr0-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
-      - name: Select an Xcode with Metal
-        if: runner.os == 'macOS'
-        run: |
-          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
-          xcodebuild -version
-          echo 'kernel void probe() {}' > "$RUNNER_TEMP/probe.metal"
-          xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
-          xcrun -sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-      - name: Configure x64 Windows SDK shader compiler, libclang and NASM
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" -File |
-            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-          if (!$fxc) { throw 'Missing Windows SDK x64 fxc.exe' }
-          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
-          $llvm = "$env:ProgramFiles\LLVM\bin"
-          if (!(Test-Path "$llvm\libclang.dll")) { throw 'Missing LLVM libclang.dll' }
-          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
-          $zip = "$env:RUNNER_TEMP\nasm.zip"
-          curl.exe -qfsSL --proto '=https' --retry 3 --max-time 120 -o $zip https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip
-          if ($LASTEXITCODE -ne 0) { throw 'NASM download failed' }
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7') { throw 'Unexpected NASM SHA-256' }
-          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\tools"
-          $bin = "$env:RUNNER_TEMP\tools\nasm-3.02"
-          "$bin" >> $env:GITHUB_PATH
-          & "$bin\nasm.exe" -v
+      - uses: ./.github/actions/desktop-tools
+        if: runner.os != 'Linux'
       - shell: bash
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -197,6 +179,9 @@ jobs:
         run: python scripts/ci-native.py service-core
       - name: Offline integration with pinned native Mihomo
         run: cargo test --locked --all-features --test worker_flow --test mihomo --test verify_install -- --ignored --test-threads=1
+      - name: Verify the desktop handoff fixture in ordinary mode only
+        if: runner.os != 'Linux'
+        run: cargo test --locked --all-features --test tun_desktop -- --ignored --exact ordinary_worker_fixture
       - name: Offline real_core routing, rollback and TUN regressions
         run: python scripts/ci-native.py real_core
       - name: Free test artifacts before the separate release build

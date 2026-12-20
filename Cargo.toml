@@ -45,6 +45,7 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
+ipnet = "2"
 socket2 = "0.6"
 tokio = { version = "1", features = ["test-util"] }
 

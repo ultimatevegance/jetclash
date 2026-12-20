@@ -241,6 +241,59 @@ fn interrupt(grant: &Grant, which: Loss, child: u32) -> Result<()> {
 }
 
 #[test]
+#[ignore = "launches the installed desktop test on a disposable macOS VM"]
+fn installed_desktop() -> Result<()> {
+    use std::{
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        process::Stdio,
+    };
+    crate::runner::fixture::desktop_only()?;
+    ensure!(local_build() && !job_loaded()?);
+    let uid = fs::metadata("/dev/console")?.uid();
+    // SAFETY: only inspect our own effective user.
+    ensure!(uid > 0 && uid == unsafe { libc::geteuid() });
+    for path in [DIR, PLIST, "/private/var/db/jetclash"] {
+        ensure!(!exists(Path::new(path))?);
+    }
+    let pin = option_env!("JETCLASH_PACKAGED_SERVICE")
+        .and_then(|p| p.strip_prefix("jetclash-service:"))
+        .context(INVALID)?;
+    let (parent, child) = UnixStream::pair()?;
+    let mut worker = Command::new(Path::new(APP).join("Contents/MacOS/jetclash"))
+        .args([
+            "--ignored",
+            "--exact",
+            "installed_desktop",
+            "--test-threads=1",
+            "--color=never",
+        ])
+        .env("JETCLASH_TEST_PARENT", std::process::id().to_string())
+        .stdin(Stdio::from(OwnedFd::from(child)))
+        .stdout(Stdio::null())
+        .spawn()?;
+    let pid = worker.id();
+    let mut ch = crate::hosted::wire::Channel::new(parent, Duration::from_secs(10));
+    let result = crate::runner::desktop::run(&mut ch, |action| {
+        ensure!(worker.try_wait()?.is_none());
+        let grant = Grant::from_bundle(pid.try_into()?, uid, pin)?;
+        ensure!(grant.current() == (action == Action::Uninstall));
+        execute(&bootstrap_for(action, &grant, pid)?, true)?;
+        ensure!(job_loaded()? == (action == Action::Install));
+        ensure!(grant.current() == (action == Action::Install));
+        Ok(())
+    });
+    drop(ch);
+    let status = worker.wait()?;
+    result?;
+    ensure!(status.success());
+    for path in [DIR, PLIST, "/private/var/db/jetclash"] {
+        ensure!(!exists(Path::new(path))?);
+    }
+    println!("PASS: desktop test exited and service removal was verified");
+    Ok(())
+}
+
+#[test]
 #[ignore = "installs a real LaunchDaemon on a disposable, manually selected GitHub runner"]
 fn installed_service() -> Result<()> {
     crate::runner::guard("macOS")?;

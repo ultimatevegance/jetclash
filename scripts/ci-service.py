@@ -34,7 +34,7 @@ def guard():
             and os.environ.get("GITHUB_REPOSITORY") == "ultimatevegance/jetclash"
             and os.environ.get("GITHUB_REF") in ("refs/heads/feat/authorized-tun", "refs/heads/main")
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("JETCLASH_TEST_SCOPE") in ("service", "adapter", "resolver")
+            and os.environ.get("JETCLASH_TEST_SCOPE") in ("service", "adapter", "resolver", "desktop")
             and TARGETS.get(target) == (sys.platform, os.environ.get("RUNNER_OS"))
             and os.environ.get("CARGO_NET_OFFLINE") == "true"
             and re.fullmatch("[0-9a-f]{40}", revision)
@@ -43,7 +43,7 @@ def guard():
     return target
 
 
-def client(service, mac, generation):
+def client(service, mac, generation, *, worker=False, core_pin=None):
     env = os.environ.copy()
     for key in (PKG["LOCAL_MODE"], PKG["CORE_PIN"], PKG["SERVICE_PIN"], "JETCLASH_TEST_GENERATION"):
         env.pop(key, None)
@@ -54,15 +54,27 @@ def client(service, mac, generation):
         env["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
     pin = "jetclash-service:" + PKG["digest"](service)
     env[PKG["SERVICE_PIN"]] = pin
-    command = ["cargo", "test", "--locked", "--manifest-path", "crates/tun/Cargo.toml",
-               "--target-dir", "target", "--lib", "--no-run", "--message-format=json-render-diagnostics"]
+    command = ["cargo", "test", "--locked", "--no-run", "--message-format=json-render-diagnostics"]
+    if worker:
+        if (os.environ.get("JETCLASH_TEST_SCOPE") != "desktop" or generation is not None
+                or mac != bool(core_pin)):
+            raise ValueError("Invalid desktop client build")
+        if mac:
+            env[PKG["CORE_PIN"]] = core_pin
+        name = "tun_desktop"
+        command.extend(["--test", name])
+    else:
+        name = "jetclash_tun"
+        command.extend(["--manifest-path", "crates/tun/Cargo.toml", "--target-dir", "target", "--lib"])
     artifacts = []
     for line in subprocess.check_output(command, env=env).splitlines():
         item = json.loads(line)
         if (item["reason"] == "compiler-artifact" and item.get("executable")
-                and item["target"]["name"] == "jetclash_tun" and item["profile"]["test"]):
+                and item["target"]["name"] == name and item["profile"]["test"]
+                and "ui-driver" not in item["features"]):
             artifacts.append(Path(item["executable"]))
-    if len(artifacts) != 1 or not PKG["contains_pin"](artifacts[0], pin):
+    if (len(artifacts) != 1 or not PKG["contains_pin"](artifacts[0], pin)
+            or (core_pin and not PKG["contains_pin"](artifacts[0], core_pin))):
         raise ValueError("Expected one test client bound to the sealed service")
     return artifacts[0]
 
@@ -77,6 +89,7 @@ def stage(app, mac, generation=None):
     for name in PKG["DATA"]:
         PKG["copy"](ROOT / "engines" / name, data / name)
     PKG["copy"](ROOT / "engines" / core.name, core, True)
+    pin = None
     if mac:
         sign = ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--timestamp=none"]
         upstream = PKG["digest"](core)
@@ -86,7 +99,9 @@ def stage(app, mac, generation=None):
         subprocess.run([*sign, "--identifier", PKG["TUN_ID"], service], check=True)
     else:
         PKG["copy"](PKG["build"](False, "windows", service=True), service, True)
-    PKG["copy"](client(service, mac, generation), desktop, True)
+    worker = os.environ["JETCLASH_TEST_SCOPE"] == "desktop"
+    binary = client(service, mac, generation, worker=worker, core_pin=pin if worker else None)
+    PKG["copy"](binary, desktop, True)
     if mac:
         info = {"CFBundleExecutable": "jetclash", "CFBundleIdentifier": PKG["APP_ID"],
                 "CFBundlePackageType": "APPL", "CFBundleVersion": "2" if generation == "upgrade" else "1",
@@ -95,14 +110,35 @@ def stage(app, mac, generation=None):
         subprocess.run([*sign, app], check=True)
         PKG["check_signatures"](app)
     print("Tested helper SHA-256:", PKG["digest"](service), flush=True)
+    # The separate coordinator stays outside the application. Only the
+    # standard user's Worker client may receive or use a service grant.
+    if worker:
+        return client(service, mac, generation)
     return desktop.relative_to(app)
 
 
 def check_result(result, generation=None):
     # A mistyped exact test filter otherwise returns success with zero tests.
-    if result.returncode or not re.search(r"^test result: ok\. 1 passed; 0 failed;", result.stdout, re.M):
+    summaries = [s for s in result.stdout.splitlines() if s.startswith("test result:")]
+    if result.returncode or len(summaries) != 1 or not summaries[0].startswith("test result: ok. 1 passed; 0 failed;"):
         raise ValueError("The service lifecycle test did not pass")
     scope = os.environ.get("JETCLASH_TEST_SCOPE")
+    reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]
+    if scope == "desktop":
+        expected = [
+            "stale and unapproved requests preserved the ordinary proxy",
+            "Worker switched to a private service controller on the same mixed port",
+            "Worker preserved the selected proxy and adapter across a rule reload",
+            "explicit disable returned the same port and selection to ordinary Mihomo",
+            "quitting an active session and reopening started only ordinary Mihomo",
+            "desktop test exited and service removal was verified",
+        ]
+        if (generation is not None or [s for s in reports if s.startswith("PASS: ")]
+                != ["PASS: " + s for s in expected]):
+            raise ValueError("Incomplete desktop results")
+        return
+    if scope not in ("service", "adapter", "resolver"):
+        raise ValueError("Unexpected service test scope")
     if scope == "service":
         required = {
             "previous": ["previous generation idle and registered for upgrade"],
@@ -119,7 +155,6 @@ def check_result(result, generation=None):
             ])
         if generation not in required:
             raise ValueError("Missing service generation")
-        reports = [re.sub(r"^test [^ ]+ \.\.\. ", "", line) for line in result.stdout.splitlines()]
         for report in required[generation]:
             if reports.count("PASS: " + report) != 1:
                 raise ValueError("Incomplete service results: " + report)
@@ -246,9 +281,9 @@ def replace_build(install, previous, upgrade, mac):
         PKG["check_signatures"](install)
 
 
-def exercise(install, executable, test, before, mac, generation):
+def exercise(executable, test, before, mac, generation):
     try:
-        result = subprocess.run([install / executable, "--ignored", "--exact", test, "--nocapture",
+        result = subprocess.run([executable, "--ignored", "--exact", test, "--nocapture",
                                  "--test-threads=1", "--color=never"], timeout=420, text=True,
                                 encoding="utf-8", errors="replace", stdout=subprocess.PIPE)
         print(result.stdout, end="")
@@ -298,9 +333,15 @@ def main():
         shutil.copytree(previous if upgrading else app, install, copy_function=shutil.copy)
         before = baseline(mac)
         if upgrading:
-            exercise(install, old, test, before, mac, "previous")
+            exercise(install / old, test, before, mac, "previous")
             replace_build(install, previous, app, mac)
-        exercise(install, executable, test, before, mac, generation)
+        if os.environ["JETCLASH_TEST_SCOPE"] == "desktop":
+            if not executable.resolve().is_relative_to((ROOT / "target").resolve()):
+                raise ValueError("Expected a separate desktop test coordinator")
+            test = test.removesuffix("installed_service") + "installed_desktop"
+        else:
+            executable = install / executable
+        exercise(executable, test, before, mac, generation)
         shutil.rmtree(install)
 
 

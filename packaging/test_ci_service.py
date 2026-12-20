@@ -22,7 +22,7 @@ class ServiceFixtureTests(unittest.TestCase):
                        CARGO_NET_OFFLINE="true", NATIVE_TARGET=target, JETCLASH_TEST_SCOPE="service")
             with patch.dict(os.environ, env, clear=True), patch("sys.platform", system):
                 self.assertEqual(S["guard"](), target)
-                for scope in ["adapter", "resolver"]:
+                for scope in ["adapter", "resolver", "desktop"]:
                     with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope):
                         self.assertEqual(S["guard"](), target)
                 for key in env:
@@ -37,6 +37,60 @@ class ServiceFixtureTests(unittest.TestCase):
                                    ("JETCLASH_SERVICE_CI", "b" * 40)]:
                     with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
                         S["guard"]()
+
+    @patch.dict(os.environ, JETCLASH_TEST_SCOPE="desktop")
+    def test_separate_desktop_target_and_both_macos_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = Path(tmp) / "jetclash-service"
+            service.write_bytes(b"sealed")
+            pin = "jetclash-service:" + S["PKG"]["digest"](service)
+            core = "jetclash-mihomo:upstream:sealed"
+            fixture = Path(tmp) / "tun_desktop"
+            def compile_test(command, env):
+                import json
+                self.assertIn("--test", command)
+                self.assertIn("tun_desktop", command)
+                self.assertNotIn("--lib", command)
+                self.assertEqual(env[S["PKG"]["SERVICE_PIN"]], pin)
+                self.assertEqual(env[S["PKG"]["CORE_PIN"]], core)
+                return json.dumps(dict(reason="compiler-artifact", executable=str(fixture),
+                                       target=dict(name="tun_desktop"), features=[],
+                                       profile=dict(test=True))).encode()
+            with patch("subprocess.check_output", side_effect=compile_test):
+                for missing in (core, pin):
+                    fixture.write_text(missing)
+                    with self.assertRaises(ValueError):
+                        S["client"](service, True, None, worker=True, core_pin=core)
+                fixture.write_text(core + pin)
+                self.assertEqual(S["client"](service, True, None, worker=True, core_pin=core), fixture)
+                for mac, generation, core_pin in [(True, "upgrade", core), (False, None, core), (True, None, None)]:
+                    with self.assertRaises(ValueError):
+                        S["client"](service, mac, generation, worker=True, core_pin=core_pin)
+
+    @patch.dict(os.environ, JETCLASH_TEST_SCOPE="desktop")
+    def test_desktop_requires_ordered_handoff_traffic_and_shutdown(self):
+        reports = [
+            "test fixture ... PASS: stale and unapproved requests preserved the ordinary proxy",
+            "PASS: Worker switched to a private service controller on the same mixed port",
+            "PASS: Worker preserved the selected proxy and adapter across a rule reload",
+            "PASS: explicit disable returned the same port and selection to ordinary Mihomo",
+            "PASS: quitting an active session and reopening started only ordinary Mihomo",
+            "PASS: desktop test exited and service removal was verified",
+        ]
+        line = "test result: ok. 1 passed; 0 failed; 0 ignored"
+        def result(items):
+            return subprocess.CompletedProcess([], 0, stdout="\n".join(items + [line]))
+        S["check_result"](result(reports))
+        for item in reports:
+            with self.assertRaises(ValueError):
+                S["check_result"](result([r for r in reports if r != item]))
+            with self.assertRaises(ValueError):
+                S["check_result"](result(reports + [item]))
+        for wrong in (reports[::-1], reports + ["PASS: isolated adapter matrix"], reports + [line]):
+            with self.assertRaises(ValueError):
+                S["check_result"](result(wrong))
+        with self.assertRaises(ValueError):
+            S["check_result"](result(reports), "previous")
 
     @patch("sys.platform", "darwin")
     def test_adapter_requires_its_own_result_and_private_baselines(self):
