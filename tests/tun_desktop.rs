@@ -4,6 +4,8 @@
 
 #[path = "../crates/tun/src/runner/fixture.rs"]
 mod fixture;
+#[path = "tun_desktop/recovery.rs"]
+mod recovery;
 
 use anyhow::{Context, Result, bail, ensure};
 use jetclash::{
@@ -36,6 +38,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const COMMAND: Duration = Duration::from_secs(45);
 const BEFORE: &str = "before.jetclash.test";
 const AFTER: &str = "after.jetclash.test";
+const UNCONFIRMED: &str = "Could not confirm TUN cleanup";
 
 #[test]
 fn jetclash_core_supervisor() -> Result<()> {
@@ -105,17 +108,31 @@ struct Desktop {
     selected: Option<String>,
     rules: Arc<RuleTable>,
     done: Option<(u64, Result<(), String>)>,
+    recovering: bool,
+    expect_cleanup_warning: bool,
 }
 
 impl Desktop {
     fn open(store: Store, state: State) -> Result<Self> {
+        let mut desktop = Self::spawn(store, state, false)?;
+        desktop.until("ordinary startup", |d| d.core.running)?;
+        ensure!(!desktop.core.tun && desktop.core.controller != 0);
+        Ok(desktop)
+    }
+
+    fn spawn(store: Store, state: State, interrupted_launch: bool) -> Result<Self> {
         jetclash::watchdog::libtest_entry()?;
         let root = store.root.clone();
         let state = Arc::new(state);
-        ensure!(!state.network.tun && state.preferences.start_core && !interrupted(&root));
+        ensure!(
+            !state.network.tun
+                && state.preferences.start_core
+                && state.preferences.auto_restart
+                && interrupted(&root) == interrupted_launch
+        );
         let (client, events, shutdown) = Worker::spawn(store, state.clone())?;
         client.send(Command::Watch(Watch::Rules, true))?;
-        let mut desktop = Self {
+        Ok(Self {
             shutdown,
             root,
             state,
@@ -126,15 +143,14 @@ impl Desktop {
             selected: None,
             rules: Arc::default(),
             done: None,
-        };
-        desktop.until("ordinary startup", |d| d.core.running)?;
-        ensure!(!desktop.core.tun && desktop.core.controller != 0);
-        Ok(desktop)
+            recovering: interrupted_launch,
+            expect_cleanup_warning: interrupted_launch,
+        })
     }
 
-    fn create(root: &Path, proxy: &TcpListener) -> Result<Self> {
+    fn seed(root: &Path, port: u16) -> Result<(Store, State)> {
         let (store, mut state) = Store::open(root.to_owned())?;
-        let local = Profile::local("Offline", profile(proxy.local_addr()?.port(), BEFORE));
+        let local = Profile::local("Offline", profile(port, BEFORE));
         state.active = local.id;
         state.profiles = vec![local];
         state.preferences.auto_check_update = false;
@@ -148,11 +164,21 @@ impl Desktop {
         state.network.mixed_port = fixture::port_pair()?.0.local_addr()?.port();
         state.network.controller_secret = Uuid::new_v4().simple().to_string();
         store.save(&state)?;
+        Ok((store, state))
+    }
+
+    fn selected(root: &Path, port: u16) -> Result<Self> {
+        let (store, state) = Self::seed(root, port)?;
         let mut desktop = Self::open(store, state)?;
         desktop.until("initial selection", |d| {
             d.selected.as_deref() == Some("REJECT")
         })?;
         desktop.select("Echo")?;
+        Ok(desktop)
+    }
+
+    fn create(root: &Path, proxy: &TcpListener) -> Result<Self> {
+        let mut desktop = Self::selected(root, proxy.local_addr()?.port())?;
         desktop.verify(false, BEFORE, proxy)?;
         Ok(desktop)
     }
@@ -167,12 +193,12 @@ impl Desktop {
                     self.state = state;
                 }
                 Ok(Event::Core(core)) => {
-                    ensure!(
-                        !core.system
-                            && !core.recovery
-                            && !core.tun_unknown
-                            && !core.control_unavailable
-                    );
+                    if self.recovering {
+                        ensure!(core == recovery::blocked_status() && interrupted(&self.root));
+                    } else {
+                        ensure!(!core.tun_unknown && !core.control_unavailable);
+                    }
+                    ensure!(!core.system && !core.recovery);
                     ensure!(
                         core.running == core.instance.is_some()
                             && core.running == core.pid.is_some()
@@ -190,6 +216,11 @@ impl Desktop {
                 }
                 Ok(Event::Rules(rules)) => self.rules = rules,
                 Ok(Event::Done(id, result)) => ensure!(self.done.replace((id, result)).is_none()),
+                Ok(Event::Error(error))
+                    if self.expect_cleanup_warning && error.contains(UNCONFIRMED) =>
+                {
+                    self.expect_cleanup_warning = false;
+                }
                 Ok(Event::Error(error)) => bail!("Worker: {error}"),
                 Ok(
                     Event::TunService(Some(_), _)
@@ -430,9 +461,16 @@ fn lifecycle(ch: &mut Channel) -> Result<()> {
     let mut reopened = Desktop::open(store, state)?;
     reopened.inspect(Status::Ready)?;
     reopened.verify(false, AFTER, &proxy)?;
-    step(ch, "reopened", "removed")?;
+    drop(reopened.close()?);
+    step(ch, "reopened", "interrupt")?;
+    let crash_root = tempfile::Builder::new()
+        .prefix(recovery::PREFIX)
+        .tempdir()?;
+    let mut reopened = recovery::lost_worker(crash_root.path(), ch, &proxy)
+        .context("Interrupted Worker recovery")?;
+    step(ch, "recovered", "removed")?;
     reopened.inspect(Status::NotInstalled)?;
-    reopened.verify(false, AFTER, &proxy)?;
+    reopened.verify(false, BEFORE, &proxy)?;
     reopened.close()?;
     ch.reset(WAIT);
     wire::write(ch, &"done", 2048)

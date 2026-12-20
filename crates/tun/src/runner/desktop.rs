@@ -52,6 +52,12 @@ pub(crate) fn run(ch: &mut Channel, mut maintain: impl FnMut(Action) -> Result<(
     send(ch, "quit")?;
     expect(ch, "reopened")?;
     println!("PASS: quitting an active session and reopening started only ordinary Mihomo");
+    send(ch, "interrupt")?;
+    expect(ch, "terminating")?;
+    adapter::exchange(false).context("TCP and UDP DNS before losing the Worker")?;
+    send(ch, "observed")?;
+    expect(ch, "recovered")?;
+    println!("PASS: lost Worker blocked automatic restart and maintenance until explicit recovery");
     maintain(Action::Uninstall).context("Remove installed service")?;
     send(ch, "removed")?;
     expect(ch, "done")

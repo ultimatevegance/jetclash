@@ -5,6 +5,8 @@ use ipnet::IpNet;
 use std::{
     io::{ErrorKind, Read, Write},
     net::{TcpListener, TcpStream, UdpSocket},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -54,6 +56,63 @@ pub(crate) fn desktop_only() -> Result<()> {
     ensure!(option_env!("JETCLASH_TEST_SCOPE") == Some("desktop"));
     ensure!(option_env!("JETCLASH_TEST_GENERATION").is_none());
     Ok(())
+}
+
+/// A child that will deliberately lose its lease gets no credentials, paths
+/// to a real profile, or handles to the coordinator's control connection.
+pub(crate) fn lease_child(root: &Path, test: &str) -> Result<Command> {
+    guard(if cfg!(windows) { "Windows" } else { "macOS" })?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args([
+            "--ignored",
+            "--exact",
+            test,
+            "--test-threads=1",
+            "--color=never",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .current_dir(root)
+        .env_clear();
+    for key in [
+        "CARGO_NET_OFFLINE",
+        "GITHUB_ACTIONS",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_REF",
+        "GITHUB_REPOSITORY",
+        "GITHUB_SHA",
+        "JETCLASH_SERVICE_CI",
+        "JETCLASH_TEST_SCOPE",
+        "RUNNER_ENVIRONMENT",
+        "RUNNER_OS",
+        "HOME",
+        "TMPDIR",
+        "ProgramFiles",
+        "SystemRoot",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "windir",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    Ok(command)
+}
+
+pub(crate) fn empty_child_root(prefix: &str) -> Result<PathBuf> {
+    let root = std::env::current_dir()?.canonicalize()?;
+    ensure!(
+        root.parent() == Some(std::env::temp_dir().canonicalize()?.as_path())
+            && root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with(prefix))
+            && std::fs::read_dir(&root)?.next().is_none()
+    );
+    Ok(root)
 }
 
 // The two ephemeral port allocators are independent. Only retry a conflict

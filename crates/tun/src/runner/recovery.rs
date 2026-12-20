@@ -6,12 +6,7 @@ use crate::{
     Status,
     hosted::{UnknownLaunch, reconcile},
 };
-use std::{
-    fs,
-    io::Read,
-    process::{Command, Stdio},
-    time::Instant,
-};
+use std::{fs, io::Read, time::Instant};
 
 const READY: &str = "lease-ready";
 const MARKER: &str = "tun-recovery.json";
@@ -33,15 +28,7 @@ fn lease_client() -> Result<()> {
         "armed" => true,
         _ => anyhow::bail!("Invalid test phase"),
     };
-    let root = std::env::current_dir()?.canonicalize()?;
-    ensure!(
-        root.parent() == Some(std::env::temp_dir().canonicalize()?.as_path())
-            && root
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|n| n.starts_with(PREFIX))
-            && fs::read_dir(&root)?.next().is_none()
-    );
+    let root = fixture::empty_child_root(PREFIX)?;
     let case = adapter::interruption(false)?;
     exercise_at(&root, case.settings()?, false, |session, doc| {
         if armed {
@@ -73,45 +60,9 @@ pub(crate) fn lost_desktop(armed: bool) -> Result<()> {
     require_adapter()?;
     let desktop = tempfile::Builder::new().prefix(PREFIX).tempdir()?;
     let root = desktop.path();
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .args([
-            "--ignored",
-            "--exact",
-            "runner::recovery::lease_client",
-            "--test-threads=1",
-            "--color=never",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .current_dir(root)
-        .env_clear()
-        .env(PHASE, if armed { "armed" } else { "prepared" });
-    for key in [
-        "CARGO_NET_OFFLINE",
-        "GITHUB_ACTIONS",
-        "GITHUB_EVENT_NAME",
-        "GITHUB_REF",
-        "GITHUB_REPOSITORY",
-        "GITHUB_SHA",
-        "JETCLASH_SERVICE_CI",
-        "JETCLASH_TEST_SCOPE",
-        "RUNNER_ENVIRONMENT",
-        "RUNNER_OS",
-        "HOME",
-        "TMPDIR",
-        "ProgramFiles",
-        "SystemRoot",
-        "TEMP",
-        "TMP",
-        "USERPROFILE",
-        "windir",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    let mut child = command.spawn()?;
+    let mut child = fixture::lease_child(root, "runner::recovery::lease_client")?
+        .env(PHASE, if armed { "armed" } else { "prepared" })
+        .spawn()?;
     let result = (|| -> Result<u16> {
         let deadline = Instant::now() + Duration::from_secs(35);
         while !root.join(READY).try_exists()? {

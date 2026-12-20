@@ -123,6 +123,7 @@ class ServiceFixtureTests(unittest.TestCase):
             "PASS: Worker preserved the selected proxy and adapter across a rule reload",
             "PASS: explicit disable returned the same port and selection to ordinary Mihomo",
             "PASS: quitting an active session and reopening started only ordinary Mihomo",
+            "PASS: lost Worker blocked automatic restart and maintenance until explicit recovery",
             "PASS: desktop test exited and service removal was verified",
         ]
         line = "test result: ok. 1 passed; 0 failed; 0 ignored"

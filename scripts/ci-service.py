@@ -162,6 +162,7 @@ def check_result(result, generation=None):
             "Worker preserved the selected proxy and adapter across a rule reload",
             "explicit disable returned the same port and selection to ordinary Mihomo",
             "quitting an active session and reopening started only ordinary Mihomo",
+            "lost Worker blocked automatic restart and maintenance until explicit recovery",
             "desktop test exited and service removal was verified",
         ]
         if (generation is not None or [s for s in reports if s.startswith("PASS: ")]
