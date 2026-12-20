@@ -1,7 +1,10 @@
 //! Run only as the signed test client on a fresh, disposable macOS VM.
 //! The VM already grants sudo. This does not test the administrator sheet.
 use super::*;
-use crate::runner::adapter;
+use crate::runner::{
+    adapter,
+    recovery::{self, Loss},
+};
 use anyhow::Context;
 use std::{fs, os::unix::fs::MetadataExt, time::Instant};
 
@@ -78,6 +81,45 @@ fn ready(grant: &Grant) -> Result<()> {
     Ok(())
 }
 
+fn interrupt(grant: &Grant, which: Loss, child: u32) -> Result<()> {
+    crate::runner::guard("macOS")?;
+    ensure!(adapter::enabled() && peer()? == *grant && job_loaded()? && status() == Status::Busy);
+    let mut command = Command::new("/usr/bin/sudo");
+    command.arg("-n");
+    match which {
+        Loss::Service => {
+            command.args(["/bin/launchctl", "kill", "SIGKILL", LABEL]);
+        }
+        Loss::Core => {
+            let (code, job) = utility::run(
+                Command::new("/bin/launchctl").args(["print", LABEL]),
+                Duration::from_secs(3),
+            )?;
+            let mut pids = job
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("pid = "));
+            let parent = pids.next().context("Test daemon PID")?.parse::<u32>()?;
+            ensure!(code == 0 && parent > 1 && pids.next().is_none());
+            let parent = parent.to_string();
+            // Scope both the check and the signal to the verified launchd
+            // job's only root-owned child with this exact executable name.
+            let filter = ["-P", &parent, "-u", "0", "-x", CORE];
+            let (code, children) = utility::run(
+                Command::new("/usr/bin/pgrep").args(filter),
+                Duration::from_secs(3),
+            )?;
+            ensure!(
+                code == 0 && children.trim() == child.to_string(),
+                "Unexpected test child"
+            );
+            command.args(["/usr/bin/pkill", "-KILL"]).args(filter);
+        }
+    }
+    let (code, _) = utility::run(&mut command, Duration::from_secs(5))?;
+    ensure!(code == 0, "Could not interrupt test process");
+    Ok(())
+}
+
 #[test]
 #[ignore = "installs a real LaunchDaemon on a disposable, manually selected GitHub runner"]
 fn installed_service() -> Result<()> {
@@ -122,8 +164,13 @@ fn installed_service() -> Result<()> {
         if adapter::enabled() {
             for armed in [false, true] {
                 ready(&grant)?;
-                crate::runner::recovery::lost_desktop(armed)?;
+                recovery::lost_desktop(armed)?;
                 println!("PASS: desktop termination and explicit recovery, armed={armed}");
+            }
+            for which in recovery::LOSSES {
+                ready(&grant)?;
+                recovery::lost_process(which, |pid| interrupt(&grant, which, pid))?;
+                println!("PASS: {which:?} termination and verified cleanup");
             }
         }
         ready(&grant)?;

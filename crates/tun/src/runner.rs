@@ -44,7 +44,7 @@ pub(crate) fn guard(system: &str) -> Result<()> {
 fn exercise(
     adapter: Adapter,
     ipv6: bool,
-    run: impl FnOnce(&Session, &Value) -> Result<()>,
+    run: impl FnOnce(&mut Session, &Value) -> Result<()>,
 ) -> Result<()> {
     let desktop = tempfile::tempdir()?;
     exercise_at(desktop.path(), adapter, ipv6, run)
@@ -54,7 +54,7 @@ fn exercise_at(
     root: &Path,
     mut adapter: Adapter,
     ipv6: bool,
-    run: impl FnOnce(&Session, &Value) -> Result<()>,
+    run: impl FnOnce(&mut Session, &Value) -> Result<()>,
 ) -> Result<()> {
     let tcp = TcpListener::bind(("127.0.0.1", 0))?;
     let addr = tcp.local_addr()?;
@@ -78,7 +78,7 @@ fn exercise_at(
     let mut session = lease.launch().context("Disabled core launch")?;
     let access = session.access();
     ensure!(interrupted(root));
-    let result = check(&session, &document, false).and_then(|_| run(&session, &document));
+    let result = check(&session, &document, false).and_then(|_| run(&mut session, &document));
     let stop = session.stop();
     if let Err(e) = result {
         return Err(e.context(format!("Cleanup confirmed: {}", stop.is_ok())));

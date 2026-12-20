@@ -145,3 +145,69 @@ pub(crate) fn lost_desktop(armed: bool) -> Result<()> {
     ));
     Ok(())
 }
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Loss {
+    Core,
+    Service,
+}
+
+pub(crate) const LOSSES: [Loss; 2] = [Loss::Core, Loss::Service];
+
+pub(crate) fn lost_process(which: Loss, interrupt: impl FnOnce(u32) -> Result<()>) -> Result<()> {
+    require_adapter()?;
+    let desktop = tempfile::tempdir()?;
+    let root = desktop.path();
+    // Strict dual-stack forces Windows to account for its dynamic WFP
+    // session even after the process owning the filters has been lost.
+    let adapter = adapter::CASES[3].settings()?;
+    ensure!(adapter.strict_route && !adapter.registers_dns());
+    exercise_at(root, adapter, true, |session, doc| {
+        session.commit().context("Commit before interruption")?;
+        check(session, doc, true)?;
+        adapter::exchange(false)?;
+        adapter::exchange(true)?;
+        let old = session.access();
+        blocked(root, true)?;
+        interrupt(old.pid())?;
+        let until = Instant::now() + Duration::from_secs(18);
+        while session.healthy() {
+            ensure!(
+                Instant::now() < until,
+                "Process loss did not revoke the lease"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        ensure!(!old.alive());
+        ensure!(
+            old.request("GET", "/configs", None, Duration::from_secs(1))
+                .is_err()
+        );
+        let first = session.stop();
+        if which == Loss::Service {
+            // A replacement cannot manufacture the old process's receipt.
+            ensure!(
+                first.is_err() && !old.exited(),
+                "Unverified service exit accepted"
+            );
+            blocked(root, true)?;
+            // launchd may throttle the replacement after an abrupt exit.
+            // A ready probe alone must never clear the unresolved marker.
+            let until = Instant::now() + Duration::from_secs(20);
+            while crate::status() != Status::Ready {
+                ensure!(Instant::now() < until, "Replacement service unavailable");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            blocked(root, true)?;
+            session
+                .retry_cleanup()
+                .context("Authenticate replacement and audit recovery")?;
+        } else {
+            first.context("Surviving service did not attest core cleanup")?;
+        }
+        ensure!(old.exited() && !old.alive() && !interrupted(root));
+        ensure!(crate::status() == Status::Ready);
+        Ok(())
+    })
+    .with_context(|| format!("Interrupted {which:?}"))
+}

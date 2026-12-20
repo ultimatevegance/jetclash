@@ -5,7 +5,10 @@ use super::*;
 use crate::{
     Status,
     hosted::wire::{self, Channel},
-    runner::adapter,
+    runner::{
+        adapter,
+        recovery::{self, Loss},
+    },
     windows::{Pipe, identity::Desktop, pipe, probe},
 };
 use std::{fs, path::Path, process::Command};
@@ -17,7 +20,7 @@ fn send(ch: &mut Channel, step: &str) -> Result<()> {
 }
 
 fn expect(ch: &mut Channel, step: &str) -> Result<()> {
-    ch.reset(Duration::from_secs(50));
+    ch.reset(Duration::from_secs(90));
     let actual: String = wire::read(ch, 1024).with_context(|| format!("Awaiting {step}"))?;
     ensure!(actual == step, "Expected {step}, received {actual}");
     Ok(())
@@ -66,7 +69,15 @@ fn client(ch: &mut Channel) -> Result<()> {
     if adapter::enabled() {
         for armed in [false, true] {
             expect(ch, "terminate")?;
-            crate::runner::recovery::lost_desktop(armed)?;
+            recovery::lost_desktop(armed)?;
+            send(ch, "recovered")?;
+        }
+        for which in recovery::LOSSES {
+            expect(ch, "interrupt")?;
+            recovery::lost_process(which, |pid| {
+                send(ch, &format!("active {pid}"))?;
+                expect(ch, "interrupted")
+            })?;
             send(ch, "recovered")?;
         }
     }
@@ -129,6 +140,75 @@ fn running(install: &Installation) -> Result<u32> {
     ensure!(probe(install, pid).is_err(), "Elevated client was accepted");
     ensure!(service.status()?.dwProcessId == pid);
     Ok(pid)
+}
+
+fn interrupt(install: &Installation, ch: &mut Channel, which: Loss) -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+
+    crate::runner::guard("Windows")?;
+    ensure!(adapter::enabled());
+    send(ch, "interrupt")?;
+    ch.reset(Duration::from_secs(50));
+    let step: String = wire::read(ch, 1024)?;
+    let core = step
+        .strip_prefix("active ")
+        .with_context(|| format!("Awaiting core: {step}"))?
+        .parse::<u32>()?;
+    let server = running(install)?;
+    let _service = install.verify_server(server)?;
+    ensure!(core > 4 && core != server);
+    let mut work = None;
+    for entry in fs::read_dir(identity::private_root()?)? {
+        let entry = entry?;
+        if entry.file_name() == "owner" {
+            continue;
+        }
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("session-"))
+            .context(INVALID)?;
+        ensure!(
+            entry.file_type()?.is_dir() && uuid::Uuid::parse_str(id)?.simple().to_string() == id
+        );
+        ensure!(work.replace(entry.path()).is_none());
+    }
+    let image = work.context("No live session")?.join("mihomo.exe");
+    identity::private_file(&File::open(&image)?)?;
+    let open = |pid: u32, expected: &Path, target: Loss| -> Result<OwnedHandle> {
+        let mut access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        if which == target {
+            access |= PROCESS_TERMINATE;
+        }
+        // SAFETY: the retained process handle pins identity across validation
+        // and termination. No operation uses the reported PID alone.
+        unsafe {
+            let handle = OpenProcess(access, 0, pid);
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error()).context("Open test process");
+            }
+            let handle = OwnedHandle::from_raw_handle(handle);
+            identity::image(&handle, expected)?;
+            Ok(handle)
+        }
+    };
+    let child = open(core, &image, Loss::Core)?;
+    let service = open(server, &install.helper(), Loss::Service)?;
+    ensure!(running(install)? == server);
+    let target = if which == Loss::Service {
+        &service
+    } else {
+        &child
+    };
+    // SAFETY: only the above verified test processes on the disposable VM.
+    unsafe {
+        ensure!(TerminateProcess(target.as_raw_handle(), 1) != 0);
+        ensure!(WaitForSingleObject(target.as_raw_handle(), 5000) == WAIT_OBJECT_0);
+        ensure!(WaitForSingleObject(child.as_raw_handle(), 5000) == WAIT_OBJECT_0);
+    }
+    send(ch, "interrupted")?;
+    expect(ch, "recovered")
 }
 
 #[test]
@@ -209,9 +289,18 @@ fn installed_service() -> Result<()> {
                 ensure!(fs::read_dir(&data)?.count() == 1);
                 println!("PASS: desktop termination and explicit recovery, armed={armed}");
             }
+            for which in recovery::LOSSES {
+                interrupt(&install, &mut ch, which)?;
+                ensure!(fs::read_dir(&data)?.count() == 1);
+                let current = running(&install)?;
+                ensure!((current != active) == (which == Loss::Service));
+                println!("PASS: {which:?} termination and verified cleanup");
+            }
         }
+        let before_repair = running(&install)?;
+        let _previous = install.verify_server(before_repair)?;
         helper(&install, client, Action::Repair, true).context("Repair")?;
-        ensure!(running(&install)? != active);
+        ensure!(running(&install)? != before_repair);
         drop(held);
         send(&mut ch, "repaired")?;
         expect(&mut ch, "verified")?;

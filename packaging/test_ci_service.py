@@ -40,7 +40,9 @@ class ServiceFixtureTests(unittest.TestCase):
         line = "test result: ok. 1 passed; 0 failed; 0 ignored"
         reports = ["PASS: isolated adapter matrix",
                    "PASS: desktop termination and explicit recovery, armed=false",
-                   "PASS: desktop termination and explicit recovery, armed=true"]
+                   "PASS: desktop termination and explicit recovery, armed=true",
+                   "PASS: Core termination and verified cleanup",
+                   "PASS: Service termination and verified cleanup"]
         with patch.dict(os.environ, JETCLASH_TEST_SCOPE="adapter"):
             for item in reports:
                 for partial in (reports + [item], [r for r in reports if r != item]):

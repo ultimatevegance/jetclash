@@ -103,7 +103,9 @@ def check_result(result):
     if scope == "adapter":
         for report in ("isolated adapter matrix",
                        "desktop termination and explicit recovery, armed=false",
-                       "desktop termination and explicit recovery, armed=true"):
+                       "desktop termination and explicit recovery, armed=true",
+                       "Core termination and verified cleanup",
+                       "Service termination and verified cleanup"):
             if result.stdout.splitlines().count("PASS: " + report) != 1:
                 raise ValueError("Incomplete adapter results: " + report)
     if scope == "resolver" and result.stdout.splitlines().count("PASS: isolated resolver matrix") != 1:
