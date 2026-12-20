@@ -56,6 +56,35 @@ fn library_never_treats_an_untrusted_body_as_a_profile_or_policy() {
 }
 
 #[test]
+fn library_rejects_partial_downloads_even_if_the_prefix_is_a_valid_list() -> Result<()> {
+    let list = "+.example.org\n";
+    let download = |status, range: Option<&str>| {
+        let mut response = Response::builder()
+            .status(status)
+            .header("Content-Length", list.len());
+        if let Some(value) = range {
+            response = response.header("Content-Range", value);
+        }
+        let response = response.body(ureq::Body::builder().data(list.as_bytes()))?;
+        read_snapshot(source("github").unwrap(), response, &|| false)
+    };
+    let full = download(200, None)?;
+    assert_eq!(full.sample().collect::<Vec<_>>(), ["+.example.org"]);
+    for (status, range) in [
+        (206, Some("bytes 0-13/28")),
+        (206, None),
+        (200, Some("bytes 0-13/28")),
+        (200, Some("")),
+    ] {
+        let Err(error) = download(status, range) else {
+            panic!("accepted partial list: {status}, Content-Range {range:?}");
+        };
+        assert_eq!(error.to_string(), UNAVAILABLE);
+    }
+    Ok(())
+}
+
+#[test]
 fn library_catalog_uses_unique_ids_and_official_https_sources() {
     let mut seen = HashSet::new();
     for entry in CATALOG {

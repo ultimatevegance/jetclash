@@ -23,6 +23,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use ureq::http::{Response, StatusCode, header};
 
 const LIMIT: usize = 16 << 20;
 const MAX_ENTRIES: usize = 500_000;
@@ -238,7 +239,7 @@ pub(crate) fn fetch(
         .timeout_global(Some(Duration::from_secs(40)))
         .build()
         .into();
-    let mut response = agent
+    let response = agent
         .get(source.url())
         .header(
             "User-Agent",
@@ -247,10 +248,24 @@ pub(crate) fn fetch(
         .header("Accept-Encoding", "identity")
         .call()
         .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
-    ensure!(response.status().as_u16() == 200, UNAVAILABLE);
+    read_snapshot(source, response, cancelled)
+}
+
+fn read_snapshot(
+    source: &'static Source,
+    mut response: Response<ureq::Body>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Snapshot> {
+    // A range can end on a line boundary and pass both parsing and the
+    // Content-Length check while omitting the rest of the list.
+    ensure!(
+        response.status() == StatusCode::OK
+            && !response.headers().contains_key(header::CONTENT_RANGE),
+        UNAVAILABLE
+    );
     let length = response
         .headers()
-        .get("content-length")
+        .get(header::CONTENT_LENGTH)
         .map(|v| {
             v.to_str()
                 .ok()

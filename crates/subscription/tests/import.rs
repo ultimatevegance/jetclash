@@ -2,7 +2,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use jetclash_subscription::{Options, Usage, fetch, normalize, parse_link};
+use jetclash_subscription::{Options, TransferError, Usage, fetch, normalize, parse_link};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -147,6 +147,34 @@ fn duplicate_locations_are_rejected_before_following_either() {
     let result = fetch(&format!("http://127.0.0.1:{port}/"), &Options::default());
     assert_eq!(result.err().unwrap().to_string(), "invalid redirect");
     task.join().unwrap();
+}
+
+#[test]
+fn full_get_rejects_partial_and_other_success_responses() {
+    let body = "proxies: []\nrules: ['MATCH,DIRECT']\n";
+    let range = format!("cOnTeNt-RaNgE: bytes 0-{}/512\r\n", body.len() - 1);
+    let cases = [(206, &*range), (206, ""), (200, &*range), (203, "")];
+    let results = cases.map(|(status, header)| {
+        let response = format!(
+            "HTTP/1.1 {status} Fixture\r\n{header}Content-Length: {}\r\n\
+             Profile-Title: private-title\r\nSubscription-Userinfo: download=99\r\n\r\n{body}",
+            body.len()
+        );
+        let (port, task) = serve(vec![response.into_bytes()]);
+        let result = fetch(
+            &format!("http://127.0.0.1:{port}/?token=private-query"),
+            &Options::default(),
+        );
+        task.join().unwrap();
+        let Err(error) = result else { return false };
+        assert!(!format!("{error:?}").contains("private-"));
+        match error.downcast_ref::<TransferError>() {
+            Some(TransferError::Status(code)) => status != 200 && *code == status,
+            Some(TransferError::Body) => status == 200,
+            _ => false,
+        }
+    });
+    assert_eq!(results, [true; 4], "cases: {cases:?}");
 }
 
 #[test]

@@ -835,6 +835,37 @@ fn profile_lifecycle_routing_and_reopen() -> Result<()> {
 
 #[test]
 #[ignore = "requires bundled stable Mihomo and real worker schedule"]
+fn scheduled_partial_response_preserves_live_and_saved_profile() -> Result<()> {
+    let feed = Feed::bind()?;
+    let mut before = feed.remote("Before")?;
+    let source = before.source.as_mut().unwrap();
+    source.interval = 1;
+    source.refreshed = Some(before.updated);
+    source.usage = Some(jetclash_subscription::Usage {
+        download: 17,
+        ..Default::default()
+    });
+    let mut w = Session::start(vec![before.clone()])?;
+    w.until("scheduled refresh", |s| {
+        s.updates.contains(&(before.id, true))
+    })?;
+    let published = w.published;
+    respond(feed.request()?, 206, &yaml("Partial"), 99)?;
+    w.until("refresh completion", |s| {
+        s.updates.contains(&(before.id, false))
+            && (!s.failures.is_empty() || s.published > published)
+    })?;
+    assert!(w.state.active() == &before);
+    assert_eq!(w.live("Before")?, "DIRECT");
+    assert_eq!(w.refresh_failures, [before.id]);
+    assert_eq!(w.failures.len(), 1);
+    assert!(w.failures[0].contains("206"));
+    assert!(w.reopen()?.active() == &before);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo and real worker schedule"]
 fn scheduled_success_and_failure_are_independent() -> Result<()> {
     let good = Feed::bind()?;
     let bad = Feed::bind()?;

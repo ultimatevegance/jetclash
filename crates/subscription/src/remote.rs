@@ -443,8 +443,12 @@ pub fn fetch_cancellable(
             current = redirect_target(&current, h, &options.trusted_redirect_hosts)?;
             continue;
         }
-        if !response.status().is_success() {
+        // A partial feed can still parse as a valid, shorter profile.
+        if response.status() != reqwest::StatusCode::OK {
             return Err(TransferError::Status(response.status().as_u16()).into());
+        }
+        if h.contains_key(reqwest::header::CONTENT_RANGE) {
+            return Err(TransferError::Body.into());
         }
         ensure!(
             response.content_length().unwrap_or_default() <= MAX_BYTES as u64,
