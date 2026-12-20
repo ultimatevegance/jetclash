@@ -81,7 +81,7 @@
     </button>
     <dialog aria-label="放大螢幕截圖">
       <form method="dialog"><button aria-label="關閉">×</button></form>
-      <div tabindex="0"><img alt=""></div>
+      <div tabindex="0"><picture><img alt=""></picture></div>
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
@@ -114,7 +114,7 @@
   <section id="help">
     <h2>說明</h2>
     <div>
-      <details open><summary>如何開始使用？</summary><p>匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。將應用程式的代理指向本機連接埠；若應用程式遵循系統代理設定，也可以開啟系統代理。</p></details>
+      <details open><summary>如何開始使用？</summary><p>匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。複製「概覽」底部的位址，在應用程式中設定 HTTP 或 SOCKS5 代理。若應用程式支援，也可以開啟系統代理。Linux 的系統代理功能需要 GNOME、D-Bus 工作階段匯流排、dconf 和支援 GIO 的系統 Python。</p></details>
       <details><summary>包含訂閱嗎？</summary><p>JetClash 管理你自己的設定檔，不提供訂閱或代理節點。</p></details>
       <details><summary>系統代理與 TUN 有何不同？</summary><p>系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面傳送流量，在所有平台上都需要系統權限。JetClash 未隨附通過驗證的服務。在 macOS 上使用 TUN 需另行安裝相容且可信任的服務，建議使用本機模式並關閉 TUN。在 Windows 上，JetClash 僅支援服務診斷。</p></details>
       <details><summary>每個設定檔可以分別設定哪些項目？</summary><p>每個設定檔都能分別儲存節點選擇和 DNS 覆寫設定。在「概覽」中，從選取的群組逐層查看子群組的選擇。</p></details>

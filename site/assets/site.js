@@ -53,7 +53,7 @@
   frame.onclick = () => {
     dialog.showModal();
     render();
-    large.parentElement.scrollTo(0, 0);
+    large.closest("div").scrollTo(0, 0);
   };
   dialog.onclick = event => {
     if (event.target === dialog) dialog.close();

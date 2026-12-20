@@ -81,7 +81,7 @@
     </button>
     <dialog aria-label="画面を拡大">
       <form method="dialog"><button aria-label="閉じる">×</button></form>
-      <div tabindex="0"><img alt=""></div>
+      <div tabindex="0"><picture><img alt=""></picture></div>
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
@@ -114,7 +114,7 @@
   <section id="help">
     <h2>ヘルプ</h2>
     <div>
-      <details open><summary>最初に何をすればいいですか？</summary><p>信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。アプリのプロキシにローカルポートを指定するか、対応アプリの場合はシステムプロキシを有効にします。</p></details>
+      <details open><summary>最初に何をすればいいですか？</summary><p>信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。「概要」下部のアドレスをアプリの HTTP または SOCKS5 プロキシに設定します。対応アプリではシステムプロキシも使えます。Linux でのシステムプロキシ連携には GNOME、D-Bus セッション、dconf、GIO が使えるシステム Python が必要です。</p></details>
       <details><summary>サブスクリプションは付属しますか？</summary><p>JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。</p></details>
       <details><summary>システムプロキシと TUN の違いは？</summary><p>システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送し、どの OS でもシステム権限が必要です。JetClash に検証済みのサービスは付属しません。macOS で TUN を使うには、互換性のある信頼できるサービスを別途インストールする必要があります。TUN をオフにしてローカルモードでの利用をおすすめします。Windows ではサービスの診断のみ可能です。</p></details>
       <details><summary>プロファイルごとに何を設定できますか？</summary><p>プロキシの選択と DNS の上書き設定をプロファイルごとに保存できます。「概要」では、選択中のグループから下位グループをたどり、各階層の選択内容を確認できます。</p></details>

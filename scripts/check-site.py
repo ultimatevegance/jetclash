@@ -74,13 +74,27 @@ class Page(HTMLParser):
 
 
 def static():
+    # README images are kept outside the deployed gallery. Their window chrome
+    # and wallpaper are rendered once, so they also work without CSS on GitHub.
+    banners = set()
+    for readme, lang in (("README.md", "en"), ("README.zh-CN.md", "zh")):
+        banner = f"docs/overview-{lang}.png"
+        assert f"]({banner})" in (SITE.parent / readme).read_text(encoding="utf8")
+        path = SITE.parent / banner
+        assert path.is_file() and not path.is_symlink()
+        data = path.read_bytes()
+        assert data[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        assert int.from_bytes(data[16:20], "big") == 2640 and int.from_bytes(data[20:24], "big") == 1740
+        assert data[24:26] == b"\x08\x06" and data[-8:] == b"IEND\xaeB`\x82"
+        banners.add(data)
+    assert len(banners) == 2
     pages = dict(build["pages"]())
     assert set(pages) == {SITE / folder / "index.html" for folder in ["", *LANGS]}
     for path, html in pages.items():
         assert path.read_text(encoding="utf8") == html, f"Run scripts/build-site.py: {path}"
         Page(path).check(path.parent.name if path.parent != SITE else "en")
         for text in ("v0.0.1", "Mihomo v1.19.35", "x86-64-v2", "Visual C++ v14", "x64",
-                     "glibc 2.38", "TUN", "Rust", "GPUI"):
+                     "glibc 2.38", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO"):
             assert text in html
     shots = set()
     for view in SHOTS:
@@ -185,8 +199,22 @@ def browser(screens, axe):
             page.focus(".frame")
             page.keyboard.press("Enter")
             page.locator("dialog img").evaluate("img => img.decode()")
+            # The window overlay must scale with the screenshot itself, including
+            # when the enlarged window scrolls inside a narrow viewport.
+            for selector in (".frame picture", "dialog picture"):
+                assert page.locator(selector).evaluate("""p => {
+                  const img = p.querySelector('img');
+                  const lights = getComputedStyle(p, '::after');
+                  return p.offsetWidth === img.offsetWidth && p.offsetHeight === img.offsetHeight &&
+                    Math.abs(parseFloat(lights.left) - img.width * 20 / 1192) < 1 &&
+                    Math.abs(parseFloat(lights.top) - img.height * 19 / 771) < 1;
+                }"""), (lang, selector)
+            page.locator("dialog div").evaluate("d => d.scrollLeft = d.scrollWidth")
             page.keyboard.press("Escape")
             assert page.evaluate("document.activeElement.matches('.frame')")
+            page.keyboard.press("Enter")
+            assert page.locator("dialog div").evaluate("d => d.scrollLeft === 0 && d.scrollTop === 0")
+            page.keyboard.press("Escape")
             page.click("summary")
             assert not page.locator("details").first.evaluate("d => d.open")
         page.goto(base + "ar/#download")

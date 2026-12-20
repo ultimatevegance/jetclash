@@ -81,7 +81,7 @@
     </button>
     <dialog aria-label="Enlarge screenshot">
       <form method="dialog"><button aria-label="Close">×</button></form>
-      <div tabindex="0"><img alt=""></div>
+      <div tabindex="0"><picture><img alt=""></picture></div>
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
@@ -114,7 +114,7 @@
   <section id="help">
     <h2>Help</h2>
     <div>
-      <details open><summary>How do I get started?</summary><p>Import a trusted profile or subscription, start the core if needed, then select a proxy. To route an app through JetClash, point it at the local port or enable the system proxy if the app supports it.</p></details>
+      <details open><summary>How do I get started?</summary><p>Import a trusted profile or subscription, start the core if needed, then select a proxy. Copy the address at the bottom of Overview into your app’s HTTP or SOCKS5 proxy settings, or enable the system proxy for supported apps. On Linux, system proxy integration requires GNOME, a D-Bus session, dconf and system Python with GIO.</p></details>
       <details><summary>Are subscriptions included?</summary><p>JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.</p></details>
       <details><summary>How does the system proxy differ from TUN?</summary><p>Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires system privileges on all platforms. JetClash bundles no validated service. On macOS, TUN needs a compatible, trusted service installed separately. We recommend local mode with TUN off. On Windows, JetClash supports service diagnostics only.</p></details>
       <details><summary>What can I set per profile?</summary><p>Keep proxy selections and DNS overrides separate for each profile. In Overview, follow the selected group to its nested choices.</p></details>

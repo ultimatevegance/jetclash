@@ -81,7 +81,7 @@
     </button>
     <dialog aria-label="Bild vergrößern">
       <form method="dialog"><button aria-label="Schließen">×</button></form>
-      <div tabindex="0"><img alt=""></div>
+      <div tabindex="0"><picture><img alt=""></picture></div>
     </dialog>
     <div class="stack" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo v1.19.35</div>
   </div>
@@ -114,7 +114,7 @@
   <section id="help">
     <h2>Hilfe</h2>
     <div>
-      <details open><summary>Wie fange ich an?</summary><p>Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle dann einen Proxy. Stelle in deiner App den lokalen Proxy-Port ein oder aktiviere den Systemproxy, sofern die App ihn unterstützt.</p></details>
+      <details open><summary>Wie fange ich an?</summary><p>Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle einen Proxy. Kopiere die Adresse unten in der Übersicht in die HTTP- oder SOCKS5-Proxy-Einstellungen deiner App. Unterstützt sie den Systemproxy, kannst du auch diesen aktivieren. Unter Linux erfordert das GNOME, eine D-Bus-Sitzung, dconf und das System-Python mit GIO.</p></details>
       <details><summary>Ist ein Abo enthalten?</summary><p>JetClash verwaltet deine eigenen Profile. Abos und Proxyserver musst du selbst mitbringen.</p></details>
       <details><summary>Was unterscheidet den Systemproxy von TUN?</summary><p>Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt auf allen Plattformen Systemrechte. JetClash enthält keinen geprüften Dienst. Unter macOS musst du für TUN einen kompatiblen, vertrauenswürdigen Dienst separat installieren. Wir empfehlen dort den lokalen Modus mit deaktiviertem TUN. Unter Windows unterstützt JetClash nur die Diagnose des Dienstes.</p></details>
       <details><summary>Was kann ich pro Profil einstellen?</summary><p>Speichere deine Proxy-Auswahl und DNS-Überschreibungen für jedes Profil getrennt. In der Übersicht kannst du von der ausgewählten Gruppe aus die Auswahl in jeder Untergruppe nachverfolgen.</p></details>
