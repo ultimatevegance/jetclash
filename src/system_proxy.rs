@@ -485,4 +485,15 @@ mod status_tests {
         assert_eq!(hidden.endpoints, ["HTTPS", "SOCKS"]);
         assert!(!format!("{hidden:?}").contains("secret"));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn kde_backend_visibility_and_platform_identity() {
+        use super::desktop::{Backend, Platform};
+        assert!(super::kde::Preferences.platform() == Platform::Kde);
+        let _ = (
+            super::kde::supported as fn() -> bool,
+            super::kde::inspect as fn() -> Result<ProxyStatus>,
+        );
+    }
 }

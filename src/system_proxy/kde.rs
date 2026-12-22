@@ -21,7 +21,7 @@ const KEY_NO_PROXY: &str = "NoProxyFor";
 const KEY_PAC: &str = "Proxy Config Script";
 const KEY_REVERSED: &str = "ReversedException";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 pub(super) struct Preferences;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,11 +44,15 @@ fn is_kde_env(desktop: &str, dbus_bus: &str) -> bool {
             .any(|name| name.eq_ignore_ascii_case("kde"))
 }
 
+fn is_unix_abs(path: &str) -> bool {
+    path.starts_with('/')
+}
+
 fn kioslaverc_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    if let Some(config) = xdg_config_home.filter(|s| Path::new(s).is_absolute()) {
+    if let Some(config) = xdg_config_home.filter(|s| is_unix_abs(s)) {
         return Some(Path::new(config).join("kioslaverc"));
     }
-    home.filter(|s| Path::new(s).is_absolute())
+    home.filter(|s| is_unix_abs(s))
         .map(|h| Path::new(h).join(".config").join("kioslaverc"))
 }
 
@@ -292,7 +296,7 @@ fn kwrite_args(file: &str, key: &str, value: &str) -> Result<Vec<String>> {
     ])
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod linux {
     use super::*;
     use crate::system_proxy::desktop::{Backend, Platform};
@@ -373,7 +377,7 @@ mod linux {
         }
     }
 
-    pub(super) fn supported() -> bool {
+    pub(in crate::system_proxy) fn supported() -> bool {
         let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         let dbus = env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
         is_kde_env(&desktop, &dbus) && detect_tools().is_some() && valid_config_path().is_some()
@@ -489,7 +493,7 @@ mod linux {
         Ok(())
     }
 
-    pub(super) fn inspect() -> Result<ProxyStatus> {
+    pub(in crate::system_proxy) fn inspect() -> Result<ProxyStatus> {
         let tools = require_tools()?;
         let raw = read_raw(&tools)?;
         let after_type = read_key(&tools, KEY_PROXY_TYPE)?;
@@ -533,7 +537,7 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 pub(super) use linux::{inspect, supported};
 
 #[cfg(test)]
@@ -564,15 +568,15 @@ mod tests {
     fn resolves_kioslaverc_path_respecting_absolute_xdg_config_home() {
         assert_eq!(
             kioslaverc_path(Some("/custom/cfg"), Some("/home/alice")),
-            Some(PathBuf::from("/custom/cfg/kioslaverc"))
+            Some(Path::new("/custom/cfg").join("kioslaverc"))
         );
         assert_eq!(
             kioslaverc_path(Some("relative/cfg"), Some("/home/alice")),
-            Some(PathBuf::from("/home/alice/.config/kioslaverc"))
+            Some(Path::new("/home/alice").join(".config").join("kioslaverc"))
         );
         assert_eq!(
             kioslaverc_path(None, Some("/home/alice")),
-            Some(PathBuf::from("/home/alice/.config/kioslaverc"))
+            Some(Path::new("/home/alice").join(".config").join("kioslaverc"))
         );
         assert_eq!(kioslaverc_path(Some("rel"), Some("rel-home")), None);
     }
