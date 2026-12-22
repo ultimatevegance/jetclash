@@ -73,7 +73,7 @@ fn source_row(
                                 format!(
                                     "{} {} · {}",
                                     b.snapshot.count(),
-                                    t("条规则", "rules"),
+                                    t("rules"),
                                     timestamp(b.snapshot.downloaded(), "%m-%d %H:%M")
                                 ),
                                 12.,
@@ -85,9 +85,9 @@ fn source_row(
                 )
             })
             .child(if b.enabled {
-                badge(t("已启用", "Enabled"), p.green, p)
+                badge(t("Enabled"), p.green, p)
             } else {
-                badge(t("已停用", "Disabled"), p.dim, p)
+                badge(t("library::Disabled"), p.dim, p)
             })
         })
         .child(super::icon(
@@ -179,10 +179,10 @@ impl JetClash {
                     .child(source_row(source, binding, width, p, cx))
             }));
         surface().child(tab).child(filter)
-            .child(note(t("选择开源规则集，预览后添加到当前配置。订阅更新时会保留这些规则。", "Preview an open-source list and add it to this profile. Your rules survive subscription updates."), p))
+            .child(note(t("Preview an open-source list and add it to this profile. Your rules survive subscription updates."), p))
             .child(sheet(p).when(rows.is_empty(), |s| s.child(empty(Icon::Database,
-                t("没有匹配的规则集", "No matching rule sets"),
-                t("试试其他分类或搜索词。", "Try another category or search term."), p)))
+                t("No matching rule sets"),
+                t("Try another category or search term."), p)))
                 .when(!rows.is_empty(), |s| s.child(list)))
     }
 
@@ -194,7 +194,7 @@ impl JetClash {
             .child(
                 action(
                     "library-back",
-                    t("返回", "Back"),
+                    t("Back"),
                     Some(if i18n::rtl() { Icon::Right } else { Icon::Left }),
                     false,
                     p,
@@ -215,20 +215,14 @@ impl JetClash {
             .when_some(saved.filter(|_| edit.transfer.is_none()), |s, old| {
                 s.when(old.enabled, |s| {
                     s.child(
-                        action(
-                            "library-disable",
-                            t("停用", "Disable"),
-                            Some(Icon::Pause),
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|app, _, w, cx| {
-                            app.confirm_rule_change(Change::Disable, w, cx)
-                        })),
+                        action("library-disable", t("Disable"), Some(Icon::Pause), false, p)
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                app.confirm_rule_change(Change::Disable, w, cx)
+                            })),
                     )
                 })
                 .child(
-                    tool("library-remove", t("移除", "Remove"), Icon::Trash, p).on_click(
+                    tool("library-remove", t("Remove"), Icon::Trash, p).on_click(
                         cx.listener(|app, _, w, cx| app.confirm_rule_change(Change::Remove, w, cx)),
                     ),
                 )
@@ -242,15 +236,12 @@ impl JetClash {
                         .truncate().when(i18n::rtl(), |s| s.text_right())))
                 .child(link("library-license", source.publisher.license_name(), p)
                     .on_click(move |_, _, cx| if !driven() { cx.open_url(&source.publisher.license()) }))
-                .child(tool("library-source", t("查看来源", "View source"), Icon::External, p)
+                .child(tool("library-source", t("View source"), Icon::External, p)
                     .on_click(move |_, _, cx| if !driven() { cx.open_url(&source.url()) })))
-            .child(note(t("下载前请查看项目许可及上游使用条款。第三方规则可能误判。", "Review the project license and upstream terms before downloading. Third-party rules can produce false matches."), p))
-            .when(source.id == "threats", |s| s.child(note(t(
-                "仅匹配列出的完整域名，不包含其子域名。", "Matches listed domains exactly. Subdomains are excluded."), p)))
-            .when(source.behavior == Behavior::Cidr, |s| s.child(note(t(
-                "使用 no-resolve，仅匹配已知 IP 地址。", "Uses no-resolve to match only known IP addresses."), p)))
-            .when(source.behavior == Behavior::Process, |s| s.child(note(t(
-                "仅当内核能够识别进程名称时生效。", "Requires a process name from the core."), p)))
+            .child(note(t("Review the project license and upstream terms before downloading. Third-party rules can produce false matches."), p))
+            .when(source.id == "threats", |s| s.child(note(t("Matches listed domains exactly. Subdomains are excluded."), p)))
+            .when(source.behavior == Behavior::Cidr, |s| s.child(note(t("Uses no-resolve to match only known IP addresses."), p)))
+            .when(source.behavior == Behavior::Process, |s| s.child(note(t("Requires a process name from the core."), p)))
             .child(divider(p))
             .child(self.rule_download_bar(edit, p, cx))
             .when_some(edit.error.as_ref(), |s, error| s.child(note(error.clone(), p).text_color(p.red)));
@@ -262,10 +253,7 @@ impl JetClash {
             if layout.conflicts.contains(source.id) {
                 page = page.child(
                     note(
-                        t(
-                            "配置中已有同名规则集，请先解决重名。",
-                            "Resolve the provider name conflict in this profile first.",
-                        ),
+                        t("Resolve the provider name conflict in this profile first."),
                         p,
                     )
                     .text_color(p.red),
@@ -276,10 +264,7 @@ impl JetClash {
         } else if edit.parsing.is_none() {
             page = page.child(
                 note(
-                    t(
-                        "无法读取当前配置，请检查 YAML 和增强设置。",
-                        "Cannot read this profile. Check its YAML and enhancements.",
-                    ),
+                    t("Cannot read this profile. Check its YAML and enhancements."),
                     p,
                 )
                 .text_color(p.red),
@@ -310,7 +295,7 @@ impl JetClash {
                     s.child(
                         action(
                             "library-compare",
-                            t("对比活动连接", "Compare connections"),
+                            t("Compare connections"),
                             Some(Icon::Split),
                             false,
                             p,
@@ -323,7 +308,7 @@ impl JetClash {
                 s.child(
                     action(
                         "library-apply",
-                        t("预览并应用", "Review & apply"),
+                        t("Review & apply"),
                         Some(Icon::Check),
                         true,
                         p,
@@ -337,11 +322,11 @@ impl JetClash {
                 s.child(
                     text(
                         if edit.loaded(&self.state).is_none() {
-                            t("先下载规则集", "Download a list first")
+                            t("Download a list first")
                         } else if edit.transfer.is_some() {
-                            t("下载中", "Downloading")
+                            t("Downloading")
                         } else {
-                            t("请选择策略", "Choose a policy")
+                            t("Choose a policy")
                         },
                         13.,
                         p.muted,
@@ -356,27 +341,27 @@ impl JetClash {
     fn rule_download_bar(&self, edit: &Edit, p: Palette, cx: &Context<Self>) -> Div {
         let installed = installed(&self.state, edit.source).is_some();
         let via = self.inspect.library.proxied;
-        let routes = [t("直连", "Direct"), "Mihomo"];
+        let routes = [t("Direct"), "Mihomo"];
         if edit.transfer.is_some() {
             return toolbar()
                 .child(icon(Icon::Download, 18., p.blue))
                 .child(strong(
-                    format!("{} · {}", t("下载中", "Downloading"), routes[via as usize]),
+                    format!("{} · {}", t("Downloading"), routes[via as usize]),
                     14.,
                     p.ink,
                 ))
                 .child(spacer())
                 .child(
-                    action("library-cancel", t("取消", "Cancel"), None, false, p).on_click(
-                        cx.listener(|app, _, _, cx| {
+                    action("library-cancel", t("Cancel"), None, false, p).on_click(cx.listener(
+                        |app, _, _, cx| {
                             app.inspect.library.cancel();
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 );
         }
         toolbar()
-            .child(text(t("下载路径", "Download route"), 13., p.dim))
+            .child(text(t("Download route"), 13., p.dim))
             .child(choices(p, "library-route", Some(via as usize)).children(
                 routes.into_iter().enumerate().map(|(i, label)| {
                     segment(("library-route", i), label, i == via as usize, p).on_click(
@@ -392,9 +377,9 @@ impl JetClash {
                 action(
                     "library-download",
                     if installed {
-                        t("检查更新", "Check for Updates")
+                        t("Check for Updates")
                     } else {
-                        t("下载预览", "Download preview")
+                        t("Download preview")
                     },
                     Some(if installed {
                         Icon::Refresh
@@ -410,7 +395,7 @@ impl JetClash {
 
     fn rule_policy(&self, edit: &Edit, layout: &RuleLayout, p: Palette, cx: &Context<Self>) -> Div {
         let label = if edit.target.is_empty() {
-            t("请选择策略", "Choose a policy")
+            t("Choose a policy")
         } else {
             &edit.target
         };
@@ -440,7 +425,7 @@ impl JetClash {
         let mut area = panel(p).child(
             flow()
                 .gap(px(14.))
-                .child(strong(t("策略", "Policy"), 14., p.ink))
+                .child(strong(t("Policy"), 14., p.ink))
                 .child(target),
         );
         if edit.choosing {
@@ -491,15 +476,15 @@ impl JetClash {
         }
         let placement = edit.placement;
         let fallback = if layout.before_match < layout.total {
-            t("在 MATCH 之前", "Before MATCH")
+            t("Before MATCH")
         } else {
-            t("放在末尾", "At the end")
+            t("At the end")
         };
         let peers = edit.peers(&self.state);
         area.child(divider(p))
             .child(
                 toolbar()
-                    .child(strong(t("插入位置", "Placement"), 14., p.ink))
+                    .child(strong(t("Placement"), 14., p.ink))
                     .child(spacer())
                     .child(
                         choices(
@@ -510,7 +495,7 @@ impl JetClash {
                         .children(
                             [
                                 (Placement::BeforeMatch, fallback),
-                                (Placement::First, t("置顶", "At the top")),
+                                (Placement::First, t("At the top")),
                             ]
                             .into_iter()
                             .enumerate()
@@ -559,19 +544,13 @@ impl JetClash {
             )
             .child(if placement == Placement::First {
                 note(
-                    t(
-                        "置顶会优先于原配置的例外规则。",
-                        "Top priority takes precedence over existing exceptions.",
-                    ),
+                    t("Top priority takes precedence over existing exceptions."),
                     p,
                 )
                 .text_color(p.amber)
             } else {
                 note(
-                    t(
-                        "已有规则优先匹配。若前面的规则已命中，此规则不会生效。",
-                        "Existing rules take priority. An earlier match skips this list.",
-                    ),
+                    t("Existing rules take priority. An earlier match skips this list."),
                     p,
                 )
             })
@@ -580,9 +559,9 @@ impl JetClash {
 
 fn move_button(down: bool, p: Palette, cx: &Context<JetClash>) -> Button {
     let (id, label, glyph) = if down {
-        ("library-down", t("下移", "Move down"), Icon::ArrowDown)
+        ("library-down", t("Move down"), Icon::ArrowDown)
     } else {
-        ("library-up", t("上移", "Move up"), Icon::ArrowUp)
+        ("library-up", t("Move up"), Icon::ArrowUp)
     };
     tool(id, label, glyph, p).on_click(cx.listener(move |app, _, _, cx| {
         if let Some(edit) = &mut app.inspect.library.edit {
@@ -610,18 +589,18 @@ fn preview(
         .collect::<Vec<_>>()
         .join("   ·   ");
     let label = if !fresh {
-        t("本地副本", "Local copy")
+        t("Local copy")
     } else if saved.is_some_and(|b| b.snapshot.sha256() == digest) {
-        t("已是最新", "Up to date")
+        t("library::Up to date")
     } else {
-        t("预览", "Preview")
+        t("Preview")
     };
     panel(p)
         .child(
             toolbar()
                 .child(badge(label, p.blue, p))
                 .child(strong(
-                    format!("{} {}", snapshot.count(), t("条规则", "rules")),
+                    format!("{} {}", snapshot.count(), t("rules")),
                     14.,
                     p.ink,
                 ))
@@ -644,7 +623,7 @@ fn preview(
                         .truncate(),
                 )
                 .child(
-                    tool("library-copy-digest", t("复制", "Copy"), Icon::Copy, p)
+                    tool("library-copy-digest", t("Copy"), Icon::Copy, p)
                         .on_click(cx.listener(move |app, _, _, cx| app.copy(digest.clone(), cx))),
                 ),
         )

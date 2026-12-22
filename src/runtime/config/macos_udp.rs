@@ -62,7 +62,9 @@ pub(super) fn check(map: &SettingsMap, item: &PortForward) -> Result<()> {
                 .trim_matches(['[', ']'])
                 .parse::<IpAddr>()
                 .is_ok_and(|ip| ip.to_canonical().is_ipv6()),
-        "macOS 上的 UDP 转发需要指定支持的 TCP 传输节点，或使用直连的原生 IPv6 地址。 · On macOS, UDP forwarding requires a supported proxy over TCP or a direct IPv6 address."
+        msgid!(
+            "On macOS, UDP forwarding requires a supported proxy over TCP or a direct IPv6 address."
+        )
     );
     // Both fake-IP and redir-host can map a literal back to a hostname.
     ensure!(
@@ -71,7 +73,7 @@ pub(super) fn check(map: &SettingsMap, item: &PortForward) -> Result<()> {
                 .and_then(|v| v.get("enable"))
                 .is_none_or(|enable| enable == false)
         }),
-        "macOS 上的直连 UDP 转发要求 Mihomo DNS 和嗅探器均处于关闭状态。 · On macOS, direct UDP forwarding requires Mihomo DNS and sniffing to be off."
+        msgid!("On macOS, direct UDP forwarding requires Mihomo DNS and sniffing to be off.")
     );
     Ok(())
 }

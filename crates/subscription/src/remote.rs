@@ -229,13 +229,94 @@ fn bounded(reader: impl Read, limit: usize, cancelled: &dyn Fn() -> bool) -> Res
     }
 }
 
-fn is_gzip(headers: &HeaderMap) -> Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Encoding {
+    Identity,
+    Gzip,
+    Deflate,
+}
+
+fn content_encoding(headers: &HeaderMap) -> Result<Encoding> {
     let mut values = headers.get_all("content-encoding").iter();
-    match (values.next().map(|v| v.as_bytes()), values.next()) {
-        (None, None) => Ok(false),
-        (Some(v), None) if v.eq_ignore_ascii_case(b"identity") => Ok(false),
-        (Some(v), None) if v.eq_ignore_ascii_case(b"gzip") => Ok(true),
-        _ => bail!("unsupported subscription encoding"),
+    let Some(raw) = values.next() else {
+        return Ok(Encoding::Identity);
+    };
+    ensure!(values.next().is_none(), "unsupported subscription encoding");
+    let trimmed = raw.as_bytes().trim_ascii();
+    if trimmed.eq_ignore_ascii_case(b"identity") {
+        Ok(Encoding::Identity)
+    } else if trimmed.eq_ignore_ascii_case(b"gzip") {
+        Ok(Encoding::Gzip)
+    } else if trimmed.eq_ignore_ascii_case(b"deflate") {
+        Ok(Encoding::Deflate)
+    } else {
+        bail!("unsupported subscription encoding")
+    }
+}
+
+fn decode_body(
+    encoding: Encoding,
+    bytes: Vec<u8>,
+    limit: usize,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
+    if encoding == Encoding::Identity {
+        return Ok(bytes);
+    }
+    let timed_out = std::cell::Cell::new(false);
+    let stop = || {
+        if cancelled() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            timed_out.set(true);
+            return true;
+        }
+        false
+    };
+    let finish = |res: Result<Vec<u8>>| {
+        if timed_out.get() {
+            Err(TransferError::Timeout.into())
+        } else {
+            res
+        }
+    };
+    match encoding {
+        Encoding::Identity => Ok(bytes),
+        Encoding::Gzip => finish(bounded(
+            flate2::read::MultiGzDecoder::new(&bytes[..]),
+            limit,
+            &stop,
+        )),
+        Encoding::Deflate => {
+            let mut zlib = flate2::read::ZlibDecoder::new(&bytes[..]);
+            match bounded(&mut zlib, limit, &stop) {
+                Ok(decoded) => {
+                    ensure!(zlib.total_in() == bytes.len() as u64, TransferError::Body);
+                    Ok(decoded)
+                }
+                Err(err) => {
+                    if timed_out.get() {
+                        return Err(TransferError::Timeout.into());
+                    }
+                    let retry_raw = zlib.total_out() == 0
+                        && matches!(
+                            err.downcast_ref::<TransferError>(),
+                            Some(TransferError::Body)
+                        );
+                    if !retry_raw {
+                        return Err(err);
+                    }
+                    ensure!(!cancelled(), "subscription cancelled");
+                    ensure!(Instant::now() < deadline, TransferError::Timeout);
+                    let mut raw = flate2::read::DeflateDecoder::new(&bytes[..]);
+                    let decoded = finish(bounded(&mut raw, limit, &stop))?;
+                    ensure!(raw.total_in() == bytes.len() as u64, TransferError::Body);
+                    Ok(decoded)
+                }
+            }
+        }
     }
 }
 
@@ -344,7 +425,7 @@ fn subscription_request(
 ) -> Result<reqwest::blocking::RequestBuilder> {
     let request = client
         .get(current.clone())
-        .header("accept-encoding", "gzip");
+        .header("accept-encoding", "gzip, deflate, identity");
     if current.origin() == original.origin() {
         return Ok(request.header("user-agent", &options.user_agent));
     }
@@ -576,7 +657,7 @@ fn transfer(
                     http
                 }
                 .is_some(),
-                "系统代理不可用 · Required system proxy unavailable"
+                msgid!("Required system proxy unavailable")
             );
         }
         let mut request = subscription_request(&client, &current, &original, options)?;
@@ -615,15 +696,9 @@ fn transfer(
             "subscription too large"
         );
         let headers = h.clone();
-        let gzip = is_gzip(h)?;
-        let mut bytes = bounded(response, limit, cancelled)?;
-        if gzip {
-            bytes = bounded(
-                flate2::read::MultiGzDecoder::new(&bytes[..]),
-                limit,
-                cancelled,
-            )?;
-        }
+        let encoding = content_encoding(h)?;
+        let bytes = bounded(response, limit, cancelled)?;
+        let bytes = decode_body(encoding, bytes, limit, deadline, cancelled)?;
         ensure!(!cancelled(), "subscription cancelled");
         return Ok((bytes, headers, current));
     }
@@ -840,13 +915,146 @@ mod tests {
             assert!(input.read(&mut [0; 1])? > 0);
         }
         let mut headers = HeaderMap::new();
-        assert!(!is_gzip(&headers)?);
+        assert_eq!(content_encoding(&headers)?, Encoding::Identity);
+        for (value, expected) in [
+            ("GZip", Encoding::Gzip),
+            ("identity", Encoding::Identity),
+            ("deflate", Encoding::Deflate),
+            ("DeFlAtE", Encoding::Deflate),
+            (" deflate \t", Encoding::Deflate),
+        ] {
+            headers.insert("content-encoding", value.parse()?);
+            assert_eq!(content_encoding(&headers)?, expected, "value: {value:?}");
+        }
+        headers.insert("content-encoding", "br".parse()?);
+        assert!(content_encoding(&headers).is_err());
         headers.insert("content-encoding", "GZip".parse()?);
-        assert!(is_gzip(&headers)?);
         headers.append("content-encoding", "identity".parse()?);
-        assert!(is_gzip(&headers).is_err());
+        assert!(content_encoding(&headers).is_err());
         headers.insert("content-encoding", "gzip, identity".parse()?);
-        assert!(is_gzip(&headers).is_err());
+        assert!(content_encoding(&headers).is_err());
+        headers.insert("content-encoding", "deflate, identity".parse()?);
+        assert!(content_encoding(&headers).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn deflate_decoding_supports_zlib_and_raw_with_strict_limits() -> Result<()> {
+        use std::{cell::Cell, io::Write};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let plain = vec![42u8; 65536];
+
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zlib.write_all(&plain)?;
+        let zlib_wire = zlib.finish()?;
+
+        let mut raw =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        raw.write_all(&plain)?;
+        let raw_wire = raw.finish()?;
+
+        for (name, wire) in [("zlib", &zlib_wire), ("raw", &raw_wire)] {
+            let decoded = decode_body(
+                Encoding::Deflate,
+                wire.clone(),
+                plain.len(),
+                deadline,
+                &|| false,
+            )?;
+            assert_eq!(decoded, plain, "{name}");
+
+            let err = decode_body(
+                Encoding::Deflate,
+                wire.clone(),
+                plain.len() - 1,
+                deadline,
+                &|| false,
+            )
+            .unwrap_err();
+            assert_eq!(err.to_string(), "subscription too large", "{name}");
+
+            let mut with_trailing = wire.clone();
+            with_trailing.push(0x00);
+            let err = decode_body(
+                Encoding::Deflate,
+                with_trailing,
+                plain.len(),
+                deadline,
+                &|| false,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    err.downcast_ref::<TransferError>(),
+                    Some(TransferError::Body)
+                ),
+                "{name}: {err:#}"
+            );
+
+            let truncated = wire[..wire.len() / 2].to_vec();
+            let err = decode_body(Encoding::Deflate, truncated, plain.len(), deadline, &|| {
+                false
+            })
+            .unwrap_err();
+            assert!(
+                matches!(
+                    err.downcast_ref::<TransferError>(),
+                    Some(TransferError::Body)
+                ),
+                "{name}: {err:#}"
+            );
+        }
+
+        // Valid empty raw deflate payload succeeds; garbage and empty inputs fail.
+        let mut empty_raw =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        empty_raw.write_all(&[])?;
+        let empty_raw_wire = empty_raw.finish()?;
+        assert_eq!(
+            decode_body(Encoding::Deflate, empty_raw_wire, 64, deadline, &|| false)?,
+            Vec::<u8>::new()
+        );
+        for corrupt in [Vec::new(), vec![0x78, 0x9c, 0x03], b"not deflate".to_vec()] {
+            let err = decode_body(Encoding::Deflate, corrupt, 64, deadline, &|| false).unwrap_err();
+            assert!(
+                matches!(
+                    err.downcast_ref::<TransferError>(),
+                    Some(TransferError::Body)
+                ),
+                "{err:#}"
+            );
+        }
+
+        // Cancellation and expired deadline stop deflate decoding.
+        let first = Cell::new(true);
+        let cancelled = decode_body(
+            Encoding::Deflate,
+            zlib_wire.clone(),
+            plain.len(),
+            deadline,
+            &|| !first.replace(false),
+        )
+        .unwrap_err();
+        assert_eq!(cancelled.to_string(), "subscription cancelled");
+
+        let expired = Instant::now() - Duration::from_secs(1);
+        let timed_out =
+            decode_body(Encoding::Deflate, raw_wire, plain.len(), expired, &|| false).unwrap_err();
+        assert!(matches!(
+            timed_out.downcast_ref::<TransferError>(),
+            Some(TransferError::Timeout)
+        ));
+
+        let client = Client::builder().no_proxy().build()?;
+        let url = Url::parse("https://source.example.com/feed")?;
+        let request = subscription_request(&client, &url, &url, &Options::default())?.build()?;
+        assert_eq!(
+            request
+                .headers()
+                .get("accept-encoding")
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip, deflate, identity")
+        );
         Ok(())
     }
 }

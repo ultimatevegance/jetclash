@@ -13,24 +13,20 @@ pub(super) fn unknown(core: &CoreStatus) -> bool {
 }
 
 pub(super) fn retry_label() -> &'static str {
-    t("重试清理 TUN", "Retry TUN cleanup")
+    t("Retry TUN cleanup")
 }
 
 pub(super) fn unknown_label() -> &'static str {
-    t("TUN 状态未知", "TUN status unknown")
+    t("TUN status unknown")
 }
 
 pub(super) fn unknown_hint(core: &CoreStatus) -> &'static str {
     if !core.running {
         t(
-            "无法确认上次 TUN 会话已结束。请先重试清理，再启动内核。",
             "JetClash couldn't confirm that the last TUN session ended. Retry cleanup before starting the core.",
         )
     } else {
-        t(
-            "无法确认虚拟网卡状态。可尝试关闭 TUN。",
-            "Adapter status unknown. You can try turning TUN off.",
-        )
+        t("Adapter status unknown. You can try turning TUN off.")
     }
 }
 
@@ -39,17 +35,11 @@ pub(super) fn config_locked(core: &CoreStatus) -> bool {
 }
 
 pub(super) fn config_hint() -> &'static str {
-    t(
-        "请先关闭 TUN 再修改虚拟网卡配置。",
-        "Turn off TUN before changing adapter settings.",
-    )
+    t("Turn off TUN before changing adapter settings.")
 }
 
 pub(super) fn restart_hint() -> &'static str {
-    t(
-        "请先关闭 TUN 再更改网卡配置或重启内核。",
-        "Turn off TUN before changing the adapter or restarting the core.",
-    )
+    t("Turn off TUN before changing the adapter or restarting the core.")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,14 +90,11 @@ impl Service {
 
     pub fn hint(&self, core: &CoreStatus) -> &'static str {
         if self.busy() {
-            t("正在处理服务请求…", "Working on the service request…")
+            t("Working on the service request…")
         } else if let Some(status) = self.status {
             inspection(status, core)
         } else {
-            t(
-                "只读检查，不会更改网络设置。",
-                "Check status without changing network settings.",
-            )
+            t("Check status without changing network settings.")
         }
     }
 
@@ -128,10 +115,7 @@ fn inspection(status: Status, core: &CoreStatus) -> &'static str {
     // A healthy service can coexist with a missing desktop cleanup receipt.
     // A probe must never suggest that the user can already start a new lease.
     if status == Status::Ready && unknown(core) {
-        t(
-            "服务已就绪，仍需重试清理 TUN。",
-            "Service ready. Retry TUN cleanup.",
-        )
+        t("Service ready. Retry TUN cleanup.")
     } else {
         message(status)
     }
@@ -139,64 +123,45 @@ fn inspection(status: Status, core: &CoreStatus) -> &'static str {
 
 fn message(status: Status) -> &'static str {
     match status {
-        Status::NotInstalled => t(
-            "服务未安装。首次使用需管理员授权。",
-            "Service not installed. First use requires administrator approval.",
-        ),
+        Status::NotInstalled => {
+            t("Service not installed. First use requires administrator approval.")
+        }
         Status::ApprovalRequired if cfg!(target_os = "macos") => t(
-            "在“登录项”中允许 JetClash 后台运行，再检查或开启 TUN。",
             "Allow JetClash to run in the background in Login Items, then check again or enable TUN.",
         ),
         Status::ApprovalRequired => t(
-            "请确认桌面授权代理正在运行，并请管理员批准后重试。",
             "Check that a desktop authentication agent is running and retry with administrator approval.",
         ),
-        Status::Ready => t(
-            "服务已就绪。可使用 TUN 开关。",
-            "Service ready. Use the TUN switch to control routing.",
-        ),
-        Status::NeedsRepair => t(
-            "服务需要修复。请先关闭 TUN，再授权当前版本。",
-            "Service needs repair. Turn off TUN, then authorize this version.",
-        ),
-        Status::Unsupported if cfg!(target_os = "macos") => t(
-            "请升级至 macOS 13 或更高版本，或使用系统代理。",
-            "Upgrade to macOS 13 or later, or use the system proxy.",
-        ),
-        Status::Unsupported => t(
-            "此系统不支持 TUN 服务。请使用系统代理。",
-            "TUN service is unavailable on this system. Use the system proxy.",
-        ),
-        Status::Untrusted if cfg!(target_os = "macos") => t(
-            "请安装来源可信的 JetClash，并使用最初申请授权的 macOS 账户。",
-            "Install a trusted copy of JetClash and use the macOS account that requested access.",
-        ),
-        Status::Relocate if cfg!(target_os = "macos") => t(
-            "请将应用放在 /Applications/JetClash.app，再重新打开。",
-            "Move JetClash to /Applications/JetClash.app and reopen it.",
-        ),
+        Status::Ready => t("Service ready. Use the TUN switch to control routing."),
+        Status::NeedsRepair => {
+            t("Service needs repair. Turn off TUN, then authorize this version.")
+        }
+        Status::Unsupported if cfg!(target_os = "macos") => {
+            t("Upgrade to macOS 13 or later, or use the system proxy.")
+        }
+        Status::Unsupported => {
+            t("TUN service is unavailable on this system. Use the system proxy.")
+        }
+        Status::Untrusted if cfg!(target_os = "macos") => {
+            t("Install a trusted copy of JetClash and use the macOS account that requested access.")
+        }
+        Status::Relocate if cfg!(target_os = "macos") => {
+            t("Move JetClash to /Applications/JetClash.app and reopen it.")
+        }
         Status::Relocate if cfg!(windows) => t(
-            "请将完整的 JetClash 文件夹安装到 %ProgramFiles%\\JetClash，再以普通用户身份重新打开。",
             "Install the full JetClash folder in %ProgramFiles%\\JetClash and reopen it as a standard user.",
         ),
         Status::Untrusted | Status::Relocate => t(
-            "请使用系统安装包将 JetClash 安装到受保护的路径，并确认当前用户已获授权。",
             "Install JetClash in a protected location using the system package and verify authorization for this user.",
         ),
         Status::Incompatible => t(
-            "当前桌面环境无法使用 TUN。你仍可卸载服务以撤销授权。",
             "TUN is unavailable in this desktop session. You can still uninstall the service to revoke access.",
         ),
-        Status::Busy => t(
-            "服务正忙。请稍后重新检查。",
-            "Service busy. Check again shortly.",
-        ),
-        Status::Cancelled => t(
-            "未获授权。可再次开启 TUN 或重新检查服务。",
-            "Permission was not granted. Try enabling TUN again or recheck the service.",
-        ),
+        Status::Busy => t("Service busy. Check again shortly."),
+        Status::Cancelled => {
+            t("Permission was not granted. Try enabling TUN again or recheck the service.")
+        }
         Status::Failed => t(
-            "无法确认服务状态。请在“设置 → 网络与代理”中重新检查，必要时修复服务。",
             "Could not verify the service. Check again in Settings → Network and repair if needed.",
         ),
     }
@@ -205,49 +170,36 @@ fn message(status: Status) -> &'static str {
 pub(super) fn consent(action: Action) -> (&'static str, &'static str, &'static str) {
     match action {
         Action::Install => (
-            t(
-                "安装 JetClash TUN 服务？",
-                "Install the JetClash TUN service?",
-            ),
+            t("Install the JetClash TUN service?"),
             if cfg!(any(target_os = "macos", windows)) {
                 t(
-                    "安装需要管理员授权。单独确认开启 TUN 后，服务会以系统权限运行内置 Mihomo，管理虚拟网卡、路由和 DNS。关闭 TUN 后服务仍会保留。",
                     "Installation requires administrator approval. After you confirm TUN separately, the service runs the bundled Mihomo with system privileges to manage the adapter, routes and DNS. It stays installed when TUN is off.",
                 )
             } else {
                 t(
-                    "需要管理员授权，以便管理虚拟网卡、路由和 DNS。服务会保留，日常开关和切换节点无需再次授权。安装后仍需单独确认开启 TUN。",
                     "Administrator approval lets the service manage the virtual adapter, routes and DNS. It stays installed so you can toggle TUN and switch proxies without authorizing again. Enabling TUN requires separate confirmation.",
                 )
             },
-            t("安装服务", "Install service"),
+            t("Install service"),
         ),
         Action::OpenSettings => (
-            t("允许 JetClash 后台运行", "Allow JetClash in the background"),
+            t("Allow JetClash in the background"),
             message(Status::ApprovalRequired),
-            t("打开登录项", "Open Login Items"),
+            t("Open Login Items"),
         ),
         Action::Repair => (
+            t("Repair the JetClash TUN service?"),
             t(
-                "修复 JetClash TUN 服务？",
-                "Repair the JetClash TUN service?",
-            ),
-            t(
-                "将为当前版本的 JetClash 重新配置服务，可能需要管理员授权。修复不会开启 TUN。",
                 "Reconfigure the service for this version of JetClash. Administrator approval may be required. TUN will stay off.",
             ),
-            t("修复服务", "Repair service"),
+            t("Repair service"),
         ),
         Action::Uninstall => (
+            t("Uninstall the JetClash TUN service?"),
             t(
-                "卸载 JetClash TUN 服务？",
-                "Uninstall the JetClash TUN service?",
-            ),
-            t(
-                "将移除系统服务，可能需要管理员授权。下次使用 TUN 需重新安装并授权。",
                 "Remove the system service. Administrator approval may be required. To use TUN again, reinstall and authorize the service.",
             ),
-            t("卸载服务", "Uninstall service"),
+            t("Uninstall service"),
         ),
     }
 }
@@ -278,18 +230,13 @@ fn next(intent: Intent, action: Option<Action>, status: Status, current: bool) -
 
 fn report(action: Option<Action>, status: Status) -> &'static str {
     match (action, status) {
-        (Some(Action::Uninstall), Status::NotInstalled) => t(
-            "已卸载 JetClash TUN 服务。",
-            "JetClash TUN service uninstalled.",
-        ),
-        (Some(Action::Install), Status::Failed | Status::NotInstalled) => t(
-            "安装失败。请检查管理员权限，再重新检查服务。",
-            "Installation failed. Verify administrator permissions and check the service again.",
-        ),
-        (Some(Action::Uninstall), Status::Ready) => t(
-            "服务尚未卸载。请重新检查后再尝试卸载。",
-            "The service is still installed. Check again before retrying removal.",
-        ),
+        (Some(Action::Uninstall), Status::NotInstalled) => t("JetClash TUN service uninstalled."),
+        (Some(Action::Install), Status::Failed | Status::NotInstalled) => {
+            t("Installation failed. Verify administrator permissions and check the service again.")
+        }
+        (Some(Action::Uninstall), Status::Ready) => {
+            t("The service is still installed. Check again before retrying removal.")
+        }
         _ => message(status),
     }
 }
@@ -423,18 +370,15 @@ impl JetClash {
         match next(request.intent, request.action, status, current) {
             Next::Offer(action) => self.confirm_tun_service(action, request.intent, w, cx),
             Next::ConfirmEnable => self.confirm(
-                t("开启 TUN 模式？", "Enable TUN?").into(),
-                t(
-                    "仅使用内置稳定版内核。默认接管系统 DNS 和路由，关闭时清理本次临时设置。开关可能短暂中断连接。\n\n退出应用或停止内核后需手动重新开启，服务授权保留。",
-                    "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.",
-                ).into(),
+                t("Enable TUN?").into(),
+                t("TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.").into(),
                 self.tun_request(true),
                 w,
                 cx,
             ),
             Next::Report => {
                 let text = if !unchanged {
-                    t("状态已变化，请重新检查 TUN 服务。", "State changed. Check the TUN service again.")
+                    t("State changed. Check the TUN service again.")
                 } else if request.action.is_none() {
                     inspection(status, &self.core)
                 } else {

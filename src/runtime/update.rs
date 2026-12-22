@@ -2,7 +2,9 @@
 //! of State, profile imports, or backups. Only the control worker writes here.
 use crate::data::{atomic_write, private_dir, read_limited};
 use anyhow::{Context, Result, ensure};
-pub use jetclash_updates::{BUNDLED, Offer, Prepared, check, download};
+pub use jetclash_updates::{
+    BUNDLED, Offer, Prepared, check, check_via, download, download_with_progress_via,
+};
 use jetclash_updates::{MAX_BINARY, digest, version};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -294,7 +296,7 @@ impl Change {
         regular(&dir.join("selection.json"))?;
         ensure!(
             expected.is_none_or(|s| s.current != BUNDLED) && status(root).ok().as_ref() == expected,
-            "内核版本已改变，请重新检查 · Core selection changed; check again"
+            msgid!("Core selection changed; check again")
         );
         Ok(Self {
             dir,

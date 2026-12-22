@@ -96,7 +96,9 @@ struct UnconfirmedTun;
 
 impl std::fmt::Display for UnconfirmedTun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("无法确认 TUN 已清理。请检查内核、系统代理、路由和 DNS。 · Could not confirm TUN cleanup. Check the core, system proxy, routes and DNS.")
+        f.write_str(msgid!(
+            "Could not confirm TUN cleanup. Check the core, system proxy, routes and DNS."
+        ))
     }
 }
 
@@ -118,7 +120,8 @@ fn stop_result(restored: Result<()>, stopped: Result<()>, released: Result<()>) 
 }
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
-const DNS_UNAVAILABLE: &str = "DNS 监听地址不可用，请检查地址和 TCP、UDP 端口。 · DNS listener unavailable. Check the address and both TCP and UDP ports.";
+const DNS_UNAVAILABLE: &str =
+    msgid!("DNS listener unavailable. Check the address and both TCP and UDP ports.");
 const GEO: &[&str] = &["Country.mmdb", "geoip.dat", "geosite.dat"];
 
 /// Resolve the supervisor's launch receipt or the original packaged engine.
@@ -156,15 +159,12 @@ fn bundled_resources() -> Result<(PathBuf, PathBuf)> {
         let assets = project.join("engines");
         return Ok((assets.join(name), assets));
     }
-    bail!("找不到内核 · Bundled Mihomo is missing")
+    bail!(msgid!("Bundled Mihomo is missing"))
 }
 
 fn stage_data(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let (bin, assets) = bundled_resources()?;
-    ensure!(
-        bin.is_file(),
-        "缺少 Mihomo · Run scripts/prepare-engines.py"
-    );
+    ensure!(bin.is_file(), msgid!("Run scripts/prepare-engines.py"));
     let dir = root.join("runtime");
     ensure!(!dir.is_symlink(), "Runtime folder must not be a link");
     private_dir(&dir)?;
@@ -298,7 +298,7 @@ fn unused(n: &Network, avoid: &[u16]) -> Result<u16> {
             return Ok(port);
         }
     }
-    bail!("没有可用的本地端口 · No available local port")
+    bail!(msgid!("No available local port"))
 }
 
 // This is only a non-disruptive preflight. Readiness requires actual socket
@@ -321,7 +321,7 @@ fn bound(port: u16, transport: &str) -> Result<bool> {
     match probe {
         Ok(()) => Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(true),
-        Err(_) => bail!("无法打开转发端口。 · Could not open the forwarding port."),
+        Err(_) => bail!(msgid!("Could not open the forwarding port.")),
     }
 }
 
@@ -330,7 +330,7 @@ fn preflight_forwards(net: &Network, old: Option<&Network>) -> Result<()> {
         let held = old.is_some_and(|n| forward_sockets(n).any(|s| s == (port, transport)));
         ensure!(
             held || !bound(port, transport)?,
-            "端口已被占用。 · Port already in use."
+            msgid!("Port already in use.")
         );
     }
     Ok(())
@@ -442,7 +442,7 @@ impl Plan {
                 !n.active_forwards().any(|f| {
                     f.local_port == old.endpoints.mixed || f.local_port == old.endpoints.controller
                 }),
-                "端口已被占用。 · Port already in use."
+                msgid!("Port already in use.")
             );
         }
         let (bin, dir) = stage_data(root)?;
@@ -559,7 +559,7 @@ impl Plan {
     fn verify_route_config(&self, status: &crate::controller::LiveConfig) -> Result<()> {
         ensure!(
             Mode::parse(&status.mode) == Some(self.net.mode),
-            "代理模式未生效 · Mode mismatch"
+            msgid!("Mode mismatch")
         );
         ensure!(
             status.log_level.eq_ignore_ascii_case(&self.net.log_level),
@@ -574,10 +574,7 @@ impl Plan {
     }
 
     fn verify_selections(&self, actual: BTreeMap<String, String>) -> Result<()> {
-        ensure!(
-            actual == self.selected,
-            "代理节点与变更前不一致 · Selection mismatch"
-        );
+        ensure!(actual == self.selected, msgid!("Selection mismatch"));
         Ok(())
     }
 }
@@ -643,7 +640,7 @@ impl Plan {
             .arg("-t")
             .stdin(file)
             .spawn()
-            .context("无法运行 Mihomo · Failed to start validator")?;
+            .context(msgid!("Failed to start validator"))?;
         let output = log::pipes(&mut check);
         let started = Instant::now();
         loop {
@@ -656,7 +653,7 @@ impl Plan {
                         .map(|r| r.message)
                         .next()
                         .unwrap_or_default();
-                    bail!("Mihomo 配置校验失败 · Invalid configuration. {detail}");
+                    bail!("Invalid configuration. {detail}");
                 }
                 Ok(None) if started.elapsed() < Duration::from_secs(12) => {
                     thread::sleep(Duration::from_millis(12))
@@ -664,7 +661,7 @@ impl Plan {
                 result => {
                     terminate(&mut check)?;
                     result?;
-                    bail!("Mihomo 配置校验超时 · Validation timed out")
+                    bail!(msgid!("Validation timed out"))
                 }
             }
         }
@@ -679,7 +676,7 @@ impl Plan {
                         port,
                         port == self.endpoints.mixed || Some(port) == self.net.socks_port
                     ),
-                "端口 {port} 已被占用 · Port already in use"
+                "Port already in use: {port}"
             );
         }
         self.preflight_dns(old)?;
@@ -890,7 +887,7 @@ impl Live {
                     .map(|r| r.message)
                     .next()
                     .unwrap_or_default();
-                bail!("Mihomo 启动失败 · Process exited. {detail}")
+                bail!("Process exited. {detail}")
             }
             if let Ok(version) = live.api.version() {
                 if live.tunnel.is_some() || live.plan.engine != Engine::Bundled {
@@ -920,7 +917,7 @@ impl Live {
                                     .selected
                                     .iter()
                                     .all(|(group, node)| selected.get(group) == Some(node)),
-                                "代理节点与变更前不一致 · Selection mismatch"
+                                msgid!("Selection mismatch")
                             );
                         }
                         live.plan.verify_route_config(&live.api.tunnel_config()?)?;
@@ -935,9 +932,8 @@ impl Live {
                 }
             }
             if started.elapsed() >= Duration::from_secs(12) {
-                live.verify(&live.plan)
-                    .context("Mihomo 尚未就绪 · Startup failed")?;
-                bail!("控制接口启动超时 · Controller timeout");
+                live.verify(&live.plan).context(msgid!("Startup failed"))?;
+                bail!(msgid!("Controller timeout"));
             }
             thread::sleep(Duration::from_millis(32));
         }
@@ -951,7 +947,7 @@ impl Live {
     fn verify_config(&self, plan: &Plan, status: &crate::controller::LiveConfig) -> Result<()> {
         ensure!(
             status.mixed_port == plan.endpoints.mixed && status.allow_lan == plan.net.allow_lan,
-            "监听配置未生效 · Listener mismatch"
+            msgid!("Listener mismatch")
         );
         plan.verify_route_config(status)?;
         if self.tunnel.is_none() {
@@ -986,7 +982,7 @@ impl Live {
         .flatten()
         {
             TcpStream::connect_timeout(&(LOCAL, port).into(), Duration::from_millis(250))
-                .with_context(|| format!("端口 {port} 未就绪 · Listener not ready"))?;
+                .with_context(|| format!("Listener not ready: {port}"))?;
         }
         Ok(())
     }
@@ -1085,22 +1081,19 @@ impl Live {
 }
 
 fn verify_tun(requested: bool, observed: Option<bool>) -> Result<()> {
-    let enabled = observed.context("无法确认虚拟网卡状态 · Cannot verify TUN status")?;
+    let enabled = observed.context(msgid!("Cannot verify TUN status"))?;
     match (requested, enabled) {
-        (true, false) => bail!(
-            "TUN 未启动，请检查系统权限和网卡配置 · TUN failed to start. Check permissions and adapter settings."
-        ),
-        (false, true) => bail!("虚拟网卡仍在运行 · TUN is still active"),
+        (true, false) => bail!(msgid!(
+            "TUN failed to start. Check permissions and adapter settings."
+        )),
+        (false, true) => bail!(msgid!("TUN is still active")),
         _ => Ok(()),
     }
 }
 
 fn check_tun_permission(enabled: bool) -> Result<()> {
     // An ordinary Start/Apply is not authorization to open a helper session.
-    ensure!(
-        !enabled,
-        "请使用 TUN 开关确认开启。 · Confirm with the TUN switch."
-    );
+    ensure!(!enabled, msgid!("Confirm with the TUN switch."));
     Ok(())
 }
 
@@ -1162,7 +1155,7 @@ impl CoreStatus {
             !self.control_unavailable
                 && !self.recovery
                 && (!self.system || self.usable_port().is_some()),
-            "无法确认内核状态 · Cannot confirm core status"
+            msgid!("Cannot confirm core status")
         );
         Ok(())
     }
@@ -1237,13 +1230,10 @@ impl Mihomo {
         status
     }
     pub fn api(&self) -> Result<&Controller> {
-        let live = self
-            .live
-            .as_ref()
-            .context("请先启动内核 · Start Mihomo first")?;
+        let live = self.live.as_ref().context(msgid!("Start Mihomo first"))?;
         ensure!(
             live.control == Control::Ready && !live.tunnel_lost(),
-            "无法确认内核状态 · Cannot confirm core status"
+            msgid!("Cannot confirm core status")
         );
         Ok(&live.api)
     }
@@ -1263,9 +1253,9 @@ impl Mihomo {
                 // leave an unexpected adapter running.
                 live.control.quarantine(&mut live.tun);
                 self.stop()?;
-                bail!(
-                    "检测到未经确认的 TUN，已停止本地内核。 · Unexpected TUN activation. The local core was stopped."
-                );
+                bail!(msgid!(
+                    "Unexpected TUN activation. The local core was stopped."
+                ));
             }
             live.tun = observed;
         }
@@ -1415,10 +1405,7 @@ impl Mihomo {
         _state: &State,
         expected: Option<&update::Status>,
     ) -> Result<()> {
-        ensure!(
-            self.live.is_none(),
-            "请先停止正在运行的内核 · Stop the current core first"
-        );
+        ensure!(self.live.is_none(), msgid!("Stop the current core first"));
         let mut change = update::Change::reset(&self.root, expected)?;
         let bin = change
             .engine()
@@ -1431,10 +1418,7 @@ impl Mihomo {
         change.commit()
     }
     fn select_offline(&self, state: &State, mut change: update::Change) -> Result<()> {
-        ensure!(
-            self.live.is_none(),
-            "请先停止正在运行的内核 · Stop the current core first"
-        );
+        ensure!(self.live.is_none(), msgid!("Stop the current core first"));
         let plan = Plan::build(
             &self.root,
             state,
@@ -1462,12 +1446,12 @@ impl Mihomo {
         let previous = self
             .live
             .as_ref()
-            .context("请先启动内核 · Start Mihomo first")?
+            .context(msgid!("Start Mihomo first"))?
             .plan
             .clone();
         ensure!(
             !self.live.as_ref().is_some_and(|l| l.tunnel.is_some()),
-            "请先关闭 TUN 再切换内核。 · Turn off TUN before switching cores."
+            msgid!("Turn off TUN before switching cores.")
         );
         self.check_alive()?;
         ensure!(
@@ -1476,8 +1460,7 @@ impl Mihomo {
         );
         // Both install and rollback may need to respawn the running engine.
         let bundled = bundled_resources()?.0;
-        const RECOVERY_FAILED: &str =
-            "当前内核无法恢复，请先停止内核再离线回滚 · Stop the core first and roll back offline";
+        const RECOVERY_FAILED: &str = msgid!("Stop the core first and roll back offline");
         let recovery = previous
             .engine
             .resolve(&self.root, bundled.clone())
@@ -1500,10 +1483,7 @@ impl Mihomo {
         })
     }
     pub fn start(&mut self, state: &State) -> Result<()> {
-        ensure!(
-            self.live.is_none(),
-            "请先停止正在运行的内核 · Stop the current core first"
-        );
+        ensure!(self.live.is_none(), msgid!("Stop the current core first"));
         self.check_lease()?;
         check_tun_permission(state.network.tun)?;
         let plan = Plan::build(
@@ -1572,9 +1552,7 @@ impl Mihomo {
         match self.finish_stop(Ok(()), stop) {
             Ok(()) => error,
             Err(cleanup) if self.live.is_none() => cleanup.context(format!("{error:#}")),
-            Err(cleanup) => cleanup.context(format!(
-                "请手动停止内核 · Stop the core manually: {error:#}"
-            )),
+            Err(cleanup) => cleanup.context(format!("Stop the core manually: {error:#}")),
         }
     }
     fn check_lease(&self) -> Result<()> {
@@ -1582,7 +1560,7 @@ impl Mihomo {
         ensure!(self.interrupted.is_none(), UnconfirmedTun);
         ensure!(
             !self.proxy.owns_lease() || self.proxy.active(),
-            "恢复之前的系统代理设置 · Restore previous proxy settings"
+            msgid!("Restore previous proxy settings")
         );
         Ok(())
     }
@@ -1662,7 +1640,7 @@ impl Mihomo {
         if live.tunnel_lost() {
             #[cfg(any(target_os = "macos", windows))]
             ensure!(live.control != Control::StopOnly, UnconfirmedTun);
-            let error = anyhow::anyhow!("TUN 服务连接已中断。 · TUN service disconnected.");
+            let error = anyhow::anyhow!(msgid!("TUN service disconnected."));
             return match self.shutdown() {
                 Ok(()) => Err(error),
                 Err(cleanup) => Err(cleanup.context(error)),
@@ -1688,14 +1666,14 @@ impl Mihomo {
             }
             ensure!(
                 live.control != Control::StopOnly,
-                "请先停止正在运行的内核 · Stop the current core first"
+                msgid!("Stop the current core first")
             );
             return Ok(());
         }
         let released = live.release_tunnel();
         self.forget_exited(&released);
         stop_result(self.restore_lease(), Ok(()), released)?;
-        bail!("Mihomo 意外停止 · Core stopped unexpectedly");
+        bail!(msgid!("Core stopped unexpectedly"));
     }
 
     /// Check the replacement before interrupting a healthy core. A failed disk
@@ -1849,7 +1827,7 @@ impl Mihomo {
                 let live = self.live.as_ref().context("Missing live core")?;
                 ensure!(
                     live.api.selections()? == live.plan.selected,
-                    "恢复原代理节点失败 · Selection rollback failed"
+                    msgid!("Selection rollback failed")
                 );
                 Ok(())
             });
@@ -1859,7 +1837,7 @@ impl Mihomo {
             if let Some(live) = &mut self.live {
                 live.activate();
             }
-            return Err(error.context("已保留先前配置 · Previous configuration restored"));
+            return Err(error.context(msgid!("Previous configuration restored")));
         }
         if let Some(live) = &mut self.live {
             live.activate();
@@ -1867,7 +1845,7 @@ impl Mihomo {
         Ok(())
     }
     fn recovery_failure(&mut self, error: anyhow::Error, recovery: anyhow::Error) -> anyhow::Error {
-        let failure = format!("恢复先前配置失败 · Recovery failed: {recovery:#}");
+        let failure = format!("Recovery failed: {recovery:#}");
         // An authenticated, responsive listener can still be running rules
         // that were never committed. Revoke control *before* attempting OS
         // restoration. If stop fails, retain ownership solely to retry Stop.
@@ -1886,14 +1864,14 @@ impl Mihomo {
                 .context(UnconfirmedTun);
         }
         error.context(match result {
-            Ok(()) if had_proxy => format!(
-                "{failure}; 内核已停止，系统代理已恢复 · Core stopped; original system proxy restored"
-            ),
-            Ok(()) => format!("{failure}; 内核已停止 · No running core"),
-            Err(e) if self.live.is_none() => format!(
-                "{failure}; 内核已停止，系统代理恢复失败 · Core stopped; system proxy restore failed: {e:#}"
-            ),
-            Err(e) => format!("{failure}; 请手动停止内核 · Stop the core manually: {e:#}"),
+            Ok(()) if had_proxy => {
+                format!("{failure}; Core stopped; original system proxy restored")
+            }
+            Ok(()) => format!("{failure}; No running core"),
+            Err(e) if self.live.is_none() => {
+                format!("{failure}; Core stopped; system proxy restore failed: {e:#}")
+            }
+            Err(e) => format!("{failure}; Stop the core manually: {e:#}"),
         })
     }
     fn replace(&mut self, plan: Plan, rebind: bool) -> Result<()> {
@@ -1915,15 +1893,9 @@ impl Mihomo {
             return result;
         }
         self.check_lease()?;
-        ensure!(
-            !self.proxy.active(),
-            "系统代理已启用 · System proxy already enabled"
-        );
+        ensure!(!self.proxy.active(), msgid!("System proxy already enabled"));
         self.check_alive()?;
-        let live = self
-            .live
-            .as_ref()
-            .context("请先启动内核 · Start Mihomo first")?;
+        let live = self.live.as_ref().context(msgid!("Start Mihomo first"))?;
         live.verify(&live.plan)?;
         let n = &live.plan.net;
         let port = live.plan.endpoints.mixed;

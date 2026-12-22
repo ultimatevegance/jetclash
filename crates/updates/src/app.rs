@@ -74,10 +74,17 @@ struct Latest {
 
 /// Blocking. Pass the application's `env!("CARGO_PKG_VERSION")`.
 pub fn check(current: &str) -> Result<Release, CheckError> {
+    check_via(current, None)
+}
+
+/// Blocking. Pass the application's `env!("CARGO_PKG_VERSION")`.
+/// Routes requests through the validated HTTP/HTTPS proxy when provided.
+pub fn check_via(current: &str, proxy: Option<&str>) -> Result<Release, CheckError> {
+    let proxy = crate::parse_proxy(proxy).map_err(|_| CheckError::Invalid)?;
     let deadline = Instant::now() + Duration::from_secs(20);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
-        .proxy(None)
+        .proxy(proxy)
         .max_redirects(0)
         .http_status_as_error(false)
         .build()
@@ -377,6 +384,22 @@ mod tests {
             assert_eq!(
                 check_with("0.1.0", |_| repo.take().ok_or(error)),
                 Err(error)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_proxy_before_network() {
+        for bad in [
+            "socks5://127.0.0.1:7890",
+            "http://user:pass@127.0.0.1:7890",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:7890/path",
+        ] {
+            assert_eq!(
+                check_via("0.1.0", Some(bad)),
+                Err(CheckError::Invalid),
+                "{bad}"
             );
         }
     }

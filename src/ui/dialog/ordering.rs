@@ -3,18 +3,15 @@ use jetclash_desktop::DEFAULT_TRAY_MENU;
 
 impl Form {
     pub(in crate::ui) fn sidebar_order(mut self, prefs: &Preferences) -> Self {
-        self.fields.push((
-            "order",
-            t("侧栏", "Sidebar"),
-            Spec::Ordering(List::sidebar(prefs)),
-        ));
+        self.fields
+            .push(("order", t("Sidebar"), Spec::Ordering(List::sidebar(prefs))));
         self
     }
 
     pub(in crate::ui) fn tray_order(mut self, prefs: &Preferences) -> Self {
         self.fields.push((
             "menu",
-            t("托盘菜单", "Tray menu"),
+            t("Tray menu"),
             Spec::Ordering(List::tray(&prefs.tray_menu)),
         ));
         self
@@ -23,25 +20,25 @@ impl Form {
 
 fn tray_label(key: &str) -> Label {
     match key {
-        "dashboard" => t("显示窗口", "Show window"),
-        "separator" => t("分隔线", "Separator"),
-        "outbound_modes" => t("代理模式", "Proxy mode"),
-        "proxies" => t("代理组", "Proxy groups"),
-        "profiles" => t("订阅管理", "Profiles"),
-        "system_proxy" => t("系统代理", "System proxy"),
-        "tun_mode" => t("TUN 模式", "TUN mode"),
-        "copy_env" => t("复制环境变量", "Copy environment variables"),
-        "close_all_connections" => t("关闭所有连接", "Close all connections"),
-        "toggle_core" => t("启动或停止内核", "Start or stop core"),
-        "restart_clash" => t("重启内核", "Restart core"),
-        "restart_app" => t("重启应用", "Restart app"),
-        "lightweight_mode" => t("轻量模式", "Lightweight mode"),
-        "conf_dir" => t("配置目录", "Configuration folder"),
-        "logs_dir" => t("日志目录", "Logs folder"),
-        "settings" => t("设置", "Settings"),
-        "about" => t("关于", "About"),
-        "check_updates" => t("检查更新", "Check for updates"),
-        "exit" => t("退出", "Quit"),
+        "dashboard" => t("Show window"),
+        "separator" => t("Separator"),
+        "outbound_modes" => t("Proxy mode"),
+        "proxies" => t("Proxy groups"),
+        "profiles" => t("Profiles"),
+        "system_proxy" => t("System proxy"),
+        "tun_mode" => t("TUN mode"),
+        "copy_env" => t("Copy environment variables"),
+        "close_all_connections" => t("Close all connections"),
+        "toggle_core" => t("Start or stop core"),
+        "restart_clash" => t("Restart core"),
+        "restart_app" => t("Restart app"),
+        "lightweight_mode" => t("Lightweight mode"),
+        "conf_dir" => t("Configuration folder"),
+        "logs_dir" => t("Logs folder"),
+        "settings" => t("Settings"),
+        "about" => t("About"),
+        "check_updates" => t("Check for updates"),
+        "exit" => t("Quit"),
         _ => unreachable!("unknown tray command"),
     }
 }
@@ -234,7 +231,7 @@ impl List {
                         .child(
                             action(
                                 format!("{key}-reset"),
-                                t("恢复默认", "Restore defaults"),
+                                t("Restore defaults"),
                                 Some(Icon::Refresh),
                                 false,
                                 p,
@@ -244,10 +241,7 @@ impl List {
                 )
                 .child(
                     text(
-                        t(
-                            "拖动或按 ↑ ↓ 排序，空格切换显隐。",
-                            "Drag or press ↑ ↓ to reorder. Space toggles visibility.",
-                        ),
+                        t("Drag or press ↑ ↓ to reorder. Space toggles visibility."),
                         12.,
                         p.dim,
                     )
@@ -294,11 +288,7 @@ impl List {
                         format!(
                             "{} · {}",
                             label,
-                            if visible {
-                                t("显示", "Visible")
-                            } else {
-                                t("隐藏", "Hidden")
-                            }
+                            if visible { t("Visible") } else { t("Hidden") }
                         ),
                     )
                     .flex_1()
@@ -327,8 +317,8 @@ impl List {
                 )
                 .children(
                     [
-                        ("up", Icon::Up, t("上移", "Move up"), at.saturating_sub(1)),
-                        ("down", Icon::Down, t("下移", "Move down"), at + 1),
+                        ("up", Icon::Up, t("Move up"), at.saturating_sub(1)),
+                        ("down", Icon::Down, t("Move down"), at + 1),
                     ]
                     .into_iter()
                     .map(|(dir, glyph, hint, dest)| {

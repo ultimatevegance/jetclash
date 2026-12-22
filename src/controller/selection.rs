@@ -28,7 +28,7 @@ impl Controller {
                 } else {
                     p.fixed.is_some()
                 },
-            "请刷新代理组 · Refresh group before switching"
+            msgid!("Refresh group before switching")
         );
         Ok((p.selected().map(str::to_owned), p.now.unwrap_or_default()))
     }
@@ -56,7 +56,7 @@ impl Controller {
         }
         ensure!(
             self.selection(group)?.as_deref() == target,
-            "请刷新代理组 · Refresh group before switching"
+            msgid!("Refresh group before switching")
         );
         Ok(())
     }

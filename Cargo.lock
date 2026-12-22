@@ -4258,7 +4258,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jetclash"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "jetclash-backup"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -4321,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "jetclash-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "jetclash-diagnostics"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -4350,7 +4350,7 @@ dependencies = [
 
 [[package]]
 name = "jetclash-enhance"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "rquickjs",
@@ -4361,14 +4361,14 @@ dependencies = [
 
 [[package]]
 name = "jetclash-i18n"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "jetclash-subscription"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4383,7 +4383,7 @@ dependencies = [
 
 [[package]]
 name = "jetclash-tun"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4404,7 +4404,7 @@ dependencies = [
 
 [[package]]
 name = "jetclash-updates"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "flate2",

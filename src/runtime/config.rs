@@ -49,10 +49,10 @@ fn mapping(text: &str, kind: &str, scalars: Scalars) -> Result<Map<String, Value
         Scalars::Mihomo => jetclash_subscription::decode_profile_yaml(text, options),
         Scalars::Form => serde_saphyr::from_str_with_options(text, options),
     }
-    .map_err(|_| anyhow::anyhow!("{kind} · YAML 格式错误，请检查缩进和重复键 · Invalid YAML"))?;
+    .map_err(|_| anyhow::anyhow!("{kind} · Invalid YAML"))?;
     match config {
         Value::Object(map) => Ok(map),
-        _ => bail!("{kind} · 需要 YAML 映射 · Expected YAML mapping"),
+        _ => bail!("{kind} · Expected YAML mapping"),
     }
 }
 
@@ -93,7 +93,7 @@ fn section(text: &str, key: &str, scalars: Scalars) -> Result<(SettingsMap, Opti
             Ok((root, Some(wrapper)))
         }
         None => Ok((root, None)),
-        _ => bail!("网络配置需要 YAML 映射 · Expected a network settings mapping"),
+        _ => bail!(msgid!("Expected a network settings mapping")),
     }
 }
 
@@ -119,7 +119,7 @@ pub fn parse(text: &str) -> Result<Value> {
                 | "listeners"
                 | "tun"
         )),
-        "未找到 Clash 配置字段 · Not a Clash profile"
+        msgid!("Not a Clash profile")
     );
     // Leave untyped proxy maps to Mihomo's protocol-specific decoder. Rust
     // stringification would turn invalid boolean credentials into passwords
@@ -131,6 +131,31 @@ pub fn compile(state: &State, profile: &Profile, ep: &Endpoints) -> Result<Value
     compile_with_endpoints(state, profile, |_| Ok(ep.clone())).map(|(doc, _)| doc)
 }
 
+fn build_enhanced(state: &State, profile: &Profile) -> Result<(jetclash_enhance::Enhanced, bool)> {
+    let n = &state.network;
+    n.validate()?;
+    profile.validate()?;
+    let input = parse(&profile.yaml)?;
+    let override_dns = profile.dns_enabled(n) && profile.permits_dns(&input)?;
+    let enhanced = jetclash_enhance::apply_with_logs(
+        input,
+        &profile.name,
+        &state.global,
+        &profile.enhancement,
+        n.builtins,
+        override_dns,
+    )?;
+    Ok((enhanced, override_dns))
+}
+
+/// Collect bounded `console.*` diagnostics from global and profile scripts.
+pub fn script_logs(
+    state: &State,
+    profile: &Profile,
+) -> Result<Vec<jetclash_enhance::ConsoleEntry>> {
+    build_enhanced(state, profile).map(|(enhanced, _)| enhanced.logs)
+}
+
 /// Pick automatic ports after merging the effective DNS settings. Run
 /// enhancements only once, even if a port from the OS must be discarded.
 pub(super) fn compile_with_endpoints(
@@ -139,18 +164,8 @@ pub(super) fn compile_with_endpoints(
     endpoints: impl FnOnce(Option<u16>) -> Result<Endpoints>,
 ) -> Result<(Value, Endpoints)> {
     let n = &state.network;
-    n.validate()?;
-    profile.validate()?;
-    let input = parse(&profile.yaml)?;
-    let override_dns = profile.dns_enabled(n) && profile.permits_dns(&input)?;
-    let mut config = jetclash_enhance::apply_with_options(
-        input,
-        &profile.name,
-        &state.global,
-        &profile.enhancement,
-        n.builtins,
-        override_dns,
-    )?;
+    let (enhanced, override_dns) = build_enhanced(state, profile)?;
+    let mut config = enhanced.config;
     if let Some(hops) = &profile.chain {
         jetclash_enhance::apply_proxy_chain(&mut config, hops)?;
     }
@@ -297,7 +312,7 @@ pub(super) fn compile_with_endpoints(
         map.get_mut("dns").context("Missing DNS section")?["listen"] = address.to_string().into();
         ensure!(
             address.ip().is_loopback() || n.allow_lan,
-            "未开启局域网共享时，DNS 只能监听回环地址。 · Use a loopback DNS listener while LAN sharing is off."
+            msgid!("Use a loopback DNS listener while LAN sharing is off.")
         );
         let port = address.port();
         ensure!(
@@ -312,7 +327,7 @@ pub(super) fn compile_with_endpoints(
                     n.controller_port
                 ]
                 .contains(&Some(port)),
-            "端口无效或重复。 · Invalid or duplicate port."
+            msgid!("Invalid or duplicate port.")
         );
         // Another inbound in the same PID could otherwise be mistaken for a
         // DNS socket. Provider ranges cannot be proven disjoint here.
@@ -320,7 +335,7 @@ pub(super) fn compile_with_endpoints(
             map["dns"]["enable"] != true
                 || (!has_advanced_inbound(map)
                     && !map.keys().any(|k| k.eq_ignore_ascii_case("tunnels"))),
-            "启用 DNS 监听前，请先移除高级配置中的入站监听和隧道。 · Remove advanced inbound listeners and tunnels before enabling DNS listen."
+            msgid!("Remove advanced inbound listeners and tunnels before enabling DNS listen.")
         );
     }
     // An inactive profile can still be imported, edited or refreshed while a
@@ -338,7 +353,8 @@ fn is_dns_socket_setting(key: &str) -> bool {
 }
 
 pub(super) fn dns_listener(map: &SettingsMap) -> Result<Option<SocketAddr>> {
-    const INVALID: &str = "请将 DNS 的 listen 设为明确的 IP:端口（不支持通配地址），或移除此字段。 · Set DNS listen to a specific IP:port without wildcards or remove the field.";
+    const INVALID: &str =
+        msgid!("Set DNS listen to a specific IP:port without wildcards or remove the field.");
     ensure!(
         !map.iter().any(|(key, value)| {
             key != "dns"
@@ -370,7 +386,7 @@ pub(super) fn dns_listener(map: &SettingsMap) -> Result<Option<SocketAddr>> {
             && !dns
                 .keys()
                 .any(|k| k != "enable" && k.eq_ignore_ascii_case("enable")),
-        "设置 DNS 监听地址时，请将 dns.enable 设为 true 或 false。 · Set dns.enable to true or false when configuring a DNS listener."
+        msgid!("Set dns.enable to true or false when configuring a DNS listener.")
     );
     // Never use ToSocketAddrs on user input: a hostname could cause a DNS
     // request during preview or resolve differently when the core binds it.
@@ -438,11 +454,11 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
     // overwrite them, or let one silently win a bind race with the editor.
     ensure!(
         !map.keys().any(|key| key.eq_ignore_ascii_case("tunnels")),
-        "请先从高级 YAML 中移除 tunnels，再启用端口转发。 · Remove tunnels from advanced YAML before enabling port forwarding."
+        msgid!("Remove tunnels from advanced YAML before enabling port forwarding.")
     );
     ensure!(
         !has_advanced_inbound(map),
-        "请先移除高级配置中的入站监听，再启用端口转发。 · Remove advanced inbound listeners before enabling port forwarding."
+        msgid!("Remove advanced inbound listeners before enabling port forwarding.")
     );
     // Sniffing precedes policy selection in Mihomo. With destination
     // replacement enabled an application could redirect a fixed forward via
@@ -471,7 +487,7 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
         };
         ensure!(
             !overrides,
-            "启用端口转发前，请关闭嗅探器的目标地址覆盖（override-destination）。 · Disable sniffer override-destination before enabling port forwarding."
+            msgid!("Disable sniffer override-destination before enabling port forwarding.")
         );
     }
     let occupied = [ep.mixed, ep.controller, dns_port(map)?.unwrap_or(0)];
@@ -486,7 +502,7 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
     for item in n.active_forwards() {
         ensure!(
             !occupied.contains(&item.local_port),
-            "端口已被占用。 · Port already in use."
+            msgid!("Port already in use.")
         );
         let udp = item.protocol.transports().contains(&"udp");
         let policy = item.proxy.as_str();
@@ -504,7 +520,7 @@ fn check_forwards(map: &SettingsMap, n: &Network, ep: &Endpoints) -> Result<()> 
             } else {
                 ensure!(
                     named("proxy-groups").is_some(),
-                    "转发代理名称无效。 · Invalid forwarding proxy name."
+                    msgid!("Invalid forwarding proxy name.")
                 );
             }
         }
@@ -531,12 +547,12 @@ fn check_udp_transport(node: &Value) -> Result<()> {
         })
     };
     match node["type"].as_str() {
-        Some("vless") if uses("h2") => bail!(
-            "VLESS 通过 HTTP/2 转发 UDP 时可能丢失回包。请选择 TCP、WebSocket 或 gRPC。 · VLESS over HTTP/2 can lose UDP replies. Choose TCP, WebSocket or gRPC."
-        ),
-        Some("trojan") if uses("http") || uses("h2") => bail!(
-            "此处的 Trojan 不支持 HTTP 或 HTTP/2。请选择 TCP、WebSocket 或 gRPC。 · Trojan does not support HTTP or HTTP/2 here. Choose TCP, WebSocket or gRPC."
-        ),
+        Some("vless") if uses("h2") => bail!(msgid!(
+            "VLESS over HTTP/2 can lose UDP replies. Choose TCP, WebSocket or gRPC."
+        )),
+        Some("trojan") if uses("http") || uses("h2") => bail!(msgid!(
+            "Trojan does not support HTTP or HTTP/2 here. Choose TCP, WebSocket or gRPC."
+        )),
         _ => Ok(()),
     }
 }
@@ -546,16 +562,13 @@ fn apply_dns_override(config: &mut SettingsMap, text: &str) -> Result<()> {
     if let Some(hosts) = wrapper.as_mut().and_then(|w| w.shift_remove("hosts"))
         && !hosts.is_null()
     {
-        ensure!(
-            hosts.is_object(),
-            "hosts 需要 YAML 映射 · Expected a hosts mapping"
-        );
+        ensure!(hosts.is_object(), msgid!("Expected a hosts mapping"));
         config.insert("hosts".into(), hosts);
     }
     let mut dns = match config.shift_remove("dns") {
         Some(Value::Object(dns)) => dns,
         None | Some(Value::Null) => Map::new(),
-        _ => bail!("网络配置需要 YAML 映射 · Expected a network settings mapping"),
+        _ => bail!(msgid!("Expected a network settings mapping")),
     };
     // Never enable a listener by inheritance. An explicit local listen
     // setting remains subject to normal port validation and conflicts.
@@ -571,7 +584,7 @@ fn apply_dns_override(config: &mut SettingsMap, text: &str) -> Result<()> {
         // mapping replaces the previous one; [] and {} explicitly clear it.
         ensure!(
             !key.eq_ignore_ascii_case("hosts"),
-            "请将 hosts 放在顶层，与 dns 并列。 · Place hosts at the top level alongside dns."
+            msgid!("Place hosts at the top level alongside dns.")
         );
         dns.insert(key, value);
     }
@@ -583,7 +596,7 @@ fn apply_dns_override(config: &mut SettingsMap, text: &str) -> Result<()> {
                 .get("proxy-server-nameserver")
                 .and_then(Value::as_array)
                 .is_some_and(|v| !v.is_empty()),
-        "遵循路由规则时请填写节点域名解析服务器。 · Enter proxy DNS servers when routing DNS by rules."
+        msgid!("Enter proxy DNS servers when routing DNS by rules.")
     );
     dns.insert("enable".into(), true.into());
     config.insert("dns".into(), dns.into());
@@ -633,9 +646,7 @@ fn check_providers(config: &Map<String, Value>) -> Result<()> {
                 .iter()
                 .filter(|(key, _)| key.eq_ignore_ascii_case("path"))
             {
-                let path = path
-                    .as_str()
-                    .context("提供器路径不安全 · Invalid provider path")?;
+                let path = path.as_str().context(msgid!("Invalid provider path"))?;
                 if path.is_empty() {
                     continue;
                 }
@@ -665,7 +676,7 @@ fn check_providers(config: &Map<String, Value>) -> Result<()> {
                                     | "geoip.dat"
                                     | "geosite.dat"
                             )),
-                    "提供器路径不安全 · Invalid provider path"
+                    msgid!("Invalid provider path")
                 );
             }
         }
@@ -675,7 +686,7 @@ fn check_providers(config: &Map<String, Value>) -> Result<()> {
 
 pub fn yaml(config: &Value) -> Result<String> {
     serde_saphyr::to_string(config)
-        .map_err(|_| anyhow::anyhow!("无法生成运行配置 · Could not serialize configuration"))
+        .map_err(|_| anyhow::anyhow!(msgid!("Could not serialize configuration")))
 }
 
 #[cfg(test)]
@@ -1243,6 +1254,30 @@ external-controller: 0.0.0.0:9998
         s.network.tun_yaml = "tun: [".into();
         s.network.dns_yaml = "dns: [".into();
         assert_eq!(compile_test(&s)?["tun"]["enable"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn script_logs_captures_console_output_without_altering_compiled_config() -> Result<()> {
+        let mut s = State::default();
+        s.profiles[0].yaml = "rules: ['MATCH,DIRECT']".into();
+        s.global.script =
+            "function main(config) { console.log('global hello'); return config; }".into();
+        s.profiles[0].enhancement.script =
+            "function main(config) { console.warn('profile warn'); return config; }".into();
+        let logs = script_logs(&s, s.active())?;
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].scope, "global");
+        assert_eq!(logs[0].level, "log");
+        assert_eq!(logs[0].message, "global hello");
+        assert_eq!(logs[1].scope, "profile");
+        assert_eq!(logs[1].level, "warn");
+        assert_eq!(logs[1].message, "profile warn");
+        let compiled = compile_test(&s)?;
+        let serialized = yaml(&compiled)?;
+        assert!(!serialized.contains("global hello"));
+        assert!(!serialized.contains("profile warn"));
+        assert_eq!(compiled["rules"], json!(["MATCH,DIRECT"]));
         Ok(())
     }
 }

@@ -19,9 +19,9 @@ use std::{
 };
 use uuid::Uuid;
 
-const INVALID: &str = "请检查代理集文件、HTTPS 地址和更新设置。 · Check provider files, HTTPS URLs and update settings.";
-const MISSING: &str = "请先在普通代理模式下刷新代理集，再开启 TUN。 · Refresh providers in ordinary proxy mode before enabling TUN.";
-const STALE: &str = "路由已改变 · Provider update cancelled";
+const INVALID: &str = msgid!("Check provider files, HTTPS URLs and update settings.");
+const MISSING: &str = msgid!("Refresh providers in ordinary proxy mode before enabling TUN.");
+const STALE: &str = msgid!("Provider update cancelled");
 const LIMIT: usize = 8 << 20;
 const TOTAL: usize = 32 << 20;
 const MAX_FEEDS: usize = 64;

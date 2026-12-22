@@ -6,10 +6,7 @@ fn destination(item: &PortForward) -> String {
 }
 
 fn impact() -> Label {
-    t(
-        "保存更改可能中断正在运行的内核连接。",
-        "Saving changes may interrupt connections through the running core.",
-    )
+    t("Saving changes may interrupt connections through the running core.")
 }
 
 impl JetClash {
@@ -19,9 +16,8 @@ impl JetClash {
         p: Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let title = t("端口转发", "Port forwarding");
+        let title = t("Port forwarding");
         let hint = t(
-            "启用后，本机应用可通过 127.0.0.1 访问目标。新增项默认暂停。",
             "When enabled, local apps can reach the target via 127.0.0.1. New entries start paused.",
         );
         let all = query.is_empty()
@@ -29,7 +25,7 @@ impl JetClash {
                 Section::Network.title(),
                 title,
                 hint,
-                "端口转发",
+                t("Port forwarding"),
                 "port forwarding",
                 "tcp/udp",
             ]
@@ -65,10 +61,11 @@ impl JetClash {
                             .when(rtl, |s| s.text_right()),
                     )
                     .child(
-                        action("forward-add", t("添加", "Add"), Some(Icon::Plus), false, p)
-                            .on_click(cx.listener(|app, _, w, cx| {
+                        action("forward-add", t("Add"), Some(Icon::Plus), false, p).on_click(
+                            cx.listener(|app, _, w, cx| {
                                 app.edit_forward(app.state.clone(), None, w, cx)
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(
@@ -84,15 +81,15 @@ impl JetClash {
                 item.local_port
             );
             let proxy = if item.proxy.is_empty() {
-                t("跟随规则", "Follow rules")
+                t("Follow rules")
             } else {
                 &item.proxy
             };
             let target = format!("{} · {proxy}", destination(item));
             let status = if item.enabled {
-                t("已启用", "Enabled")
+                t("Enabled")
             } else {
-                t("已暂停", "Paused")
+                t("Paused")
             };
             if !all
                 && ![&local[..], &target, status]
@@ -108,9 +105,9 @@ impl JetClash {
             let delete = edit.clone();
             let label = format!("{local} → {target}");
             let change = if item.enabled {
-                t("暂停", "Pause")
+                t("Pause")
             } else {
-                t("启用", "Enable")
+                t("Enable")
             };
             list = list.child(divider(p)).child(
                 line()
@@ -138,7 +135,7 @@ impl JetClash {
                     .child(
                         tool(
                             ("forward-edit", index),
-                            format!("{} · {label}", t("编辑", "Edit")),
+                            format!("{} · {label}", t("Edit")),
                             Icon::Edit,
                             p,
                         )
@@ -149,7 +146,7 @@ impl JetClash {
                     .child(
                         tool(
                             ("forward-delete", index),
-                            format!("{} · {label}", t("删除", "Delete")),
+                            format!("{} · {label}", t("Delete")),
                             Icon::Trash,
                             p,
                         )
@@ -173,11 +170,11 @@ impl JetClash {
         let mut forwards = snapshot.network.forwards.clone();
         let item = &forwards[index];
         let title = if delete {
-            t("删除端口转发？", "Delete port forward?")
+            t("Delete port forward?")
         } else if item.enabled {
-            t("暂停端口转发？", "Pause port forwarding?")
+            t("Pause port forwarding?")
         } else {
-            t("启用端口转发？", "Enable port forwarding?")
+            t("Enable port forwarding?")
         };
         let mut detail = format!(
             "{}  127.0.0.1:{} → {}",
@@ -191,7 +188,6 @@ impl JetClash {
         if !delete && !item.enabled {
             detail.push_str("\n\n");
             detail.push_str(t(
-                "内核运行时，本机所有应用均可通过此端口访问目标。",
                 "While the core is running, any local app can reach the target through this port.",
             ));
         }
@@ -222,32 +218,23 @@ impl JetClash {
         let original = index.map(|i| &snapshot.network.forwards[i]);
         let enabled = original.is_some_and(|item| item.enabled);
         let title = if original.is_some() {
-            t("编辑端口转发", "Edit port forward")
+            t("Edit port forward")
         } else {
-            t("添加端口转发", "Add port forward")
+            t("Add port forward")
         };
         let scope = if enabled {
-            t(
-                "保存后仍将启用转发，本机应用可访问新目标。",
-                "Forwarding stays enabled after saving. Local apps can reach the new target.",
-            )
+            t("Forwarding stays enabled after saving. Local apps can reach the new target.")
         } else {
-            t(
-                "保存后保持暂停。请在列表中单独启用监听。",
-                "Saving leaves this entry paused. Enable it in the list to start listening.",
-            )
+            t("Saving leaves this entry paused. Enable it in the list to start listening.")
         };
         let udp_hint = cfg!(target_os = "macos").then(|| {
-            t(
-                "macOS 上请指定使用 TCP 传输且支持 UDP 的 VLESS、VMess 或 Trojan 节点，或开启了 UDP over TCP 的 Shadowsocks 节点。直连 UDP 需要原生 IPv6 地址。",
-                "On macOS, choose a UDP-enabled VLESS, VMess or Trojan node over TCP, or Shadowsocks with UDP over TCP. Direct UDP requires a native IPv6 address.",
-            )
+            t("On macOS, choose a UDP-enabled VLESS, VMess or Trojan node over TCP, or Shadowsocks with UDP over TCP. Direct UDP requires a native IPv6 address.")
         });
         let form = Form::new(title, Icon::Split)
             .caption(format!("{scope} {}", impact()))
             .field(
                 "local-port",
-                t("本地端口 · 127.0.0.1", "Local port · 127.0.0.1"),
+                t("Local port · 127.0.0.1"),
                 original
                     .map(|v| v.local_port.to_string())
                     .unwrap_or_default(),
@@ -255,7 +242,7 @@ impl JetClash {
             )
             .choice_with_hints(
                 "forward-protocol",
-                t("协议", "Protocol"),
+                t("Protocol"),
                 original
                     .map_or(ForwardProtocol::Tcp, |v| v.protocol)
                     .as_str(),
@@ -267,13 +254,13 @@ impl JetClash {
             )
             .field(
                 "target-host",
-                t("目标主机", "Target host"),
+                t("Target host"),
                 original.map_or("", |v| v.target_host.as_str()),
                 "example.com",
             )
             .field(
                 "target-port",
-                t("目标端口", "Target port"),
+                t("Target port"),
                 original
                     .map(|v| v.target_port.to_string())
                     .unwrap_or_default(),
@@ -281,12 +268,9 @@ impl JetClash {
             )
             .policy(
                 "forward-proxy",
-                t(
-                    "代理组或节点名（留空跟随规则）",
-                    "Proxy group or node name (blank to follow rules)",
-                ),
+                t("Proxy group or node name (blank to follow rules)"),
                 original.map_or("", |v| v.proxy.as_str()),
-                t("跟随规则", "Follow rules"),
+                t("Follow rules"),
             );
         self.form(form, w, cx, move |_, values| {
             let mut network = snapshot.network.clone();
@@ -296,7 +280,7 @@ impl JetClash {
                     "tcp" => ForwardProtocol::Tcp,
                     "udp" => ForwardProtocol::Udp,
                     "tcp/udp" => ForwardProtocol::Both,
-                    _ => anyhow::bail!("{}", t("协议", "Protocol")),
+                    _ => anyhow::bail!("{}", t("Protocol")),
                 },
                 local_port: values.number("local-port")?,
                 target_host: values.get("target-host").trim().into(),

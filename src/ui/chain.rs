@@ -135,17 +135,11 @@ impl ChainEditor {
             || app.state.active != self.id
             || !app.core.running
         {
-            Some(t(
-                "配置或内核已变更，请重新打开。",
-                "Profile or core changed. Reopen the editor.",
-            ))
+            Some(t("Profile or core changed. Reopen the editor."))
         } else if matches!(self.catalog, Catalog::Loading) {
-            Some(t("正在读取节点…", "Reading proxies…"))
+            Some(t("Reading proxies…"))
         } else if !self.hops.is_empty() && !valid(&self.hops) {
-            Some(t(
-                "请添加至少两个不同节点。",
-                "Add at least two distinct proxies.",
-            ))
+            Some(t("Add at least two distinct proxies."))
         } else if !self.hops.is_empty() {
             let names: HashSet<_> = self
                 .catalog
@@ -153,12 +147,10 @@ impl ChainEditor {
                 .into_iter()
                 .map(|n| &n.name)
                 .collect();
-            self.hops.iter().any(|n| !names.contains(n)).then(|| {
-                t(
-                    "节点已不可用，请移除或手动编辑。",
-                    "A hop is unavailable. Remove it or edit manually.",
-                )
-            })
+            self.hops
+                .iter()
+                .any(|n| !names.contains(n))
+                .then(|| t("A hop is unavailable. Remove it or edit manually."))
         } else {
             None
         }
@@ -177,9 +169,7 @@ impl JetClash {
         if id != self.state.active || !self.core.running || self.groups.is_empty() {
             return self.manual_chain(id, hops, w, cx);
         }
-        let search = cx.new(|cx| {
-            InputState::new(w, cx).placeholder(t("搜索节点或协议", "Search name or protocol"))
-        });
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder(t("Search name or protocol")));
         cx.subscribe(&search, |app, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(d) = &mut app.chain_editor
@@ -239,27 +229,21 @@ impl JetClash {
             && original
                 .profile(id)
                 .is_ok_and(|p| p.chain.as_ref().is_some_and(Vec::is_empty));
-        let form = dialog::Form::new(t("手动编辑代理链", "Edit chain manually"), Icon::Link)
-            .caption(t("每行一个配置内节点名，从入口到出口。留空恢复原配置。", "One inline proxy name per line, entry to exit. Leave blank to restore the profile default."))
-            .area("hops",t("节点顺序", "Proxy order"),hops.join("\n"),"")
-            .flag("clear",t("留空时断开所有代理链", "Disconnect all chains when blank"),disabled);
+        let form = dialog::Form::new(t("Edit chain manually"), Icon::Link)
+            .caption(t("One inline proxy name per line, entry to exit. Leave blank to restore the profile default."))
+            .area("hops",t("Proxy order"),hops.join("\n"),"")
+            .flag("clear",t("Disconnect all chains when blank"),disabled);
         self.form(form, w, cx, move |app, v| {
             anyhow::ensure!(
                 current(&original, &app.state, id),
                 "{}",
-                t(
-                    "配置已变更，请重新打开。",
-                    "Profile changed. Reopen the editor."
-                )
+                t("Profile changed. Reopen the editor.")
             );
             let hops = v.lines("hops");
             anyhow::ensure!(
                 hops.is_empty() || valid(&hops),
                 "{}",
-                t(
-                    "请添加至少两个不同节点。",
-                    "Add at least two distinct proxies."
-                )
+                t("Add at least two distinct proxies.")
             );
             Ok(Command::Chain(
                 id,
@@ -299,7 +283,6 @@ impl JetClash {
             self.close_chain(w, cx);
         } else {
             d.error = Some(t(
-                "无法应用。请检查配置内节点和代理组。",
                 "Could not apply. Check inline proxy names and the exit group.",
             ));
             cx.notify();
@@ -368,9 +351,7 @@ impl JetClash {
         let ticket = self.dispatch(cmd, cx);
         if let Some(d) = &mut self.chain_editor {
             d.ticket = ticket;
-            d.error = ticket
-                .is_none()
-                .then(|| t("无法发送请求。", "Could not send request."));
+            d.error = ticket.is_none().then(|| t("Could not send request."));
         }
     }
 
@@ -382,7 +363,7 @@ impl JetClash {
             .child(icon(Icon::Search, 16., p.dim))
             .child(
                 Input::new(&d.search)
-                    .aria_label(t("搜索节点", "Find proxies"))
+                    .aria_label(t("Find proxies"))
                     .appearance(false)
                     .text_size(px(14.)),
             )
@@ -418,9 +399,9 @@ impl JetClash {
             return left.child(
                 text(
                     if matches!(d.catalog, Catalog::Loading) {
-                        t("正在读取…", "Loading…")
+                        t("Loading…")
                     } else {
-                        t("没有匹配的配置内节点。", "No matching inline proxies.")
+                        t("No matching inline proxies.")
                     },
                     14.,
                     p.dim,
@@ -436,7 +417,7 @@ impl JetClash {
                             let (name, kind) = &items[i];
                             let hop = name.clone();
                             div().h(px(40.)).child(
-                                p.hit(("chain-add", i), format!("{} {}", t("添加", "Add"), name))
+                                p.hit(("chain-add", i), format!("{} {}", t("Add"), name))
                                     .h(px(36.))
                                     .w_full()
                                     .gap(px(8.))
@@ -476,10 +457,7 @@ impl JetClash {
         if count == 0 {
             list = list.child(
                 text(
-                    t(
-                        "按顺序添加节点。空链保存后将恢复原配置。",
-                        "Add proxies in order. Saving an empty list restores the profile default.",
-                    ),
+                    t("Add proxies in order. Saving an empty list restores the profile default."),
                     14.,
                     p.dim,
                 )
@@ -489,9 +467,9 @@ impl JetClash {
         }
         for (i, name) in d.hops.iter().enumerate() {
             let label = if i == 0 {
-                t("入口", "Entry").to_owned()
+                t("Entry").to_owned()
             } else if i + 1 == count {
-                t("出口", "Exit").to_owned()
+                t("Exit").to_owned()
             } else {
                 (i + 1).to_string()
             };
@@ -505,19 +483,14 @@ impl JetClash {
                 .child(strong(label, 12., p.blue).w(px(43.)))
                 .child(text(name.clone(), 14., p.ink).flex_1().min_w_0().truncate());
             for (id, title, glyph, to) in [
-                (
-                    "chain-up",
-                    t("上移", "Move up"),
-                    Icon::ArrowUp,
-                    i.checked_sub(1),
-                ),
+                ("chain-up", t("Move up"), Icon::ArrowUp, i.checked_sub(1)),
                 (
                     "chain-down",
-                    t("下移", "Move down"),
+                    t("Move down"),
                     Icon::ArrowDown,
                     (i + 1 < count).then_some(i + 1),
                 ),
-                ("chain-remove", t("移除", "Remove"), Icon::X, Some(i)),
+                ("chain-remove", t("Remove"), Icon::X, Some(i)),
             ] {
                 if let Some(to) = to {
                     item = item.child(
@@ -548,13 +521,13 @@ impl JetClash {
                 row()
                     .h(px(36.))
                     .child(strong(
-                        format!("{}  ({count})", t("入口 → 出口", "Entry → Exit")),
+                        format!("{}  ({count})", t("Entry → Exit")),
                         14.,
                         p.ink,
                     ))
                     .child(spacer())
                     .child(
-                        link("chain-clear", t("清空", "Clear"), p)
+                        link("chain-clear", t("chain::Clear"), p)
                             .on_click(cx.listener(|app, _, _, cx| app.edit_chain(cx, Vec::clear))),
                     ),
             )
@@ -593,12 +566,9 @@ impl JetClash {
         if choices.is_empty() {
             groups = groups.child(text(
                 if d.hops.len() < 2 {
-                    t("添加出口后选择代理组", "Add an exit to choose a group")
+                    t("Add an exit to choose a group")
                 } else {
-                    t(
-                        "没有包含出口的可选代理组",
-                        "No selectable group contains this exit",
-                    )
+                    t("No selectable group contains this exit")
                 },
                 14.,
                 p.dim,
@@ -629,7 +599,7 @@ impl JetClash {
             .flex_shrink_0()
             .gap(px(8.))
             .child(
-                link("chain-manual", t("手动编辑", "Edit manually"), p).on_click(cx.listener(
+                link("chain-manual", t("Edit manually"), p).on_click(cx.listener(
                     |app, _, w, cx| {
                         let Some(d) = &app.chain_editor else { return };
                         if d.ticket.is_some() || !current(&d.original, &app.state, d.id) {
@@ -645,21 +615,21 @@ impl JetClash {
         for (id, label, glyph, submit, disabled) in [
             (
                 "chain-disconnect",
-                t("断开所有链", "Disconnect all"),
+                t("Disconnect all"),
                 Icon::Stop,
                 Submit::Disconnect,
                 stale,
             ),
             (
                 "chain-save",
-                t("保存", "Save"),
+                t("Save"),
                 Icon::Check,
                 Submit::Save,
                 issue.is_some(),
             ),
             (
                 "chain-connect",
-                t("保存并连接", "Save & connect"),
+                t("Save & connect"),
                 Icon::Link,
                 Submit::Connect,
                 issue.is_some() || !selected,
@@ -683,15 +653,12 @@ impl JetClash {
             );
         }
         let status = if busy {
-            Some(t("处理中…", "Applying…"))
+            Some(t("Applying…"))
         } else {
             d.error.or(issue)
         };
         let message = status.unwrap_or_else(|| {
-            t(
-                "仅支持配置内节点。保存会替换所有链；连接还会切换所选组的出口。",
-                "Inline proxies only. Save replaces all chains. Connect also selects the exit in the chosen group.",
-            )
+            t("Inline proxies only. Save replaces all chains. Connect also selects the exit in the chosen group.")
         });
         let body = col()
             .id("chain-body")
@@ -708,7 +675,7 @@ impl JetClash {
                 row()
                     .gap(px(12.))
                     .flex_shrink_0()
-                    .child(strong(t("出口代理组", "Exit group"), 14., p.ink).flex_shrink_0())
+                    .child(strong(t("Exit group"), 14., p.ink).flex_shrink_0())
                     .child(groups),
             )
             .child(
@@ -729,7 +696,7 @@ impl JetClash {
             .frame()
             .child(
                 modal
-                    .header(Icon::Link, t("代理链", "Proxy chain"), false)
+                    .header(Icon::Link, t("Proxy chain"), false)
                     .child(
                         text(profiles::display_name(d.original.active()), 12., p.dim)
                             .line_height(px(16.))
@@ -738,7 +705,7 @@ impl JetClash {
                             .truncate(),
                     )
                     .child(
-                        tool("chain-close", t("关闭", "Close"), Icon::X, p)
+                        tool("chain-close", t("Close"), Icon::X, p)
                             .on_click(cx.listener(|app, _, w, cx| app.close_chain(w, cx))),
                     ),
             )

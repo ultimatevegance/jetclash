@@ -71,7 +71,7 @@ fn summary(section: Section, v: &serde_json::Value) -> &str {
         Section::Rules => v.as_str(),
         _ => v.get("name").and_then(|s| s.as_str()),
     }
-    .unwrap_or_else(|| t("未知条目", "Unknown entry"))
+    .unwrap_or_else(|| t("Unknown entry"))
 }
 
 impl Editor {
@@ -137,10 +137,7 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|draft| draft.values(cx) != draft.initial)
         {
-            self.error = Some(t(
-                "请先应用或取消当前修改。",
-                "Apply or discard the current edits first.",
-            ));
+            self.error = Some(t("Apply or discard the current edits first."));
             return;
         }
         let doc = self.document.as_mut().unwrap();
@@ -160,10 +157,7 @@ impl Editor {
                 }
                 self.draft = None;
                 let Some(initial) = self.section.fields(value) else {
-                    self.error = Some(t(
-                        "复杂或未知条目已保留，请使用 YAML 编辑。",
-                        "Complex or unknown entry preserved. Edit it in YAML.",
-                    ));
+                    self.error = Some(t("Complex or unknown entry preserved. Edit it in YAML."));
                     return;
                 };
                 let inputs = self
@@ -234,12 +228,8 @@ impl JetClash {
             return;
         };
         let yaml = original.yaml.clone();
-        let search = cx.new(|cx| {
-            InputState::new(w, cx).placeholder(t(
-                "搜索规则、名称、类型或地址",
-                "Search rules, names, types or hosts",
-            ))
-        });
+        let search = cx
+            .new(|cx| InputState::new(w, cx).placeholder(t("Search rules, names, types or hosts")));
         cx.subscribe(&search, |app, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(d) = &mut app.structured_editor
@@ -282,7 +272,6 @@ impl JetClash {
                     d.document = document;
                     if d.document.is_none() {
                         d.error = Some(t(
-                            "配置无效或列表格式不受支持，请使用 YAML 编辑。",
                             "Invalid profile or unsupported lists. Use the YAML editor.",
                         ));
                     }
@@ -342,18 +331,13 @@ impl JetClash {
                     return;
                 }
                 let Some(cmd) = cmd else {
-                    d.error = Some(t(
-                        "配置过大或无法无损转换，请检查 YAML。",
-                        "Profile too large or unsafe to serialize. Check YAML.",
-                    ));
+                    d.error = Some(t("Profile too large or unsafe to serialize. Check YAML."));
                     return;
                 };
                 let ticket = app.dispatch(cmd, cx);
                 if let Some(d) = &mut app.structured_editor {
                     d.ticket = ticket;
-                    d.error = ticket
-                        .is_none()
-                        .then(|| t("无法发送请求。", "Could not send request."));
+                    d.error = ticket.is_none().then(|| t("Could not send request."));
                 }
             });
         })
@@ -391,7 +375,6 @@ impl JetClash {
             self.close_structured(w, cx);
         } else {
             d.error = Some(t(
-                "保存失败，请检查规则、协议参数和分组引用。",
                 "Save failed. Check rules, protocol options and group references.",
             ));
             cx.notify();

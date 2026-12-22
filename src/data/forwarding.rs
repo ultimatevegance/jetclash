@@ -46,7 +46,7 @@ impl PortForward {
     /// Validate without any DNS lookup. The returned name is also used in
     /// confirmation prompts, including brackets around IPv6 addresses.
     pub(crate) fn host(&self) -> Result<String> {
-        const INVALID: &str = "目标主机无效。 · Invalid target host.";
+        const INVALID: &str = msgid!("Invalid target host.");
         let host = crate::system_proxy::display_host(&self.target_host).context(INVALID)?;
         if let Some(ip) = literal_ip(&host) {
             ensure!(
@@ -115,7 +115,7 @@ impl Network {
                 !item.local_target()
                     && (literal_ip(&item.target_host).is_some()
                         || !maps_to_local(&item.target_host)),
-                "转发目标不能是 JetClash 本机监听端口。 · A forward cannot target a local JetClash listener."
+                msgid!("A forward cannot target a local JetClash listener.")
             );
         }
         Ok(())
@@ -124,19 +124,19 @@ impl Network {
     pub(super) fn validate_forwards(&self) -> Result<()> {
         ensure!(
             self.forwards.len() <= 64,
-            "最多可设置 64 条端口转发。 · Use up to 64 port forwards."
+            msgid!("Use up to 64 port forwards.")
         );
         for item in &self.forwards {
             ensure!(
                 item.local_port != 0 && item.target_port != 0,
-                "端口范围：1–65535。 · Port must be 1–65535."
+                msgid!("Port must be 1–65535.")
             );
             item.host()?;
             ensure!(
                 item.proxy.len() <= 512
                     && item.proxy.trim() == item.proxy
                     && !item.proxy.contains(char::is_control),
-                "转发代理名称无效。 · Invalid forwarding proxy name."
+                msgid!("Invalid forwarding proxy name.")
             );
         }
         self.check_forward_targets(&[])

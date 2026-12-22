@@ -119,7 +119,7 @@ impl DelayTarget {
                     && self.timeout == state.preferences.timeout_ms
                     && self.url.as_ref() == g.latency_url(state)
             })
-            .context("请刷新代理组 · Refresh group before switching")
+            .context(msgid!("Refresh group before switching"))
     }
 }
 
@@ -185,6 +185,7 @@ pub enum Command {
     UndoImpact(Arc<RuleImpact>),
     UpdateProvider(String, bool),
     UpdateProviders(Vec<String>, bool),
+    HealthcheckProvider(String),
     UpdateGeo,
     FlushDns,
     Dashboard(String),
@@ -215,6 +216,7 @@ pub enum Command {
         group: String,
     },
     Preview(Uuid),
+    ScriptLogs(Uuid),
     Validate(Uuid),
     Export(Uuid, PathBuf),
     Backup {
@@ -382,17 +384,17 @@ impl Client {
     pub fn send(&self, cmd: Command) -> Result<u64> {
         ensure!(
             !self.stopped.load(Ordering::Acquire),
-            "后台服务已停止 · Control worker stopped"
+            msgid!("Control worker stopped")
         );
         let ticket = self.ticket.fetch_add(1, Ordering::Relaxed);
         self.tx
             .try_send(Message::Run(ticket, cmd))
             .map_err(|err| match err {
                 mpsc::TrySendError::Full(_) => {
-                    anyhow!("操作队列已满，请稍后重试 · Too many pending actions")
+                    anyhow!(msgid!("Too many pending actions"))
                 }
                 mpsc::TrySendError::Disconnected(_) => {
-                    anyhow!("后台服务已停止 · Control worker stopped")
+                    anyhow!(msgid!("Control worker stopped"))
                 }
             })?;
         Ok(ticket)
@@ -807,7 +809,7 @@ impl Worker {
             Forwards(snapshot, forwards) => {
                 ensure!(
                     Arc::ptr_eq(&snapshot, &self.state),
-                    "网络设置已更改，请重新打开。 · Network settings changed. Reopen this form."
+                    msgid!("Network settings changed. Reopen this form.")
                 );
                 let mut next = (*self.state).clone();
                 next.network.forwards = forwards;
@@ -831,7 +833,7 @@ impl Worker {
             } => {
                 ensure!(
                     crate::rules::same_context(&expected, &self.state),
-                    "订阅已更新，请重新打开编辑器 · The profile changed while editing"
+                    msgid!("The profile changed while editing")
                 );
                 let mut next = (*self.state).clone();
                 next.profile_mut(next.active)?.set_dns(enabled, yaml)?;
@@ -843,7 +845,7 @@ impl Worker {
                         && network.dns_enabled == self.state.network.dns_enabled
                         && network.dns_yaml == self.state.network.dns_yaml
                         && network.forwards == self.state.network.forwards,
-                    "设置已更改，请重新确认 · State changed; confirm again"
+                    msgid!("State changed; confirm again")
                 );
                 let old = &self.state.network;
                 if network.bypass != old.bypass
@@ -893,14 +895,14 @@ impl Worker {
             } => {
                 ensure!(
                     crate::rules::same_context(&snapshot, &self.state),
-                    "配置已变更，请重试 · Profiles changed, try again"
+                    msgid!("Profiles changed, try again")
                 );
                 let source = crate::rules::source(id).context("Unknown rule source")?;
                 let verify = if let Some((instance, port)) = via {
                     let status = self.runtime.status();
                     ensure!(
                         Some(instance) == status.instance && port == status.mixed,
-                        "下载路径已改变 · Download route changed"
+                        msgid!("Download route changed")
                     );
                     Some((self.runtime.api()?.clone(), port))
                 } else {
@@ -911,11 +913,11 @@ impl Worker {
                     if let Some((api, expected)) = verify {
                         ensure!(
                             api.config()?.mixed_port == expected,
-                            "Mihomo 端口已变更 · Mihomo port changed"
+                            msgid!("Mihomo port changed")
                         );
                     }
                     let rules = crate::rules::fetch(source, via.map(|(_, port)| port), &stop)?;
-                    ensure!(!stop(), "操作已取消 · Cancelled");
+                    ensure!(!stop(), msgid!("Cancelled"));
                     Ok(Output::Event(Event::RulePreview(ticket, Arc::new(rules))))
                 });
             }
@@ -926,17 +928,16 @@ impl Worker {
             ApplyRules(snapshot, bindings, approval) => {
                 ensure!(
                     crate::rules::same_context(&snapshot, &self.state),
-                    "配置已变更，请重试 · Profiles changed, try again"
+                    msgid!("Profiles changed, try again")
                 );
                 let mut next = (*self.state).clone();
                 next.profile_mut(next.active)?.rule_library = bindings;
                 self.commit_checked(next, true, Change::Protected, approval.as_ref(), || Ok(()))?;
-                self.emit(Event::Notice(
-                    "已保存规则库设置 · Rule library saved".into(),
-                ));
+                self.emit(Event::Notice(msgid!("Rule library saved").into()));
             }
             UpdateProvider(name, rules) => return self.update_providers(ticket, vec![name], rules),
             UpdateProviders(names, rules) => return self.update_providers(ticket, names, rules),
+            HealthcheckProvider(name) => return self.healthcheck_provider(ticket, name),
             UpdateGeo | FlushDns => {
                 let api = self.runtime.api()?.clone();
                 return self.submit(ticket, Kind::Maintenance, move || {
@@ -997,7 +998,7 @@ impl Worker {
                 .active
                 .iter()
                 .any(|(kind, _)| *kind == Kind::TunService),
-            "请等待 TUN 服务操作完成。 · Wait for the TUN service operation to finish."
+            msgid!("Wait for the TUN service operation to finish.")
         );
         Ok(())
     }
@@ -1012,7 +1013,7 @@ impl Worker {
             let core = self.runtime.status();
             ensure!(
                 !core.tun && !core.tun_unknown && !core.control_unavailable,
-                "请先关闭 TUN 再管理服务。 · Turn off TUN before managing the service."
+                msgid!("Turn off TUN before managing the service.")
             );
         }
         // OS authorization may take as long as the user needs. Continue to
@@ -1031,7 +1032,7 @@ impl Worker {
     ) -> Result<()> {
         ensure!(
             Arc::ptr_eq(snapshot, &self.state) && *expected == self.runtime.status(),
-            "设置已更改，请重新确认 · State changed; confirm again"
+            msgid!("State changed; confirm again")
         );
         if enabled {
             self.ensure_tun_idle()?;
@@ -1048,7 +1049,7 @@ impl Worker {
         let result = {
             ensure!(
                 !enabled,
-                "此系统不支持 TUN 服务。请使用系统代理。 · TUN service is unavailable on this system. Use the system proxy."
+                msgid!("TUN service is unavailable on this system. Use the system proxy.")
             );
             self.runtime.revoke_unmanaged_tun()
         };
@@ -1098,12 +1099,12 @@ impl Worker {
                 // A queued delete could remove the very snapshot we would reuse.
                 ensure!(
                     self.backup_activity != BackupActivity::DeletingLocal,
-                    "正在处理备份 · Backup operation in progress"
+                    msgid!("Backup operation in progress")
                 );
                 snapshot = Some(
                     vault::local(&self.store.root)
                         .create_automatic(&vault::snapshot(&self.state)?, Automatic::PreChange)
-                        .context("无法备份原配置，未做更改 · Backup failed")?,
+                        .context(msgid!("Backup failed"))?,
                 );
             }
             // Revoke only after preflight and backup, before the first mutation.

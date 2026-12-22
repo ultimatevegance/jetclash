@@ -1,7 +1,8 @@
 use super::*;
 use crate::runtime::import;
 
-const DNS_PAUSED: &str = "订阅来源或 DNS 策略已变更。请在网络设置中重新确认 DNS 覆写。 · The source or DNS policy changed. Review the DNS override in Network settings.";
+const DNS_PAUSED: &str =
+    msgid!("The source or DNS policy changed. Review the DNS override in Network settings.");
 
 enum Once {
     Direct,
@@ -82,7 +83,7 @@ impl Worker {
                             .active
                             .iter()
                             .any(|(kind, _)| *kind == Kind::RetryImport),
-                        "订阅正在更新 · Already updating"
+                        msgid!("Already updating")
                     );
                     Kind::RetryImport
                 } else if request.use_proxy || request.system_proxy {
@@ -105,7 +106,7 @@ impl Worker {
                 let active = self.state.active();
                 ensure!(
                     previous.as_ref() == active && Arc::ptr_eq(&previous.yaml, &active.yaml),
-                    "订阅已更新，请重新打开编辑器 · The profile changed while editing"
+                    msgid!("The profile changed while editing")
                 );
                 let mut next = (*self.state).clone();
                 next.profile_mut(next.active)?.enhancement.rules = rules;
@@ -129,14 +130,14 @@ impl Worker {
                 }
                 ensure!(
                     Arc::ptr_eq(&old.yaml, &previous.yaml) && old == previous.as_ref(),
-                    "订阅已更新，请重新打开编辑器 · The profile changed while editing"
+                    msgid!("The profile changed while editing")
                 );
                 if let (Some(live), Some(edit)) = (&old.source, &profile.source) {
                     ensure!(
                         live.paused_interval.is_none()
                             || live.url == edit.url
                             || edit.interval == 0,
-                        "请先保存新地址，再启用自动更新。 · Save the new URL before enabling automatic updates."
+                        msgid!("Save the new URL before enabling automatic updates.")
                     );
                 }
                 retain_edit_history(&mut profile, old);
@@ -173,10 +174,7 @@ impl Worker {
             }
             Delete(id) => {
                 let mut next = (*self.state).clone();
-                ensure!(
-                    next.profiles.len() > 1,
-                    "请保留至少一份配置 · Keep at least one profile"
-                );
+                ensure!(next.profiles.len() > 1, msgid!("Keep at least one profile"));
                 let index = next
                     .profiles
                     .iter()
@@ -209,13 +207,13 @@ impl Worker {
                     !ids.is_empty()
                         && !ids.contains(&self.state.active)
                         && ids.len() < self.state.profiles.len(),
-                    "请选择非活动配置 · Select inactive profiles"
+                    msgid!("Select inactive profiles")
                 );
                 let mut next = (*self.state).clone();
                 next.profiles.retain(|p| !ids.contains(&p.id));
                 ensure!(
                     next.profiles.len() + ids.len() == self.state.profiles.len(),
-                    "选择已过期 · Selection changed"
+                    msgid!("Selection changed")
                 );
                 self.commit(next, false, true)?;
                 self.cooldown.retain(|id, _| !ids.contains(id));
@@ -255,11 +253,11 @@ impl Worker {
                             .active
                             .iter()
                             .any(|(kind, _)| matches!(kind, Kind::Update(..))),
-                    "已有订阅正在更新，请稍后重试 · Subscription update in progress"
+                    msgid!("Subscription update in progress")
                 );
                 ensure!(
                     self.state.profiles.iter().any(|p| p.source.is_some()),
-                    "没有远程订阅 · No remote profiles"
+                    msgid!("No remote profiles")
                 );
                 self.batch = Some(Batch {
                     ticket,
@@ -295,14 +293,8 @@ impl Worker {
                 self.commit(next, apply, false)?;
             }
             ConnectChain { id, hops, group } => {
-                ensure!(
-                    id == self.state.active,
-                    "请先启用配置 · Profile is not active"
-                );
-                ensure!(
-                    hops.len() >= 2,
-                    "代理链至少需要两个节点 · At least two hops required"
-                );
+                ensure!(id == self.state.active, msgid!("Profile is not active"));
+                ensure!(hops.len() >= 2, msgid!("At least two hops required"));
                 let exit = hops.last().context("Missing exit")?.clone();
                 let api = self.runtime.api()?.clone();
                 let target = || -> Result<Group> {
@@ -310,11 +302,11 @@ impl Worker {
                         .proxies()?
                         .into_iter()
                         .find(|g| g.name == group)
-                        .context("代理组不存在 · Unknown group")?;
-                    ensure!(current.selectable, "该组不能手动选择 · Automatic group");
+                        .context(msgid!("Unknown group"))?;
+                    ensure!(current.selectable, msgid!("Automatic group"));
                     ensure!(
                         current.nodes.iter().any(|n| n.name == exit),
-                        "出口不在此代理组 · Exit unavailable in group"
+                        msgid!("Exit unavailable in group")
                     );
                     Ok(current)
                 };
@@ -329,7 +321,7 @@ impl Worker {
                     let live = target()?;
                     ensure!(
                         live.now == exit && (live.pinned || is_selector(&live)),
-                        "代理链出口未生效 · Chain exit selection failed"
+                        msgid!("Chain exit selection failed")
                     );
                     Ok(())
                 })?;
@@ -348,18 +340,28 @@ impl Worker {
                 let yaml = self.runtime.preview(&self.state, p)?;
                 self.emit(Event::Yaml(p.name.clone(), yaml));
             }
+            ScriptLogs(id) => {
+                let logs = crate::runtime::config::script_logs(&self.state, self.profile(id)?)?;
+                let body = if logs.is_empty() {
+                    msgid!("No script output.").into()
+                } else {
+                    logs.into_iter()
+                        .map(|entry| format!("[{}:{}] {}", entry.scope, entry.level, entry.message))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                self.emit(Event::Detail(msgid!("Script output").into(), body));
+            }
             Validate(id) => {
                 self.runtime.validate(&self.state, self.profile(id)?)?;
-                self.emit(Event::Notice(
-                    "Mihomo 配置校验通过 · Configuration valid".into(),
-                ));
+                self.emit(Event::Notice(msgid!("Configuration valid").into()));
             }
             Export(id, path) => {
                 let content = self.profile(id)?.yaml.clone();
                 return self.submit(ticket, Kind::Read, move || {
                     crate::data::atomic_write(&path, content.as_bytes())?;
                     Ok(Output::Event(Event::Notice(
-                        "已导出配置 · Profile exported".into(),
+                        msgid!("Profile exported").into(),
                     )))
                 });
             }
@@ -368,7 +370,7 @@ impl Worker {
                 let status = self.runtime.status();
                 ensure!(
                     !status.tun && !status.tun_unknown,
-                    "还原备份前请先关闭 TUN。 · Turn off TUN before restoring a backup."
+                    msgid!("Turn off TUN before restoring a backup.")
                 );
                 ensure!(
                     !state.network.tun
@@ -378,7 +380,7 @@ impl Worker {
                 );
                 ensure!(
                     !self.runtime.status().system,
-                    "请先关闭系统代理 · Disable system proxy before restoring"
+                    msgid!("Disable system proxy before restoring")
                 );
                 // Rebind at approval: the local credential can have changed
                 // while an asynchronous restore preview was open.
@@ -392,7 +394,7 @@ impl Worker {
                 self.retry = None;
                 self.cooldown.clear();
                 self.emit(Event::Notice(
-                    "已恢复配置，并在本地备份原数据 · Restored, previous state backed up".into(),
+                    msgid!("Restored, previous state backed up").into(),
                 ));
             }
             _ => bail!("Unexpected profile operation"),
@@ -402,7 +404,7 @@ impl Worker {
     fn require_current(&self, snapshot: &Arc<State>) -> Result<()> {
         ensure!(
             Arc::ptr_eq(snapshot, &self.state),
-            "配置已变更，请重试 · Profiles changed, try again"
+            msgid!("Profiles changed, try again")
         );
         Ok(())
     }
@@ -427,7 +429,7 @@ impl Worker {
                     .iter()
                     .filter_map(|p| p.source.as_ref())
                     .any(|s| s.url == src.url),
-                "此订阅已存在，可直接更新 · Subscription already exists"
+                msgid!("Subscription already exists")
             );
         }
         // A legacy global override belongs to the existing profiles. An
@@ -443,7 +445,7 @@ impl Worker {
         }
         next.profiles.push(profile);
         self.commit(next, activate, false)?;
-        self.emit(Event::Notice("配置已导入 · Profile imported".into()));
+        self.emit(Event::Notice(msgid!("Profile imported").into()));
         Ok(())
     }
     fn updating(&self, id: Uuid) -> bool {
@@ -458,10 +460,7 @@ impl Worker {
         self.transfers.store(true, Ordering::Release);
         self.transfers = Arc::new(AtomicBool::new(false));
         if let Some(batch) = self.batch.take() {
-            self.done(
-                batch.ticket,
-                Err(anyhow!("已取消批量更新 · Batch cancelled")),
-            );
+            self.done(batch.ticket, Err(anyhow!(msgid!("Batch cancelled"))));
         }
     }
     pub(super) fn complete_batch_item(&mut self, kind: Kind, success: bool) -> bool {
@@ -499,10 +498,7 @@ impl Worker {
                 let result = if batch.failed == 0 {
                     Ok(())
                 } else {
-                    Err(anyhow!(
-                        "{} 个订阅更新失败 · Some updates failed",
-                        batch.failed
-                    ))
+                    Err(anyhow!("{} profile updates failed", batch.failed))
                 };
                 self.done(batch.ticket, result);
                 return;
@@ -524,24 +520,18 @@ impl Worker {
         self.batch = Some(batch);
     }
     fn update_profile(&mut self, ticket: u64, id: Uuid, once: Option<Once>) -> Result<Dispatch> {
-        ensure!(
-            self.batch.is_none(),
-            "正在批量更新 · Update all in progress"
-        );
+        ensure!(self.batch.is_none(), msgid!("Update all in progress"));
         let profile = self.profile(id)?.clone();
-        ensure!(!self.updating(id), "订阅正在更新 · Already updating");
+        ensure!(!self.updating(id), msgid!("Already updating"));
         // Keep the unmodified source for refresh's stale-result check.
-        let mut source = profile
-            .source
-            .clone()
-            .context("本地配置无需更新 · No remote source")?;
+        let mut source = profile.source.clone().context(msgid!("No remote source"))?;
         let port = self.port();
         let mut verify = None;
         if let Some(route) = once {
             if let Once::Mihomo(expected) = route {
                 ensure!(
                     expected != 0 && port == Some(expected),
-                    "请先启动 Mihomo · Start Mihomo first"
+                    msgid!("Start Mihomo first")
                 );
                 verify = Some((self.runtime.api()?.clone(), expected));
             }
@@ -557,7 +547,7 @@ impl Worker {
                 if let Some((api, expected)) = verify {
                     ensure!(
                         api.config()?.mixed_port == expected,
-                        "Mihomo 端口已变更 · Mihomo port changed"
+                        msgid!("Mihomo port changed")
                     );
                 }
                 let data = import::download_cancellable(&source, port, cancelled)?;
@@ -665,7 +655,7 @@ impl Worker {
     fn backup(&mut self, ticket: u64, cloud: bool, action: Backup) -> Result<Dispatch> {
         ensure!(
             self.backup_activity == BackupActivity::Idle,
-            "正在处理备份 · Backup operation in progress"
+            msgid!("Backup operation in progress")
         );
         let root = self.store.root.clone();
         let state = self.state.clone();
@@ -710,9 +700,7 @@ impl Worker {
             }
             vault::Response::Entries(entries) => self.emit(Event::Backups { cloud, entries }),
             vault::Response::Preview(next, warnings) => self.emit(Event::Restore(next, warnings)),
-            vault::Response::Exported => {
-                self.emit(Event::Notice("备份已导出 · Backup exported".into()))
-            }
+            vault::Response::Exported => self.emit(Event::Notice(msgid!("Backup exported").into())),
         }
     }
 }
@@ -1526,6 +1514,33 @@ mod tests {
         retain_edit_history(&mut stale, &replacement);
         assert_eq!(stale.last_refresh(), None);
         assert_eq!(usage(&stale), None);
+        Ok(())
+    }
+
+    #[test]
+    fn script_logs_command_emits_empty_and_formatted_detail_events() -> Result<()> {
+        let mut q = Queue::new(true)?;
+        q.worker.handle(1, Command::ScriptLogs(q.id))?;
+        match q.events.try_recv()? {
+            Event::Detail(title, body) => {
+                assert_eq!(title, "Script output");
+                assert_eq!(body, "No script output.");
+            }
+            _ => anyhow::bail!("expected Event::Detail"),
+        }
+        let state = Arc::make_mut(&mut q.worker.state);
+        state.global.script = "function main(config) { console.info('g1'); return config; }".into();
+        state.profile_mut(q.id)?.enhancement.script =
+            "function main(config) { console.error('p1'); return config; }".into();
+        q.worker.handle(2, Command::ScriptLogs(q.id))?;
+        match q.events.try_recv()? {
+            Event::Detail(title, body) => {
+                assert_eq!(title, "Script output");
+                assert_eq!(body, "[global:info] g1\n[profile:error] p1");
+            }
+            _ => anyhow::bail!("expected Event::Detail"),
+        }
+        assert!(q.jobs.is_empty());
         Ok(())
     }
 }

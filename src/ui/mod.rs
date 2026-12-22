@@ -18,6 +18,7 @@ mod structured;
 mod tests;
 pub(crate) mod theme;
 mod tun;
+mod uwp;
 
 use gpui::{prelude::*, *};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
@@ -98,6 +99,7 @@ pub struct JetClash {
     chain_editor: Option<chain::ChainEditor>,
     structured_editor: Option<structured::Editor>,
     share: Option<share::Share>,
+    uwp: Option<uwp::Uwp>,
     glass: Entity<SliderState>,
     preview_glass: Option<u8>,
     material: WindowBackgroundAppearance,
@@ -128,7 +130,7 @@ impl JetClash {
         } = session;
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        let search = cx.new(|cx| InputState::new(w, cx).placeholder(t("搜索", "Search")));
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder(t("Search")));
         let glass = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -257,6 +259,7 @@ impl JetClash {
             chain_editor: None,
             structured_editor: None,
             share: None,
+            uwp: None,
             glass,
             preview_glass: None,
             notice: None,
@@ -287,6 +290,7 @@ impl JetClash {
             || self.chain_editor.is_some()
             || self.share.is_some()
             || self.structured_editor.is_some()
+            || self.uwp.is_some()
     }
 
     fn display_preferences(&self) -> &Preferences {
@@ -328,7 +332,7 @@ impl JetClash {
     fn refresh_language(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         shell::menus(cx);
         self.search
-            .update(cx, |s, cx| s.set_placeholder(t("搜索", "Search"), w, cx));
+            .update(cx, |s, cx| s.set_placeholder(t("Search"), w, cx));
         self.revision = self.revision.wrapping_add(1);
         cx.notify();
     }
@@ -495,18 +499,14 @@ impl JetClash {
         if driven() {
             // The native automation process has no reason to touch a user's
             // pasteboard. Its disposable toast doubles as an in-memory sink.
-            self.notify(t("已复制到剪贴板", "Copied to clipboard").into(), false, cx);
+            self.notify(t("Copied to clipboard").into(), false, cx);
             if let Some(notice) = &mut self.notice {
                 notice.copied = Some(value);
             }
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(value));
-        self.notify(
-            t("已复制到剪贴板", "Copied to clipboard").to_string(),
-            false,
-            cx,
-        );
+        self.notify(t("Copied to clipboard").to_string(), false, cx);
     }
     fn notify(&mut self, value: String, error: bool, cx: &mut Context<Self>) {
         let kind = if error {
@@ -636,7 +636,7 @@ impl JetClash {
                 self.core_available = Some(tag.clone());
                 if !self.suspended && !self.modal() {
                     self.notify(
-                        format!("Mihomo {tag} · {}", t("发现新版本", "Update available")),
+                        format!("Mihomo {tag} · {}", t("Update available")),
                         false,
                         cx,
                     );
@@ -653,11 +653,7 @@ impl JetClash {
             }
             Event::CoreSelected(tag) => {
                 self.core_available = None;
-                self.notify(
-                    format!("Mihomo {tag} · {}", t("已切换内核", "Core switched")),
-                    false,
-                    cx,
-                );
+                self.notify(format!("Mihomo {tag} · {}", t("Core switched")), false, cx);
             }
             Event::CoreProgress(ticket) => {
                 return self
@@ -772,10 +768,17 @@ impl JetClash {
                     .map(|i| format!("{}\n{}", i.name, i.addresses.join("  ·  ")))
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                self.show_text(t("网络接口", "Network interfaces").into(), text, w, cx);
+                self.show_text(t("Network interfaces").into(), text, w, cx);
             }
             Event::TunService(action, status) => self.tun_service.record(action, status),
-            Event::Detail(title, body) => self.show_text(localized(&title), body, w, cx),
+            Event::Detail(title, body) => {
+                let body = if body == "No script output." {
+                    localized(&body)
+                } else {
+                    body
+                };
+                self.show_text(localized(&title), body, w, cx);
+            }
             Event::Yaml(title, body) => self.show_text(title, body, w, cx),
             Event::Dashboard(url) => cx.open_url(&url),
             Event::Backups { cloud, entries } => self.backups[usize::from(cloud)] = entries,
@@ -792,13 +795,12 @@ impl JetClash {
                     state.profiles.len(),
                     profiles::display_name(state.active()),
                     t(
-                        "替换当前设置和订阅前，将自动创建一份本地备份。请仅恢复可信来源的备份。",
                         "Your current profiles and settings will be backed up locally before replacement. Only restore trusted backups."
                     ),
                     localized(&warnings.join("\n"))
                 );
                 self.confirm(
-                    t("恢复备份？", "Restore backup?").into(),
+                    t("Restore backup?").into(),
                     desc,
                     Command::Restore(state),
                     w,
@@ -831,7 +833,7 @@ impl JetClash {
                 self.finish_providers(ticket, &outcome, cx);
                 let refreshed = self.refresh_tickets.remove(&ticket);
                 if refreshed.is_some() && outcome.is_ok() {
-                    self.notify(t("订阅已刷新", "Subscriptions refreshed").into(), false, cx);
+                    self.notify(t("Subscriptions refreshed").into(), false, cx);
                 }
                 let probe = self.probes.remove(&ticket);
                 if let Some(Probe::Via(path, test)) = &probe {

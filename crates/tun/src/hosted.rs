@@ -27,11 +27,10 @@ use std::{
 use uuid::Uuid;
 use wire::{Call, Channel, Operation, Reply, Request};
 
-const LOST: &str = "TUN 服务连接已中断。 · TUN service disconnected.";
-const REFUSED: &str = "服务无法启动内置内核。请检查安装和配置。 · Check the service installation and core configuration.";
-const UNVERIFIED: &str =
-    "无法确认 TUN 网卡、路由或 DNS。 · Could not verify the TUN device, routes or DNS.";
-const UNCONFIRMED: &str = "未收到 TUN 清理确认。 · No TUN cleanup receipt.";
+const LOST: &str = msgid!("TUN service disconnected.");
+const REFUSED: &str = msgid!("Check the service installation and core configuration.");
+const UNVERIFIED: &str = msgid!("Could not verify the TUN device, routes or DNS.");
+const UNCONFIRMED: &str = msgid!("No TUN cleanup receipt.");
 const START: Duration = Duration::from_secs(20);
 const CHANGE: Duration = Duration::from_secs(15);
 const CHECK: Duration = Duration::from_secs(5);

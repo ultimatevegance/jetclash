@@ -27,11 +27,10 @@ use ureq::http::{Response, StatusCode, header};
 
 const LIMIT: usize = 16 << 20;
 const MAX_ENTRIES: usize = 500_000;
-const INVALID: &str = "规则集格式无效，已取消导入 · Invalid rule set. Import cancelled.";
-const TOO_LARGE: &str = "规则集超过大小或条数限制 · Rule set exceeds the size or entry limit";
-const UNAVAILABLE: &str =
-    "无法下载规则集，请检查下载路径 · Cannot download the rule set. Check the download route.";
-const CANCELLED: &str = "操作已取消 · Cancelled";
+const INVALID: &str = msgid!("Invalid rule set. Import cancelled.");
+const TOO_LARGE: &str = msgid!("Rule set exceeds the size or entry limit");
+const UNAVAILABLE: &str = msgid!("Cannot download the rule set. Check the download route.");
+const CANCELLED: &str = msgid!("Cancelled");
 pub(crate) const DIRECTORY: &str = "jetclash-rules";
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -122,7 +121,7 @@ impl TryFrom<Stored> for Snapshot {
         ensure!(raw.body.len() <= LIMIT, TOO_LARGE);
         ensure!(
             raw.sha256 == jetclash_updates::digest(raw.body.as_bytes()),
-            "本地规则集校验失败 · Rule set checksum mismatch"
+            msgid!("Rule set checksum mismatch")
         );
         Self::validated(raw)
     }
@@ -345,7 +344,7 @@ pub(crate) fn validate(storage: &[Binding]) -> Result<()> {
         storage
             .iter()
             .all(|row| ids.insert(row.source().id) && valid_target(&row.target)),
-        "规则集重复或策略无效 · Duplicate rule set or invalid policy"
+        msgid!("Duplicate rule set or invalid policy")
     );
     Ok(())
 }
@@ -436,7 +435,7 @@ impl Approval {
                     .and_then(Value::as_str)
                     == Some(expected)
             }) && self.digest == jetclash_updates::digest(&serde_json::to_vec(&base)?),
-            "设置已更改，请重新确认 · State changed; confirm again"
+            msgid!("State changed; confirm again")
         );
         Ok(())
     }
@@ -507,7 +506,7 @@ pub(crate) fn inject(map: &mut Map<String, Value>, bindings: &[Binding]) -> Resu
     if let Some(providers) = map.get("rule-providers").and_then(Value::as_object) {
         ensure!(
             !providers.keys().any(|name| managed(name)),
-            "规则库和配置中的规则集重名 · Rule library provider name conflict"
+            msgid!("Rule library provider name conflict")
         );
     }
     if !bindings.iter().any(|b| b.enabled) {
@@ -526,7 +525,7 @@ pub(crate) fn inject(map: &mut Map<String, Value>, bindings: &[Binding]) -> Resu
                     .is_some_and(|groups| groups
                         .iter()
                         .any(|g| g["name"].as_str() == Some(target))),
-            "规则库绑定的代理组不存在，请重新选择 · The rule library policy group is missing. Choose another group."
+            msgid!("The rule library policy group is missing. Choose another group.")
         );
         let source = binding.source();
         let provider = binding.snapshot.provider();
@@ -537,7 +536,7 @@ pub(crate) fn inject(map: &mut Map<String, Value>, bindings: &[Binding]) -> Resu
             .context(INVALID)?;
         ensure!(
             !providers.contains_key(&source.provider()),
-            "规则库和配置中的规则集重名 · Rule library provider name conflict"
+            msgid!("Rule library provider name conflict")
         );
         providers.insert(
             provider,
@@ -603,7 +602,7 @@ fn managed_route(line: &str) -> Option<(&str, &str)> {
     })
 }
 
-const INCOMPLETE: &str = "内核未完整载入规则集 · The core did not load every rule";
+const INCOMPLETE: &str = msgid!("The core did not load every rule");
 
 #[derive(Clone, Default)]
 pub(crate) struct RulePlan {

@@ -99,9 +99,9 @@ impl Level {
         target.index = index;
         let forward = index > self.index;
         let (id, label) = if forward {
-            ("quick-member-next", t("下一级代理组", "Child group"))
+            ("quick-member-next", t("Child group"))
         } else {
-            ("quick-member-back", t("上一级代理组", "Parent group"))
+            ("quick-member-back", t("Parent group"))
         };
         let glyph = if forward != i18n::rtl() {
             Icon::Right
@@ -135,12 +135,7 @@ impl JetClash {
         let i = level.index;
         let group = chain.get(i)?;
         let caption = format!("{}/{} · {}", i + 1, chain.len(), group.name);
-        let detail = format!(
-            "{} · {}: {}",
-            group.name,
-            t("当前成员", "Current member"),
-            group.now
-        );
+        let detail = format!("{} · {}: {}", group.name, t("Current member"), group.now);
         let content = tile_text(caption, &group.now, short, p);
         let mut body = row()
             .size_full()
@@ -153,7 +148,7 @@ impl JetClash {
             body = body.child(
                 p.hit(
                     "quick-member-switch",
-                    format!("{} · {detail}", t("切换节点", "Switch proxy")),
+                    format!("{} · {detail}", t("Switch proxy")),
                 )
                 .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
                 .flex_1()
@@ -183,16 +178,12 @@ impl JetClash {
             card(p).flex_1().h_full().child(
                 body.when(i + 1 < chain.len(), |s| s.child(level.step(i + 1, p, cx)))
                     .child(
-                        tool(
-                            "quick-member-close",
-                            t("关闭层级视图", "Close group view"),
-                            Icon::X,
-                            p,
-                        )
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.home.level = None;
-                            cx.notify();
-                        })),
+                        tool("quick-member-close", t("Close group view"), Icon::X, p).on_click(
+                            cx.listener(|app, _, _, cx| {
+                                app.home.level = None;
+                                cx.notify();
+                            }),
+                        ),
                     ),
             ),
         )

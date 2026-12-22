@@ -25,7 +25,7 @@ fn delay_jobs(
                 });
             }
         }
-        ensure!(requested.is_empty(), "该节点已不可用 · Node unavailable");
+        ensure!(requested.is_empty(), msgid!("Node unavailable"));
     } else {
         // One scheduled request per distinct (node, URL), even when many
         // selectors share a default. Invalid groups never inherit by accident.
@@ -54,7 +54,7 @@ fn delay_jobs(
             jobs[index].groups.push(group.name.as_str().into());
         }
     }
-    ensure!(!jobs.is_empty(), "无可测节点 · No proxies to test");
+    ensure!(!jobs.is_empty(), msgid!("No proxies to test"));
     Ok(jobs)
 }
 
@@ -110,10 +110,7 @@ impl Worker {
             if ticket == 0 {
                 continue;
             }
-            self.done(
-                ticket,
-                Err(anyhow!("路由已改变 · Provider update cancelled")),
-            );
+            self.done(ticket, Err(anyhow!(msgid!("Provider update cancelled"))));
         }
         self.route = Arc::new(AtomicBool::new(false));
         self.failures = 0;
@@ -130,9 +127,7 @@ impl Worker {
     pub(super) fn unexpected_exit(&mut self, current: &CoreStatus) {
         self.discard_runtime();
         if self.last_status.system {
-            self.emit(Event::Notice(
-                "内核异常退出，请手动确认系统代理设置 · Check system proxy settings".into(),
-            ));
+            self.emit(Event::Notice(msgid!("Check system proxy settings").into()));
         }
         // A crashed tunnel needs a new explicit request. Do not reinterpret
         // a missing adapter report or an active lease as an ordinary crash.
@@ -248,8 +243,8 @@ impl Worker {
             .groups
             .iter()
             .find(|g| g.name == group)
-            .context("代理组不存在，请刷新 · Unknown group")?;
-        ensure!(current.selectable, "该组不能手动选择 · Automatic group");
+            .context(msgid!("Unknown group"))?;
+        ensure!(current.selectable, msgid!("Automatic group"));
         let mut next = (*self.state).clone();
         let profile = next.profile_mut(next.active)?;
         if let Some(name) = &node {
@@ -258,7 +253,7 @@ impl Worker {
                     .nodes
                     .iter()
                     .any(|n| n.name == *name && !n.kind.is_empty()),
-                "该节点已不可用 · Node unavailable"
+                msgid!("Node unavailable")
             );
             profile.selected.insert(group.clone(), name.clone());
         } else {
@@ -341,7 +336,7 @@ impl Worker {
     ) -> Result<Dispatch> {
         ensure!(
             !self.active.contains(&(Kind::Delays, self.generation)),
-            "正在测速 · Test already running"
+            msgid!("Test already running")
         );
         let api = self.runtime.api()?.clone();
         let work = Arc::new(delay_jobs(&self.state, &self.groups, manual)?);
@@ -413,7 +408,7 @@ impl Worker {
         {
             records.push(Record::new(
                 Level::Warning,
-                "无法保存本地日志 · Log storage unavailable",
+                msgid!("Log storage unavailable"),
             ));
         }
         self.emit(Event::Logs(records));
@@ -423,7 +418,7 @@ impl Worker {
             .retain(|t| t.elapsed() < Duration::from_secs(90));
         if self.crashes.len() >= 3 {
             self.emit(Event::Error(
-                "内核多次退出，已停止自动重试 · Repeated exits, auto-restart paused".into(),
+                msgid!("Repeated exits, auto-restart paused").into(),
             ));
             return;
         }
@@ -463,7 +458,7 @@ impl Worker {
             }
             match self.start() {
                 Ok(()) => {
-                    self.emit(Event::Notice("Mihomo 已恢复运行 · Core restarted".into()));
+                    self.emit(Event::Notice(msgid!("Core restarted").into()));
                 }
                 Err(err) => {
                     self.done(0, Err(err));
@@ -498,7 +493,7 @@ impl Worker {
         if status.system && guard > 0 && self.last_guard.elapsed().as_secs() >= guard {
             self.last_guard = Instant::now();
             match self.runtime.guard() {
-                Ok(true) => self.emit(Event::Notice("已修复系统代理设置 · Proxy restored".into())),
+                Ok(true) => self.emit(Event::Notice(msgid!("Proxy restored").into())),
                 Ok(false) => {}
                 Err(e) => self.done(0, Err(e)),
             }

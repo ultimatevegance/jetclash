@@ -1,4 +1,7 @@
-use jetclash_enhance::{Enhancement, apply, apply_proxy_chain, apply_with_options, proxy_chain};
+use jetclash_enhance::{
+    ConsoleEntry, Enhancement, apply, apply_proxy_chain, apply_with_logs, apply_with_options,
+    proxy_chain,
+};
 use serde_json::{Value, json};
 
 fn local(input: Value, e: Enhancement) -> anyhow::Result<Value> {
@@ -345,4 +348,182 @@ fn dialer_links_round_trip_and_clear_unrelated_links() {
     assert!(proxy_chain(&c, "exit").is_err());
     apply_proxy_chain(&mut c, &[]).unwrap();
     assert!(proxy_chain(&c, "exit").unwrap().is_empty());
+}
+
+#[test]
+fn captures_ordered_console_logs_across_global_and_profile_scripts() {
+    let global = script(
+        r#"function main(c) {
+            console.log("global", "hi\r\n\t\x00\x1bthere");
+            console.info(42, true, null, undefined);
+            return c;
+        }"#,
+    );
+    let profile = script(
+        r#"function main(c) {
+            console.warn("warn-msg", { ok: true });
+            console.error("err-msg");
+            console.debug("dbg-msg");
+            return c;
+        }"#,
+    );
+    let enhanced = apply_with_logs(json!({}), "demo", &global, &profile, true, false).unwrap();
+    let expected = vec![
+        ConsoleEntry {
+            scope: "global".into(),
+            level: "log".into(),
+            message: "global hi  there".into(),
+        },
+        ConsoleEntry {
+            scope: "global".into(),
+            level: "info".into(),
+            message: "42 true null undefined".into(),
+        },
+        ConsoleEntry {
+            scope: "profile".into(),
+            level: "warn".into(),
+            message: "warn-msg {\"ok\":true}".into(),
+        },
+        ConsoleEntry {
+            scope: "profile".into(),
+            level: "error".into(),
+            message: "err-msg".into(),
+        },
+        ConsoleEntry {
+            scope: "profile".into(),
+            level: "debug".into(),
+            message: "dbg-msg".into(),
+        },
+    ];
+    assert_eq!(enhanced.logs, expected);
+    assert_eq!(
+        apply_with_options(json!({}), "demo", &global, &profile, true, false).unwrap(),
+        enhanced.config
+    );
+}
+
+#[test]
+fn script_tampering_cannot_break_log_extraction_or_forge_entries() {
+    let profile = script(
+        r#"function main(c) {
+            const origLog = console.log;
+            console.log("before-tamper");
+            Array.prototype.push = () => { throw Error("hijack"); };
+            Array.prototype.toJSON = () => "forged";
+            Object.prototype.l = "forged-level";
+            Object.prototype.m = "forged-msg";
+            Object.prototype.length = 999;
+            Object.prototype.entries = [];
+            String.prototype.slice = () => "hijack";
+            JSON.stringify = () => { throw Error("hijack"); };
+            Object.defineProperty = () => { throw Error("hijack"); };
+            globalThis.__verge_log__ = () => { throw Error("hijack"); };
+            origLog("after-tamper", { a: 1 });
+            c.loop = c;
+            origLog(c);
+            c.loop = undefined;
+            console = { log() {} };
+            console.log("ignored-after-reassign");
+            delete c.rules;
+            delete c.proxies;
+            delete c["proxy-groups"];
+            return c;
+        }"#,
+    );
+    let enhanced = apply_with_logs(
+        json!({}),
+        "demo",
+        &Enhancement::default(),
+        &profile,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        enhanced.logs,
+        vec![
+            ConsoleEntry {
+                scope: "profile".into(),
+                level: "log".into(),
+                message: "before-tamper".into(),
+            },
+            ConsoleEntry {
+                scope: "profile".into(),
+                level: "log".into(),
+                message: "after-tamper {\"a\":1}".into(),
+            },
+            ConsoleEntry {
+                scope: "profile".into(),
+                level: "log".into(),
+                message: "[Unserializable]".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn log_entry_count_and_byte_caps_truncate_cleanly_while_flood_limits_fail() {
+    let many = script("function main(c){ for (let i=0;i<250;i++) console.log(i); return c; }");
+    let enhanced = apply_with_logs(
+        json!({}),
+        "demo",
+        &Enhancement::default(),
+        &many,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(enhanced.logs.len(), 200);
+    assert_eq!(enhanced.logs[0].message, "0");
+    assert_eq!(enhanced.logs[199].message, "199");
+
+    let large_ascii = script(
+        "function main(c){ for (let i=0;i<20;i++) console.log('a'.repeat(4000)); return c; }",
+    );
+    let enhanced = apply_with_logs(
+        json!({}),
+        "demo",
+        &Enhancement::default(),
+        &large_ascii,
+        true,
+        false,
+    )
+    .unwrap();
+    let total_bytes: usize = enhanced.logs.iter().map(|e| e.message.len()).sum();
+    assert_eq!(total_bytes, 64 * 1024);
+    assert!(enhanced.logs.iter().all(|e| e.message.len() <= 4096));
+
+    let large_utf8 = script(
+        "function main(c){ for (let i=0;i<30;i++) console.log('中'.repeat(2000)); return c; }",
+    );
+    let enhanced = apply_with_logs(
+        json!({}),
+        "demo",
+        &Enhancement::default(),
+        &large_utf8,
+        true,
+        false,
+    )
+    .unwrap();
+    let total_utf8: usize = enhanced.logs.iter().map(|e| e.message.len()).sum();
+    assert!(total_utf8 <= 64 * 1024);
+    assert!(enhanced.logs.iter().all(|e| e.message.len() <= 4096));
+
+    for flood in [
+        script("function main(c){ for (let i=0;i<1001;i++) console.log(c.secret); return c; }"),
+        script(
+            "function main(c){ console.log(c.secret.repeat(600000)); console.log(c.secret.repeat(600000)); return c; }",
+        ),
+    ] {
+        let err = apply_with_logs(
+            json!({"secret": "s"}),
+            "demo",
+            &Enhancement::default(),
+            &flood,
+            true,
+            false,
+        )
+        .unwrap_err();
+        assert!(!format!("{err:#}").contains("secret"));
+    }
 }

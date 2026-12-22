@@ -28,9 +28,9 @@ enum Choice {
 impl Choice {
     fn label(self) -> &'static str {
         match self {
-            Self::Auto => t("自动", "Auto"),
-            Self::Direct => t("直连", "Direct"),
-            Self::System => t("跟随系统", "System"),
+            Self::Auto => t("Auto"),
+            Self::Direct => t("Direct"),
+            Self::System => t("System"),
             Self::Mihomo => "Mihomo",
         }
     }
@@ -47,9 +47,9 @@ enum Tab {
 impl Tab {
     fn label(self) -> &'static str {
         match self {
-            Self::Media => t("媒体解锁", "Media unlock"),
-            Self::Sites => t("站点延迟", "Sites"),
-            Self::History => t("历史记录", "History"),
+            Self::Media => t("Media unlock"),
+            Self::Sites => t("Sites"),
+            Self::History => t("History"),
         }
     }
 }
@@ -69,13 +69,11 @@ impl Outcome {
             Self::Site(ms) => (format!("{ms} ms"), p.green),
             Self::Media(check) => {
                 let (label, color) = match check.status.as_str() {
-                    "ok" if check.detail == "Region check only" => {
-                        (t("区域可用", "Region OK"), p.green)
-                    }
-                    "ok" => (t("可用", "Available"), p.green),
-                    "limited" => (t("受限", "Limited"), p.amber),
-                    "blocked" => (t("不可用", "Blocked"), p.red),
-                    _ => (t("错误", "Error"), p.red),
+                    "ok" if check.detail == "Region check only" => (t("Region OK"), p.green),
+                    "ok" => (t("Available"), p.green),
+                    "limited" => (t("Limited"), p.amber),
+                    "blocked" => (t("Blocked"), p.red),
+                    _ => (t("Error"), p.red),
                 };
                 if check.region.is_empty() {
                     (label.into(), color)
@@ -83,7 +81,7 @@ impl Outcome {
                     (format!("{} · {label}", check.region), color)
                 }
             }
-            Self::Failed(_) | Self::Rejected(_) => (t("失败", "Failed").into(), p.red),
+            Self::Failed(_) | Self::Rejected(_) => (t("Failed").into(), p.red),
         }
     }
 
@@ -92,11 +90,7 @@ impl Outcome {
             Self::Address(ip) => address_detail(ip),
             Self::Media(check) => check.detail.clone(),
             Self::Failed(error) | Self::Rejected(error) => localized(error),
-            Self::Site(_) => t(
-                "GET 响应头 · 不跟随重定向",
-                "GET response headers · No redirects",
-            )
-            .into(),
+            Self::Site(_) => t("GET response headers · No redirects").into(),
         }
     }
 }
@@ -133,26 +127,22 @@ fn address_detail(ip: &IpInfo) -> String {
         (None, name) => lines.push(format!("AS · {name}")),
     }
     if !ip.organization.is_empty() && ip.organization != ip.asn_organization {
-        lines.push(format!(
-            "{} · {}",
-            t("组织", "Organization"),
-            ip.organization
-        ));
+        lines.push(format!("{} · {}", t("Organization"), ip.organization));
     }
     if !ip.isp.is_empty() && ip.isp != ip.organization && ip.isp != ip.asn_organization {
         lines.push(format!("ISP · {}", ip.isp));
     }
     if let Some(latitude) = ip.latitude {
-        lines.push(format!("{} · {latitude}°", t("纬度", "Latitude")));
+        lines.push(format!("{} · {latitude}°", t("Latitude")));
     }
     if let Some(longitude) = ip.longitude {
-        lines.push(format!("{} · {longitude}°", t("经度", "Longitude")));
+        lines.push(format!("{} · {longitude}°", t("Longitude")));
     }
     if !ip.timezone.is_empty() {
-        lines.push(format!("{} · {}", t("时区", "Time zone"), ip.timezone));
+        lines.push(format!("{} · {}", t("Time zone"), ip.timezone));
     }
     if !ip.provider.is_empty() {
-        lines.push(format!("{} · {}", t("来源", "Source"), ip.provider));
+        lines.push(format!("{} · {}", t("Source"), ip.provider));
     }
     lines.retain(|s| !s.is_empty());
     lines.join("\n")
@@ -171,11 +161,7 @@ struct Reading {
 impl Reading {
     fn path(&self) -> String {
         if matches!(self.result, Outcome::Rejected(_)) {
-            return format!(
-                "{} · {}",
-                choice(self.path).label(),
-                t("路径未确认", "Route unconfirmed")
-            );
+            return format!("{} · {}", choice(self.path).label(), t("Route unconfirmed"));
         }
         route(self.path)
     }
@@ -197,20 +183,16 @@ fn route(path: TestPath) -> String {
             format!("{} · {}", Choice::Auto.label(), route(resolved))
         }
         TestPath::Mihomo(Some(port)) => format!("Mihomo · HTTP 127.0.0.1:{port}"),
-        TestPath::Mihomo(None) => t("请先启动内核", "Start Mihomo first").into(),
-        TestPath::Direct => t("直连 · 不使用系统代理", "Direct · System proxy bypassed").into(),
-        TestPath::System => t(
-            "系统代理 · 手动 HTTP/HTTPS",
-            "System proxy · Manual HTTP/HTTPS",
-        )
-        .into(),
+        TestPath::Mihomo(None) => t("Start Mihomo first").into(),
+        TestPath::Direct => t("Direct · System proxy bypassed").into(),
+        TestPath::System => t("System proxy · Manual HTTP/HTTPS").into(),
     }
 }
 
 fn service_name(name: &str) -> &str {
     match name {
-        "哔哩哔哩大陆" => t("哔哩哔哩大陆", "Bilibili · Mainland China"),
-        "哔哩哔哩港澳台" => t("哔哩哔哩港澳台", "Bilibili · HK, MO, TW"),
+        "Bilibili · Mainland China" => t("Bilibili · Mainland China"),
+        "Bilibili · HK, MO, TW" => t("Bilibili · HK, MO, TW"),
         _ => name,
     }
 }
@@ -411,21 +393,17 @@ impl JetClash {
         }
         let route_bar = flow().gap(px(8.)).flex_shrink_0()
             .child(icon(Icon::Branch, 16., p.dim))
-            .child(text(t("下次测试路径", "Next test via"), 14., p.muted).max_w(px(170.)).truncate())
+            .child(text(t("Next test via"), 14., p.muted).max_w(px(170.)).truncate())
             .child(strong(route(path), 14., p.ink).min_w_0().flex_1().truncate())
-            .child(tool("test-route", t("路径说明", "Route details"), Icon::Info, p)
+            .child(tool("test-route", t("Route details"), Icon::Info, p)
                 .on_click(cx.listener(move |this, _, w, cx| {
                     let body = match selected {
-                        Choice::Auto => t("内核运行时使用 Mihomo，否则直连。",
-                            "Auto uses Mihomo when running and connects directly otherwise."),
-                        Choice::Direct => t("忽略系统和环境代理。VPN 或系统路由仍可能影响出口。",
-                            "Ignores system and environment proxies. VPNs and OS routing can still affect the exit IP."),
-                        Choice::System => t("使用系统手动 HTTP/HTTPS 代理，忽略绕过列表。不支持 PAC、自动发现或仅 SOCKS 代理。代理不可用时测试失败。",
-                            "Uses the manual system HTTP/HTTPS proxy, ignoring bypass lists. PAC, auto-discovery and SOCKS-only settings are unsupported. Tests fail if the proxy is unavailable."),
-                        Choice::Mihomo => t("仅使用本机 Mihomo 混合端口。内核未运行时测试失败。",
-                            "Uses only the local Mihomo mixed port. Tests fail if Mihomo is stopped."),
+                        Choice::Auto => t("Auto uses Mihomo when running and connects directly otherwise."),
+                        Choice::Direct => t("Ignores system and environment proxies. VPNs and OS routing can still affect the exit IP."),
+                        Choice::System => t("Uses the manual system HTTP/HTTPS proxy, ignoring bypass lists. PAC, auto-discovery and SOCKS-only settings are unsupported. Tests fail if the proxy is unavailable."),
+                        Choice::Mihomo => t("Uses only the local Mihomo mixed port. Tests fail if Mihomo is stopped."),
                     };
-                    this.show_text(t("测试路径", "Test route").into(), format!("{}\n\n{body}", route(path)), w, cx);
+                    this.show_text(t("Test route").into(), format!("{}\n\n{body}", route(path)), w, cx);
                 })));
 
         let mut tabs = motion::track(p, "diagnostics", Some(tab as usize))
@@ -457,12 +435,12 @@ impl JetClash {
             let controls =
                 controls.child(actions.when(!self.diagnostics.history.is_empty(), |s| {
                     s.child(
-                        link("clear-tests", t("清空记录", "Clear history"), p).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        link("clear-tests", t("Clear history"), p).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.diagnostics.history.clear();
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                 }));
             (controls, self.history_list(p, cx))
@@ -486,7 +464,7 @@ impl JetClash {
                 actions
                     .when(tab == Tab::Sites && !busy, |s| {
                         s.child(
-                            tool("edit-sites", t("编辑站点", "Edit sites"), Icon::Edit, p)
+                            tool("edit-sites", t("Edit sites"), Icon::Edit, p)
                                 .on_click(cx.listener(|this, _, w, cx| this.edit_sites(w, cx))),
                         )
                     })
@@ -494,7 +472,7 @@ impl JetClash {
                         if busy {
                             s.child(progress(p))
                         } else {
-                            let label = format!("{} ({})", t("全部测试", "Test all"), keys.len());
+                            let label = format!("{} ({})", t("Test all"), keys.len());
                             s.child(
                                 action("test-all", label, Some(Icon::Play), true, p).on_click(
                                     cx.listener(move |this, _, _, cx| {
@@ -539,9 +517,9 @@ impl JetClash {
             _ => None,
         });
         let title = if ip.is_some() && !busy {
-            t("上次公网 IP", "Last public IP")
+            t("Last public IP")
         } else {
-            t("公网 IP", "Public IP")
+            t("Public IP")
         };
         let mut line = flow()
             .gap(px(6.))
@@ -549,24 +527,20 @@ impl JetClash {
             .child(strong(title, 14., p.dim).max_w(px(172.)).truncate());
         let mut network = String::new();
         let detail = if busy {
-            t("正在查询公网地址…", "Looking up public IP…").into()
+            t("Looking up public IP…").into()
         } else if let Some(Reading {
             result: Outcome::Rejected(error),
             ..
         }) = last
         {
-            line = line.child(
-                strong(t("查询失败", "Lookup failed"), 14., p.red)
-                    .min_w_0()
-                    .truncate(),
-            );
+            line = line.child(strong(t("Lookup failed"), 14., p.red).min_w_0().truncate());
             localized(error)
         } else if let Some(info) = ip {
             let value = info.ip.clone();
             line = line
                 .child(headline(value.clone(), p).min_w_0().truncate())
                 .child(
-                    tool("copy-ip", t("复制 IP", "Copy IP"), Icon::Copy, p)
+                    tool("copy-ip", t("Copy IP"), Icon::Copy, p)
                         .on_click(cx.listener(move |this, _, _, cx| this.copy(value.clone(), cx))),
                 );
             network = address_network(info);
@@ -577,16 +551,12 @@ impl JetClash {
                 .collect::<Vec<_>>()
                 .join(" · ");
             if details.is_empty() && network.is_empty() {
-                t("未提供位置信息", "Location unavailable").into()
+                t("Location unavailable").into()
             } else {
                 details
             }
         } else {
-            t(
-                "依次查询最多六个 HTTPS 服务，成功即停止",
-                "Tries up to six HTTPS providers until one succeeds.",
-            )
-            .into()
+            t("Tries up to six HTTPS providers until one succeeds.").into()
         };
         flow()
             .gap(px(12.))
@@ -604,7 +574,7 @@ impl JetClash {
                     }),
             )
             .when(last.is_none() && !busy, |s| {
-                let title = t("IP 查询服务", "IP lookup providers");
+                let title = t("IP lookup providers");
                 s.child(
                     tool("ip-providers", title, Icon::Info, p).on_click(cx.listener(
                         move |this, _, w, cx| {
@@ -627,11 +597,9 @@ impl JetClash {
                     reading.result.detail()
                 );
                 s.child(
-                    tool("ip-info", t("上次查询", "Last lookup"), Icon::Info, p).on_click(
-                        cx.listener(move |this, _, w, cx| {
-                            this.show_text(title.into(), body.clone(), w, cx)
-                        }),
-                    ),
+                    tool("ip-info", t("Last lookup"), Icon::Info, p).on_click(cx.listener(
+                        move |this, _, w, cx| this.show_text(title.into(), body.clone(), w, cx),
+                    )),
                 )
             })
             .map(|s| {
@@ -639,14 +607,8 @@ impl JetClash {
                     s.child(progress(p))
                 } else {
                     s.child(
-                        action(
-                            "test-ip",
-                            t("查询 IP", "Check IP"),
-                            Some(Icon::Locate),
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.probe(Probe::Ip, cx))),
+                        action("test-ip", t("Check IP"), Some(Icon::Locate), false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.probe(Probe::Ip, cx))),
                     )
                 }
             })
@@ -663,22 +625,13 @@ impl JetClash {
         if keys.is_empty() {
             return empty(
                 Icon::Globe,
-                t("暂无站点", "No sites"),
-                t(
-                    "编辑站点列表，添加要测试的网址。",
-                    "Edit the site list to add a URL.",
-                ),
+                t("No sites"),
+                t("Edit the site list to add a URL."),
                 p,
             )
             .child(
-                action(
-                    "add-sites",
-                    t("添加站点", "Add sites"),
-                    Some(Icon::Plus),
-                    false,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, w, cx| this.edit_sites(w, cx))),
+                action("add-sites", t("Add sites"), Some(Icon::Plus), false, p)
+                    .on_click(cx.listener(|this, _, w, cx| this.edit_sites(w, cx))),
             );
         }
         let matcher = self.matcher(cx);
@@ -722,7 +675,7 @@ impl JetClash {
             let result = last.map(|r| &r.result);
             let (label, color) = result
                 .map(|v| v.status(p))
-                .unwrap_or_else(|| (t("未测试", "Untested").into(), p.muted));
+                .unwrap_or_else(|| (t("Untested").into(), p.muted));
             let detail = result.map(Outcome::detail).unwrap_or_default();
             if ![title, destination, &label, &detail]
                 .iter()
@@ -766,7 +719,7 @@ impl JetClash {
                     let address = site_url.map(|url| format!("\n{url}")).unwrap_or_default();
                     let body = format!("{label}\n{detail}{stamp}{address}");
                     item = item.child(
-                        p.hit(("test-detail", i), t("查看结果", "Show result"))
+                        p.hit(("test-detail", i), t("Show result"))
                             .when(i18n::rtl(), |s| s.flex_row_reverse())
                             .max_w(px(160.))
                             .gap(px(4.))
@@ -785,7 +738,7 @@ impl JetClash {
                 item = item.child(
                     tool(
                         ("run-test", i),
-                        format!("{} {title}", t("测试", "Test")),
+                        format!("{} {title}", t("Test")),
                         if result.is_some() {
                             Icon::Refresh
                         } else {
@@ -822,11 +775,8 @@ impl JetClash {
         if self.diagnostics.history.is_empty() {
             return empty(
                 Icon::History,
-                t("暂无测试记录", "No test history"),
-                t(
-                    "本次会话最近 200 条结果会显示在这里。",
-                    "The last 200 results from this session will appear here.",
-                ),
+                t("No test history"),
+                t("The last 200 results from this session will appear here."),
                 p,
             );
         }
@@ -835,7 +785,7 @@ impl JetClash {
         let mut found = false;
         for (i, reading) in self.diagnostics.history.iter().enumerate() {
             let title = match reading.kind {
-                None => t("公网 IP", "Public IP"),
+                None => t("Public IP"),
                 Some(tab) if reading.name.is_empty() => tab.label(),
                 Some(Tab::Media) => service_name(&reading.name),
                 _ => &reading.name,
@@ -916,17 +866,14 @@ fn progress(p: Palette) -> Div {
         .gap(px(6.))
         .h(px(36.))
         .child(icon(Icon::Pulse, 17., p.blue))
-        .child(text(t("测试中…", "Testing…"), 14., p.blue))
+        .child(text(t("Testing…"), 14., p.blue))
 }
 
 fn no_matches(p: Palette) -> Div {
     empty(
         Icon::Search,
-        t("没有匹配项", "No matches"),
-        t(
-            "请更换关键词或清空搜索框。",
-            "Try another search or clear the search field.",
-        ),
+        t("tests::No matches"),
+        t("Try another search or clear the search field."),
         p,
     )
 }

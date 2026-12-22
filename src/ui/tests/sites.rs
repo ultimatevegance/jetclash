@@ -55,7 +55,7 @@ impl JetClash {
         };
         p.test_sites.remove(index);
         self.confirm(
-            t("删除站点？", "Delete site?").into(),
+            t("Delete site?").into(),
             format!("{}\n{}", site.name, site.url),
             Command::Preferences(Box::new(p)),
             w,
@@ -69,7 +69,7 @@ impl JetClash {
             .gap(px(8.))
             .flex_shrink_0()
             .flex_wrap()
-            .child(headline(t("网络检测站点", "Test sites"), p))
+            .child(headline(t("Test sites"), p))
             .child(badge(
                 format!("{}/{}", sites.len(), TestSite::LIMIT),
                 p.blue,
@@ -78,23 +78,17 @@ impl JetClash {
             .child(spacer())
             .when(sites.len() < TestSite::LIMIT, |s| {
                 s.child(
-                    action(
-                        "site-add",
-                        t("添加站点", "Add site"),
-                        Some(Icon::Plus),
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, w, cx| app.edit_site(None, w, cx))),
+                    action("site-add", t("Add site"), Some(Icon::Plus), false, p)
+                        .on_click(cx.listener(|app, _, w, cx| app.edit_site(None, w, cx))),
                 )
             })
             .child(
-                action("sites-done", t("完成", "Done"), Some(Icon::Check), true, p).on_click(
-                    cx.listener(|app, _, w, cx| {
+                action("sites-done", t("Done"), Some(Icon::Check), true, p).on_click(cx.listener(
+                    |app, _, w, cx| {
                         app.diagnostics.managing_sites = false;
                         app.navigate(Watch::Tests, w, cx);
-                    }),
-                ),
+                    },
+                )),
             );
         let mut list = scroll("site-manager").gap_0();
         let matcher = self.matcher(cx);
@@ -113,13 +107,8 @@ impl JetClash {
             let previous = i.checked_sub(1).map(|i| visible[i].id.clone());
             let next = visible.get(i + 1).map(|s| s.id.clone());
             let moves = [
-                ("site-up", Icon::Up, t("上移", "Move up"), previous.clone()),
-                (
-                    "site-down",
-                    Icon::Down,
-                    t("下移", "Move down"),
-                    next.clone(),
-                ),
+                ("site-up", Icon::Up, t("Move up"), previous.clone()),
+                ("site-down", Icon::Down, t("Move down"), next.clone()),
             ];
             let line = flow()
                 .id(format!("site-row-{id}"))
@@ -188,7 +177,7 @@ impl JetClash {
                 .child(
                     tool(
                         format!("site-edit-{}", site.id),
-                        format!("{} · {}", t("编辑站点", "Edit site"), site.name),
+                        format!("{} · {}", t("Edit site"), site.name),
                         Icon::Edit,
                         p,
                     )
@@ -199,7 +188,7 @@ impl JetClash {
                 .child(
                     tool(
                         format!("site-delete-{}", site.id),
-                        format!("{} · {}", t("删除", "Delete"), site.name),
+                        format!("{} · {}", t("Delete"), site.name),
                         Icon::Trash,
                         p,
                     )
@@ -210,11 +199,8 @@ impl JetClash {
         let content = if sites.is_empty() {
             empty(
                 Icon::Globe,
-                t("暂无站点", "No sites"),
-                t(
-                    "编辑站点列表，添加要测试的网址。",
-                    "Edit the site list to add a URL.",
-                ),
+                t("No sites"),
+                t("Edit the site list to add a URL."),
                 p,
             )
         } else if visible.is_empty() {
@@ -228,10 +214,7 @@ impl JetClash {
             .gap(px(12.))
             .child(header)
             .child(flow().flex_shrink_0().child(text(
-                t(
-                    "拖动排序，或聚焦按钮后按 Alt + ↑ / ↓",
-                    "Drag to reorder or focus a button and press Alt + ↑ / ↓",
-                ),
+                t("Drag to reorder or focus a button and press Alt + ↑ / ↓"),
                 12.,
                 p.muted,
             )))

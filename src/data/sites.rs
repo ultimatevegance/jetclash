@@ -41,16 +41,19 @@ pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
 }
 
 pub(super) fn validate(sites: &[TestSite]) -> Result<()> {
-    ensure!(sites.len() <= TestSite::LIMIT, "最多 64 个测试站点");
+    ensure!(
+        sites.len() <= TestSite::LIMIT,
+        msgid!("Maximum 64 test sites")
+    );
     let mut ids = HashSet::new();
     for site in sites {
         ensure!(
             TestSite::valid_id(&site.id) && ids.insert(&site.id),
-            "无效或重复的站点标识 · Invalid or duplicate site ID"
+            msgid!("Invalid or duplicate site ID")
         );
         ensure!(
             !site.name.trim().is_empty() && !site.name.contains(char::is_control),
-            "无效的站点名称 · Invalid site name"
+            msgid!("Invalid site name")
         );
         web_url(&site.url)?;
     }

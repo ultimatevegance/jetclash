@@ -72,16 +72,16 @@ impl JetClash {
                 "font",
                 "glass",
                 "blur",
-                t("主题", "Theme"),
-                t("外观模式", "Appearance"),
-                t("跟随系统", "System"),
-                t("浅色", "Light"),
-                t("深色", "Dark"),
-                t("主题色与字体", "Accent and font"),
-                t("窗口透明度", "Window transparency"),
-                t("背景模糊", "Background blur"),
-                t("鲜艳配色", "Vibrant palette"),
-                t("色彩更饱和，降低对比度", "More saturated, less contrast"),
+                t("Theme"),
+                t("mode::Appearance"),
+                t("System"),
+                t("Light"),
+                t("Dark"),
+                t("Accent and font"),
+                t("Window transparency"),
+                t("Background blur"),
+                t("Vibrant palette"),
+                t("More saturated, less contrast"),
             ]
             .into_iter()
             .chain(DesignTheme::ALL.map(|theme| swatch(theme).0))
@@ -125,7 +125,7 @@ impl JetClash {
             }
             picker = picker.child(line);
         }
-        let vibrant = t("鲜艳配色", "Vibrant palette");
+        let vibrant = t("Vibrant palette");
         let colors = card(p)
             .w(px((width * 0.40).clamp(286., 340.)))
             .flex_shrink_0()
@@ -147,11 +147,7 @@ impl JetClash {
                             .gap(px(2.))
                             .when(i18n::rtl(), |s| s.items_end().text_right())
                             .child(text(vibrant, 14., p.ink).font_weight(FontWeight::MEDIUM))
-                            .child(text(
-                                t("色彩更饱和，降低对比度", "More saturated, less contrast"),
-                                12.,
-                                p.muted,
-                            )),
+                            .child(text(t("More saturated, less contrast"), 12., p.muted)),
                     )
                     .child(switch(prefs.vibrant_palette, p))
                     .on_click(cx.listener(|app, _, w, cx| {
@@ -164,13 +160,9 @@ impl JetClash {
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .children(
                 [
-                    (
-                        "appearance-system",
-                        Appearance::System,
-                        t("跟随系统", "System"),
-                    ),
-                    ("appearance-light", Appearance::Light, t("浅色", "Light")),
-                    ("appearance-dark", Appearance::Dark, t("深色", "Dark")),
+                    ("appearance-system", Appearance::System, t("System")),
+                    ("appearance-light", Appearance::Light, t("Light")),
+                    ("appearance-dark", Appearance::Dark, t("Dark")),
                 ]
                 .map(|(id, mode, label)| {
                     segment(id, label, prefs.appearance == mode, p)
@@ -188,9 +180,9 @@ impl JetClash {
                         }))
                 }),
             );
-        let custom_label = t("主题色与字体", "Accent and font");
-        let blur_label = t("背景模糊", "Background blur");
-        let transparency = t("窗口透明度", "Window transparency");
+        let custom_label = t("Accent and font");
+        let blur_label = t("Background blur");
+        let transparency = t("Window transparency");
         let appearance_icon = match prefs.appearance {
             Appearance::System => Icon::Monitor,
             Appearance::Light => Icon::Sun,
@@ -209,7 +201,7 @@ impl JetClash {
                             .gap(px(8.))
                             .child(icon(appearance_icon, 17., p.dim))
                             .child(
-                                text(t("外观模式", "Appearance"), 14., p.ink)
+                                text(t("mode::Appearance"), 14., p.ink)
                                     .font_weight(FontWeight::MEDIUM),
                             ),
                     )
@@ -259,16 +251,13 @@ impl JetClash {
                                 text(format!("{}%", self.window_glass()), 13., p.dim)
                                     .whitespace_nowrap(),
                             )
-                            .child(
-                                tool("reset-glass", t("恢复默认", "Reset"), Icon::Refresh, p)
-                                    .on_click(cx.listener(|app, _, w, cx| {
-                                        app.preview_glass = None;
-                                        app.prefs(cx, |pref| {
-                                            pref.glass = Preferences::default().glass
-                                        });
-                                        app.sync_material(w, cx);
-                                    })),
-                            ),
+                            .child(tool("reset-glass", t("Reset"), Icon::Refresh, p).on_click(
+                                cx.listener(|app, _, w, cx| {
+                                    app.preview_glass = None;
+                                    app.prefs(cx, |pref| pref.glass = Preferences::default().glass);
+                                    app.sync_material(w, cx);
+                                }),
+                            )),
                     )
                     .child(
                         div().mx(px(4.)).child(
@@ -294,10 +283,7 @@ impl JetClash {
                             .when(i18n::rtl(), |s| s.items_end().text_right())
                             .child(text(blur_label, 14., p.ink).font_weight(FontWeight::MEDIUM))
                             .child(text(
-                                t(
-                                    "透明度大于 0 时使用系统模糊效果",
-                                    "Use native blur when the window is translucent.",
-                                ),
+                                t("Use native blur when the window is translucent."),
                                 12.,
                                 p.muted,
                             )),

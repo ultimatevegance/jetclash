@@ -13,9 +13,9 @@ use jiff::Timestamp;
 #[cfg(test)]
 mod tests;
 
-const STALE: &str = "路由已更改，请重新比较 · Routing changed. Compare again.";
-const READ_FAILED: &str = "无法核验连接快照 · Could not verify the connection snapshot";
-const RULE_MODE: &str = "请先切换到规则模式 · Switch to Rule mode first";
+const STALE: &str = msgid!("Routing changed. Compare again.");
+const READ_FAILED: &str = msgid!("Could not verify the connection snapshot");
+const RULE_MODE: &str = msgid!("Switch to Rule mode first");
 
 /// The only permitted edit is replacing, reordering or enabling one list.
 /// Retain the approved order on both sides, including disabled snapshots.
@@ -56,7 +56,7 @@ impl RuleChange {
         rules::validate(&rows)?;
         ensure!(
             Self::changes(&original, &rows),
-            "规则集未更改 · Rule list unchanged"
+            msgid!("Rule list unchanged")
         );
         let existing = &original.active().rule_library;
         let index = rows
@@ -161,7 +161,7 @@ impl RuleImpact {
 }
 
 fn check_config(api: &Controller, port: u16, cancelled: &dyn Fn() -> bool) -> Result<()> {
-    ensure!(!cancelled(), "操作已取消 · Cancelled");
+    ensure!(!cancelled(), msgid!("Cancelled"));
     let config = api.config().map_err(|_| anyhow!(READ_FAILED))?;
     ensure!(config.mixed_port == port, STALE);
     ensure!(Mode::parse(&config.mode) == Some(Mode::Rule), RULE_MODE);
@@ -174,7 +174,7 @@ fn check_rules(
     before_match: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    ensure!(!cancelled(), "操作已取消 · Cancelled");
+    ensure!(!cancelled(), msgid!("Cancelled"));
     let actual = api.rule_counts().map_err(|_| anyhow!(READ_FAILED))?;
     let expected = rows.iter().filter(|b| b.enabled);
     ensure!(
@@ -186,7 +186,7 @@ fn check_rules(
     );
     // Even a first install must reject an unexpected managed line. Compare
     // absolute indices in injection order, ignoring unrelated user payloads.
-    ensure!(!cancelled(), "操作已取消 · Cancelled");
+    ensure!(!cancelled(), msgid!("Cancelled"));
     let live = api.managed_rules().map_err(|_| anyhow!(READ_FAILED))?;
     let first = expected.clone().filter(|b| b.placement == Placement::First);
     let end = expected.filter(|b| b.placement == Placement::BeforeMatch);
@@ -226,11 +226,11 @@ fn read(
 ) -> Result<(Vec<crate::controller::impact::Tracker>, Timestamp)> {
     check_config(api, port, cancelled)?;
     check_rules(api, &state.active().rule_library, before_match, cancelled)?;
-    ensure!(!cancelled(), "操作已取消 · Cancelled");
+    ensure!(!cancelled(), msgid!("Cancelled"));
     let rows = api.rule_trackers()?;
     let captured = Timestamp::now();
     verify_live(api, port, state, before_match, cancelled)?;
-    ensure!(!cancelled(), "操作已取消 · Cancelled");
+    ensure!(!cancelled(), msgid!("Cancelled"));
     Ok((rows, captured))
 }
 
@@ -254,7 +254,7 @@ impl Worker {
         let status = self.runtime.status();
         ensure!(
             self.pending_mutations == 0,
-            "正在更新路由数据，请稍后重试 · Routing data is updating. Try again later."
+            msgid!("Routing data is updating. Try again later.")
         );
         ensure!(change.current(&self.state, &status), STALE);
         ensure!(self.state.network.mode == Mode::Rule, RULE_MODE);
@@ -276,8 +276,8 @@ impl Worker {
                 time,
                 &stopped,
             )
-            .context("操作已取消 · Cancelled")?;
-            ensure!(!stopped(), "操作已取消 · Cancelled");
+            .context(msgid!("Cancelled"))?;
+            ensure!(!stopped(), msgid!("Cancelled"));
             let result = RuleImpact {
                 change,
                 route,
@@ -357,9 +357,7 @@ impl Worker {
             };
             self.emit(Event::RuleImpact(ticket, Arc::new(result)));
         } else {
-            self.emit(Event::Notice(
-                "已撤销本次规则变更 · Rule change undone".into(),
-            ));
+            self.emit(Event::Notice(msgid!("Rule change undone").into()));
         }
         Ok(())
     }
@@ -388,7 +386,7 @@ impl Worker {
                 READ_FAILED
             );
             let observations = impact.baseline.compare(rows, applied.time, time);
-            ensure!(!stopped(), "操作已取消 · Cancelled");
+            ensure!(!stopped(), msgid!("Cancelled"));
             let result = RuleImpact {
                 change: impact.change.clone(),
                 route: impact.route.clone(),

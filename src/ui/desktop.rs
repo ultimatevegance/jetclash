@@ -65,9 +65,9 @@ fn tray_choices(group: &Group, count: usize) -> Vec<&Node> {
 fn tray_latency(delay: Delay) -> Option<String> {
     Some(match delay {
         Delay::Measured(ms) => format!("{ms} ms"),
-        Delay::Timeout => t("超时", "Timeout").into(),
-        Delay::Error => t("失败", "Failed").into(),
-        Delay::Testing => t("测速中", "Testing").into(),
+        Delay::Timeout => t("Timeout").into(),
+        Delay::Error => t("Failed").into(),
+        Delay::Testing => t("Testing").into(),
         Delay::Untested => return None,
     })
 }
@@ -446,11 +446,7 @@ impl JetClash {
             let icon = include_bytes!("../../assets/tray.png");
             match Desktop::new(icon) {
                 Ok(tray) => self.desktop.handle = Some(tray),
-                Err(e) => self.notify(
-                    format!("{}: {e}", t("托盘不可用", "Tray unavailable")),
-                    true,
-                    cx,
-                ),
+                Err(e) => self.notify(format!("{}: {e}", t("Tray unavailable")), true, cx),
             }
             self.apply_hotkeys(cx);
             self.sync_desktop(cx);
@@ -490,6 +486,10 @@ impl JetClash {
         }
         if self.structured_editor.is_some() {
             self.close_structured(w, cx);
+            return false;
+        }
+        if self.uwp.is_some() {
+            self.close_uwp(w, cx);
             return false;
         }
         if self.chain_editor.is_some() {
@@ -544,10 +544,7 @@ impl JetClash {
             Err(err) => {
                 let rollback = hotkey_rollback(prefs, &self.desktop.hotkeys);
                 self.notify(
-                    format!(
-                        "{}: {err}",
-                        t("快捷键未注册", "Couldn’t register shortcuts")
-                    ),
+                    format!("{}: {err}", t("Couldn’t register shortcuts")),
                     true,
                     cx,
                 );
@@ -664,7 +661,7 @@ impl JetClash {
     }
     pub(super) fn copy_env(&mut self, cx: &mut Context<Self>) {
         let Some(port) = self.core.usable_port() else {
-            return self.notify(t("请先启动内核", "Start Mihomo first").into(), true, cx);
+            return self.notify(t("Start Mihomo first").into(), true, cx);
         };
         match jetclash_diagnostics::env_script(&self.state.preferences.env_type, port) {
             Ok(text) => self.copy(text, cx),
@@ -805,11 +802,7 @@ impl JetClash {
             self.release_caches(cx);
         } else {
             self.notify(
-                t(
-                    "托盘不可用，窗口将保持打开",
-                    "No tray is available. The window will stay open.",
-                )
-                .into(),
+                t("No tray is available. The window will stay open.").into(),
                 true,
                 cx,
             );
@@ -891,12 +884,8 @@ impl JetClash {
                 show_window(w, cx);
                 if !self.modal() {
                     self.confirm(
-                        t("关闭全部连接？", "Close all connections?").into(),
-                        t(
-                            "正在进行的传输可能中断。",
-                            "Transfers in progress may be interrupted.",
-                        )
-                        .into(),
+                        t("Close all connections?").into(),
+                        t("Transfers in progress may be interrupted.").into(),
                         Command::Close(None),
                         w,
                         cx,

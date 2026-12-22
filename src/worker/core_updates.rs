@@ -75,7 +75,7 @@ impl CoreProgress {
 
     fn begin_switch(&self) -> Result<()> {
         let mut phase = self.lock();
-        ensure!(*phase == InstallPhase::Verifying, "操作已取消 · Cancelled");
+        ensure!(*phase == InstallPhase::Verifying, msgid!("Cancelled"));
         *phase = InstallPhase::Switching;
         Ok(())
     }
@@ -107,20 +107,27 @@ impl ManualRequest {
 fn ordinary(status: &CoreStatus, require_running: bool) -> Result<()> {
     ensure!(
         !status.control_unavailable,
-        "无法确认内核状态 · Cannot confirm core status"
+        msgid!("Cannot confirm core status")
     );
     ensure!(
         !status.tun && !status.tun_unknown,
-        "请先关闭 TUN 再切换内核。 · Turn off TUN before switching cores."
+        msgid!("Turn off TUN before switching cores.")
     );
     ensure!(
         !require_running || status.running,
-        "请先启动内核 · Start Mihomo first"
+        msgid!("Start Mihomo first")
     );
     Ok(())
 }
 
 impl Worker {
+    fn update_proxy(&self) -> Option<String> {
+        self.runtime
+            .status()
+            .usable_port()
+            .map(|port| format!("http://127.0.0.1:{port}"))
+    }
+
     fn publish_core_selection(&mut self) -> Result<update::Status> {
         let status = self.runtime.core_update_status();
         self.core_updates.published = status.as_ref().ok().cloned();
@@ -136,9 +143,10 @@ impl Worker {
         let driven = cfg!(all(debug_assertions, feature = "ui-driver"))
             && std::env::var_os("GPUI_KIT_DRIVER").is_some();
         if self.state.preferences.auto_check_update && !driven {
+            let proxy = self.update_proxy();
             self.core_updates.startup_pending = self
-                .submit(0, Kind::StartupCheck, || {
-                    Ok(Output::CoreChecked(update::check()?))
+                .submit(0, Kind::StartupCheck, move || {
+                    Ok(Output::CoreChecked(update::check_via(proxy.as_deref())?))
                 })
                 .is_ok();
         }
@@ -154,7 +162,7 @@ impl Worker {
         }
         ensure!(
             self.core_updates.manual.is_none(),
-            "正在检查或下载内核 · Core update in progress"
+            msgid!("Core update in progress")
         );
         Ok(())
     }
@@ -165,7 +173,7 @@ impl Worker {
             let result = if old.download.as_ref().is_some_and(|p| !p.cancel()) {
                 Ok(())
             } else {
-                Err(anyhow!("路由已改变或操作已取消 · Request cancelled"))
+                Err(anyhow!(msgid!("Request cancelled")))
             };
             self.done(old.ticket, result);
         }
@@ -208,7 +216,10 @@ impl Worker {
         self.core_updates.startup_pending = false;
         self.core_updates.offered = None;
         self.publish_core_selection()?;
-        self.submit_manual(ticket, None, |_| Ok(Output::CoreChecked(update::check()?)))
+        let proxy = self.update_proxy();
+        self.submit_manual(ticket, None, move |_| {
+            Ok(Output::CoreChecked(update::check_via(proxy.as_deref())?))
+        })
     }
 
     pub(super) fn core_checked(&mut self, offer: update::Offer, startup: bool) -> Result<()> {
@@ -237,7 +248,7 @@ impl Worker {
         let status = self.runtime.core_update_status()?;
         ensure!(
             self.core_updates.published.as_ref() == Some(&status),
-            "内核版本已改变，请重新检查 · Core selection changed; check again"
+            msgid!("Core selection changed; check again")
         );
         Ok(status)
     }
@@ -249,7 +260,7 @@ impl Worker {
         {
             self.core_updates.published = selected.clone();
             self.emit(Event::CoreUpdateStatus(selected));
-            bail!("内核版本已改变，请重新检查 · Core selection changed; check again");
+            bail!(msgid!("Core selection changed; check again"));
         }
         Ok(())
     }
@@ -267,12 +278,14 @@ impl Worker {
         ensure!(
             self.core_updates.offered.as_ref() == Some(&offer)
                 && offer.newer_than(&self.confirmed_selection()?.current)?,
-            "请重新检查稳定版 · Check for stable updates again"
+            msgid!("Check for stable updates again")
         );
         let events = self.events.clone();
+        let proxy = self.update_proxy();
         let dispatch = self.submit_manual(ticket, Some(progress.clone()), move |cancelled| {
-            let payload = jetclash_updates::download_with_progress(
+            let payload = jetclash_updates::download_with_progress_via(
                 &offer,
+                proxy.as_deref(),
                 &|| cancelled() || progress.phase() == InstallPhase::Cancelled,
                 &mut |received, total| {
                     progress.received(received, total);
@@ -306,7 +319,7 @@ impl Worker {
         let events = self.events.clone();
         let stopped = self.stopped.clone();
         let result = self.runtime.apply_core_update_when(prepared, || {
-            ensure!(!stopped.load(Ordering::Acquire), "操作已取消 · Cancelled");
+            ensure!(!stopped.load(Ordering::Acquire), msgid!("Cancelled"));
             progress.begin_switch()?;
             let _ = events.try_send(Event::CoreProgress(ticket));
             Ok(())
@@ -324,7 +337,7 @@ impl Worker {
         ordinary(&self.runtime.status(), false)?;
         ensure!(
             self.confirmed_selection()?.previous.is_some(),
-            "没有可回滚的稳定版 · No previous stable core"
+            msgid!("No previous stable core")
         );
         self.core_updates.startup_pending = false;
         self.core_updates.offered = None;
@@ -338,7 +351,7 @@ impl Worker {
         self.require_target(expected)?;
         ensure!(
             !self.runtime.status().running,
-            "请先停止正在运行的内核 · Stop the current core first"
+            msgid!("Stop the current core first")
         );
         self.core_updates.startup_pending = false;
         self.core_updates.offered = None;
@@ -790,6 +803,13 @@ mod tests {
                 "{case}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn update_proxy_is_none_without_a_running_usable_port() -> Result<()> {
+        let f = Fixture::new()?;
+        assert_eq!(f.worker.update_proxy(), None);
         Ok(())
     }
 }

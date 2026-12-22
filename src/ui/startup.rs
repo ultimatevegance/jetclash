@@ -87,10 +87,10 @@ pub(super) struct Script {
 impl Script {
     pub(super) fn label(&self) -> String {
         if self.busy {
-            return t("处理中…", "Applying…").into();
+            return t("Applying…").into();
         }
         if self.unknown {
-            return t("无法读取授权", "Permission unavailable").into();
+            return t("Permission unavailable").into();
         }
         if let Some(file) = self.approved.as_ref().and_then(|s| s.path.file_name()) {
             return file.to_string_lossy().into_owned();
@@ -105,30 +105,16 @@ impl Script {
 
 fn message(error: &anyhow::Error) -> &'static str {
     match error.to_string().as_str() {
-        "Unsupported startup script" => t(
-            "请选择支持的脚本格式。",
-            "Choose a supported script format.",
-        ),
-        "Unsafe startup privileges" => t(
-            "请使用普通账户设置启动脚本。",
-            "Use a standard account to configure a startup script.",
-        ),
-        "Unsafe startup storage" => t(
-            "无法安全访问本机授权目录。",
-            "Cannot safely access the local permissions folder.",
-        ),
+        "Unsupported startup script" => t("Choose a supported script format."),
+        "Unsafe startup privileges" => t("Use a standard account to configure a startup script."),
+        "Unsafe startup storage" => t("Cannot safely access the local permissions folder."),
         "Unsafe startup script" => t(
-            "请在应用数据目录外选择本人拥有且其他用户不可写入的本地脚本。",
             "Choose a local script outside the app data folder that you own and other users cannot modify.",
         ),
-        "Reselect startup script" => t(
-            "启动脚本已更改或不可用，请重新选择。",
-            "The startup script changed or is unavailable. Choose it again.",
-        ),
-        _ => t(
-            "启动脚本运行失败或超时。",
-            "The startup script failed or timed out.",
-        ),
+        "Reselect startup script" => {
+            t("The startup script changed or is unavailable. Choose it again.")
+        }
+        _ => t("The startup script failed or timed out."),
     }
 }
 
@@ -168,11 +154,7 @@ impl JetClash {
         if launched.is_err() {
             self.script.busy = false;
             self.script.unknown = true;
-            self.notify(
-                t("无法启动脚本任务。", "Couldn’t start the script task.").into(),
-                true,
-                cx,
-            );
+            self.notify(t("Couldn’t start the script task.").into(), true, cx);
             return;
         }
         cx.spawn(async move |view, cx| {
@@ -248,12 +230,9 @@ impl JetClash {
                 match result {
                     Ok(approved) => {
                         let notice = if approved.is_some() {
-                            t(
-                                "启动脚本将在下次启动时生效。",
-                                "The script will run on the next launch.",
-                            )
+                            t("The script will run on the next launch.")
                         } else {
-                            t("已撤销脚本授权。", "Script permission revoked.")
+                            t("Script permission revoked.")
                         };
                         app.script.approved = approved;
                         app.script.unknown = false;

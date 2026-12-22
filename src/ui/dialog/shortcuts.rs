@@ -100,7 +100,7 @@ impl Dialog {
                 if valid(&r.value) {
                     entries.push((i, field.label, r.value.clone()));
                 } else {
-                    r.warning = Some(t("不支持此快捷键。", "Unsupported shortcut.").into());
+                    r.warning = Some(t("Unsupported shortcut.").into());
                 }
             }
         }
@@ -110,18 +110,9 @@ impl Dialog {
                     .iter()
                     .find(|(j, _, v)| i != j && collides(value, v))
                 {
-                    r.warning = Some(format!(
-                        "{} · {label}",
-                        t("快捷键冲突", "Shortcut conflict")
-                    ));
+                    r.warning = Some(format!("{} · {label}", t("Shortcut conflict")));
                 } else if reserved(value) {
-                    r.warning = Some(
-                        t(
-                            "与应用内快捷键冲突。",
-                            "Conflicts with a JetClash window shortcut.",
-                        )
-                        .into(),
-                    );
+                    r.warning = Some(t("Conflicts with a JetClash window shortcut.").into());
                 }
             }
         }
@@ -254,9 +245,9 @@ impl Recorder {
         let field = &d.fields[idx];
         let active = self.recording.is_some() && self.held.is_none();
         let display = if active {
-            t("请按组合键…", "Press a shortcut…")
+            t("Press a shortcut…")
         } else if self.value.is_empty() {
-            t("未绑定", "Unassigned")
+            t("Unassigned")
         } else {
             &self.value
         };
@@ -308,7 +299,7 @@ impl Recorder {
                     .child(
                         tool(
                             format!("clear-{}", field.key),
-                            format!("{} · {}", t("清除", "Clear"), field.label),
+                            format!("{} · {}", t("Clear"), field.label),
                             Icon::X,
                             p,
                         )

@@ -1,6 +1,30 @@
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use jetclash::data::Preferences;
+use std::collections::BTreeMap;
+
+const MIN_WIDTH: f32 = 60.;
+const MAX_WIDTH: f32 = 800.;
+
+#[derive(Clone, Copy)]
+pub(super) struct ColumnResize {
+    field: Column,
+    start_x: f32,
+    start_width: f32,
+    width: f32,
+}
+
+fn width_override(field: Column, prefs: &Preferences, resize: Option<ColumnResize>) -> Option<f32> {
+    if let Some(active) = resize
+        && active.field == field
+    {
+        return Some(active.width.clamp(MIN_WIDTH, MAX_WIDTH));
+    }
+    prefs
+        .connection_widths
+        .get(field.key())
+        .map(|&w| f32::from(w).clamp(MIN_WIDTH, MAX_WIDTH))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Column {
@@ -70,18 +94,18 @@ impl Column {
     }
     fn label(self) -> &'static str {
         match self {
-            Self::Protocol => t("协议", "Protocol"),
-            Self::Host => t("主机", "Host"),
-            Self::Route => t("代理链", "Chain"),
-            Self::Rule => t("规则", "Rule"),
-            Self::Process => t("进程", "Process"),
-            Self::Source => t("来源", "Source"),
-            Self::Destination => t("目标", "Destination"),
-            Self::Start => t("开始时间", "Started"),
-            Self::Upload => t("上传速度", "Upload/s"),
-            Self::Download => t("下载速度", "Download/s"),
-            Self::Sent => t("已上传", "Sent"),
-            Self::Received => t("已下载", "Received"),
+            Self::Protocol => t("Protocol"),
+            Self::Host => t("Host"),
+            Self::Route => t("Chain"),
+            Self::Rule => t("Rule"),
+            Self::Process => t("Process"),
+            Self::Source => t("Source"),
+            Self::Destination => t("Destination"),
+            Self::Start => t("Started"),
+            Self::Upload => t("Upload/s"),
+            Self::Download => t("Download/s"),
+            Self::Sent => t("Sent"),
+            Self::Received => t("Received"),
         }
     }
     fn width(self) -> f32 {
@@ -188,6 +212,7 @@ pub(super) struct Editor {
     automatic: bool,
     below: Column,
     compact: bool,
+    widths: BTreeMap<String, u16>,
 }
 
 impl Editor {
@@ -197,6 +222,7 @@ impl Editor {
             automatic: true,
             compact: false,
             below: Column::Process,
+            widths: BTreeMap::new(),
         }
     }
     pub(super) fn new(prefs: &Preferences, width: f32) -> Self {
@@ -207,6 +233,7 @@ impl Editor {
             automatic,
             below: secondary(prefs),
             compact: prefs.connection_compact,
+            widths: prefs.connection_widths.clone(),
         }
     }
     fn save(&self, prefs: &mut Preferences) {
@@ -217,6 +244,7 @@ impl Editor {
         };
         prefs.connection_secondary = self.below.key().into();
         prefs.connection_compact = self.compact;
+        prefs.connection_widths = self.widths.clone();
     }
     fn toggle(&mut self, field: Column) {
         if let Some(i) = self.fields.iter().position(|&c| c == field) {
@@ -243,48 +271,41 @@ impl Editor {
     pub(super) fn render(&self, width: f32, p: Palette, cx: &Context<JetClash>) -> Div {
         let bar = toolbar()
             .child(
-                headline(t("连接列", "Connection columns"), p)
+                headline(t("Connection columns"), p)
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .when(i18n::rtl(), |s| s.text_right()),
             )
+            .child(link("reset-columns", t("Reset"), p).on_click(cx.listener(
+                move |app, _, _, cx| {
+                    app.inspect.editor = Some(Self::reset(width));
+                    cx.notify();
+                },
+            )))
             .child(
-                link("reset-columns", t("恢复默认", "Reset"), p).on_click(cx.listener(
-                    move |app, _, _, cx| {
-                        app.inspect.editor = Some(Self::reset(width));
+                action("cancel-columns", t("Cancel"), None, false, p).on_click(cx.listener(
+                    |app, _, _, cx| {
+                        app.inspect.editor = None;
                         cx.notify();
                     },
                 )),
             )
             .child(
-                action("cancel-columns", t("取消", "Cancel"), None, false, p).on_click(
+                action("save-columns", t("Save"), Some(Icon::Check), true, p).on_click(
                     cx.listener(|app, _, _, cx| {
-                        app.inspect.editor = None;
-                        cx.notify();
+                        if let Some(editor) = app.inspect.editor.take() {
+                            app.inspect.horizontal = ScrollHandle::new();
+                            if !editor.fields.contains(&app.inspect.sort) {
+                                app.inspect.sort = Column::Start;
+                                app.inspect.ascending = false;
+                                app.reindex(cx);
+                            }
+                            app.prefs(cx, |prefs| editor.save(prefs));
+                            cx.notify();
+                        }
                     }),
                 ),
-            )
-            .child(
-                action(
-                    "save-columns",
-                    t("保存", "Save"),
-                    Some(Icon::Check),
-                    true,
-                    p,
-                )
-                .on_click(cx.listener(|app, _, _, cx| {
-                    if let Some(editor) = app.inspect.editor.take() {
-                        app.inspect.horizontal = ScrollHandle::new();
-                        if !editor.fields.contains(&app.inspect.sort) {
-                            app.inspect.sort = Column::Start;
-                            app.inspect.ascending = false;
-                            app.reindex(cx);
-                        }
-                        app.prefs(cx, |prefs| editor.save(prefs));
-                        cx.notify();
-                    }
-                })),
             );
         let settings = col()
             .flex_shrink_0()
@@ -292,13 +313,13 @@ impl Editor {
             .child(
                 toolbar()
                     .child(
-                        text(t("行高", "Rows"), 12., p.dim)
+                        text(t("Rows"), 12., p.dim)
                             .min_w(px(96.))
                             .when(i18n::rtl(), |s| s.text_right()),
                     )
                     .child(
                         choices(p, "column-density", Some(self.compact as usize)).children(
-                            [(false, t("详细", "Detailed")), (true, t("紧凑", "Compact"))].map(
+                            [(false, t("Detailed")), (true, t("Compact"))].map(
                                 |(compact, label)| {
                                     segment(
                                         ("column-density", compact as usize),
@@ -316,11 +337,18 @@ impl Editor {
                         ),
                     )
                     .child(spacer())
+                    .when(!self.widths.is_empty(), |s| {
+                        s.child(link("reset-column-widths", t("Reset widths"), p).on_click(
+                            cx.listener(|app, _, _, cx| {
+                                app.edit_columns(cx, |draft| draft.widths.clear())
+                            }),
+                        ))
+                    })
                     .child(text(
                         if self.automatic {
-                            t("按窗口宽度自动调整", "Auto-fit to window")
+                            t("Auto-fit to window")
                         } else {
-                            t("自定义顺序", "Custom order")
+                            t("Custom order")
                         },
                         12.,
                         p.muted,
@@ -330,7 +358,7 @@ impl Editor {
                 s.child(
                     toolbar()
                         .child(
-                            text(t("主机下方", "Below host"), 12., p.dim)
+                            text(t("Below host"), 12., p.dim)
                                 .min_w(px(96.))
                                 .when(i18n::rtl(), |s| s.text_right()),
                         )
@@ -370,11 +398,11 @@ impl Editor {
                         .px(px(16.))
                         .gap(px(8.))
                         .flex_shrink_0()
-                        .child(headline(t("显示", "Visible"), p).flex_shrink_0())
+                        .child(headline(t("Visible"), p).flex_shrink_0())
                         .child(badge(self.fields.len().to_string(), p.blue, p))
                         .child(spacer())
                         .child(
-                            text(t("拖动排序", "Drag to reorder"), 12., p.muted)
+                            text(t("Drag to reorder"), 12., p.muted)
                                 .min_w_0()
                                 .truncate(),
                         ),
@@ -408,13 +436,8 @@ impl Editor {
                             )
                             .children(
                                 [
-                                    (i > 0, Icon::Up, t("上移", "Move up"), i.saturating_sub(1)),
-                                    (
-                                        i + 1 < self.fields.len(),
-                                        Icon::Down,
-                                        t("下移", "Move down"),
-                                        i + 1,
-                                    ),
+                                    (i > 0, Icon::Up, t("Move up"), i.saturating_sub(1)),
+                                    (i + 1 < self.fields.len(), Icon::Down, t("Move down"), i + 1),
                                 ]
                                 .into_iter()
                                 .enumerate()
@@ -442,7 +465,7 @@ impl Editor {
                                 s.child(
                                     tool(
                                         format!("hide-{}", field.key()),
-                                        format!("{} · {}", t("隐藏", "Hide"), field.label()),
+                                        format!("{} · {}", t("Hide"), field.label()),
                                         Icon::EyeOff,
                                         p,
                                     )
@@ -461,7 +484,7 @@ impl Editor {
                     .h(px(48.))
                     .px(px(16.))
                     .flex_shrink_0()
-                    .child(headline(t("可添加", "Available"), p)),
+                    .child(headline(t("columns::Available"), p)),
             )
             .child(divider(p))
             .child(
@@ -469,7 +492,7 @@ impl Editor {
                     .gap_0()
                     .when(self.fields.len() == Column::ALL.len(), |s| {
                         s.child(
-                            text(t("已显示所有列", "All columns visible"), 12., p.muted)
+                            text(t("All columns visible"), 12., p.muted)
                                 .p(px(16.))
                                 .when(i18n::rtl(), |s| s.text_right()),
                         )
@@ -481,7 +504,7 @@ impl Editor {
                             .map(|field| {
                                 p.hit(
                                     format!("add-{}", field.key()),
-                                    format!("{} · {}", t("添加", "Add"), field.label()),
+                                    format!("{} · {}", t("Add"), field.label()),
                                 )
                                 .h(px(40.))
                                 .flex_shrink_0()
@@ -534,12 +557,52 @@ impl JetClash {
             cx.notify();
         }
     }
+    fn finish_column_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(resize) = self.inspect.resize.take() else {
+            return;
+        };
+        if (resize.width - resize.start_width).abs() >= 0.5 {
+            let width = resize.width.round().clamp(MIN_WIDTH, MAX_WIDTH) as u16;
+            self.prefs(cx, |prefs| {
+                prefs
+                    .connection_widths
+                    .insert(resize.field.key().to_owned(), width);
+            });
+        }
+        cx.notify();
+    }
     pub(super) fn connection_prefs(&self) -> &Preferences {
         self.pref_pending
             .as_ref()
             .map(|(_, p)| p)
             .unwrap_or(&self.state.preferences)
     }
+}
+
+pub(super) fn bind_resize(el: Div, cx: &Context<JetClash>) -> Div {
+    el.on_mouse_move(cx.listener(|app, e: &MouseMoveEvent, _, cx| {
+        if let Some(resize) = &mut app.inspect.resize {
+            let x = f32::from(e.position.x);
+            let delta = if i18n::rtl() {
+                resize.start_x - x
+            } else {
+                x - resize.start_x
+            };
+            let next = (resize.start_width + delta).clamp(MIN_WIDTH, MAX_WIDTH);
+            if (next - resize.width).abs() >= 0.5 {
+                resize.width = next;
+                cx.notify();
+            }
+        }
+    }))
+    .on_mouse_up(
+        MouseButton::Left,
+        cx.listener(|app, _, _, cx| app.finish_column_resize(cx)),
+    )
+    .on_mouse_up_out(
+        MouseButton::Left,
+        cx.listener(|app, _, _, cx| app.finish_column_resize(cx)),
+    )
 }
 
 pub(super) struct Layout {
@@ -553,13 +616,24 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     pub(super) fn new(prefs: &Preferences, width: f32, history: bool) -> Self {
+        Self::new_with_resize(prefs, width, history, None)
+    }
+
+    pub(super) fn new_with_resize(
+        prefs: &Preferences,
+        width: f32,
+        history: bool,
+        resize: Option<ColumnResize>,
+    ) -> Self {
         use Column::*;
         let Editor {
             mut fields,
             automatic,
             below,
             compact,
+            ..
         } = Editor::new(prefs, width);
         // History has byte counts only. Keep a speed-only configuration useful.
         if history {
@@ -573,18 +647,39 @@ impl Layout {
         }
         let available = width - 2.;
         let chrome = if history { 16. } else { 54. };
-        let minimum = chrome + fields.iter().map(|c| c.width()).sum::<f32>();
+        let custom_total: f32 = fields
+            .iter()
+            .filter_map(|&field| width_override(field, prefs, resize))
+            .sum();
+        let auto_min: f32 = fields
+            .iter()
+            .filter(|&&field| width_override(field, prefs, resize).is_none())
+            .map(|&c| c.width())
+            .sum();
+        let minimum = chrome + custom_total + auto_min;
         let extra = (available - minimum).max(0.);
-        let weights = fields.iter().map(|c| c.weight()).sum::<f32>();
+        let auto_count = fields
+            .iter()
+            .filter(|&&field| width_override(field, prefs, resize).is_none())
+            .count();
+        let auto_weights: f32 = fields
+            .iter()
+            .filter(|&&field| width_override(field, prefs, resize).is_none())
+            .map(|&c| c.weight())
+            .sum();
         let sizes = fields
             .iter()
             .map(|&field| {
-                let fraction = if weights == 0. {
-                    1. / fields.len() as f32
+                if let Some(fixed) = width_override(field, prefs, resize) {
+                    (field, fixed)
                 } else {
-                    field.weight() / weights
-                };
-                (field, field.width() + extra * fraction)
+                    let fraction = if auto_weights == 0. {
+                        1. / auto_count.max(1) as f32
+                    } else {
+                        field.weight() / auto_weights
+                    };
+                    (field, field.width() + extra * fraction)
+                }
             })
             .collect();
         Self {
@@ -636,44 +731,91 @@ impl Layout {
                 };
                 let label = field.label();
                 let direction = if ascending {
-                    t("升序", "Sort ascending")
+                    t("Sort ascending")
                 } else {
-                    t("降序", "Sort descending")
+                    t("Sort descending")
                 };
-                p.hit(
-                    format!("sort-connections-{}", field.key()),
-                    format!("{direction} · {label}"),
-                )
-                .h_full()
-                .w(px(width))
-                .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
-                .flex_shrink_0()
-                .px(px(6.))
-                .gap(px(3.))
-                .when(i18n::rtl(), |s| s.flex_row_reverse())
-                .when(field.numeric() && !i18n::rtl(), |s| s.justify_end())
-                .hover(move |s| s.bg(p.hover))
-                .child(
-                    strong(label, 12., if selected { p.blue } else { p.dim })
-                        .min_w_0()
-                        .truncate(),
-                )
-                .when(selected, |s| {
-                    s.child(icon(
-                        if state.ascending {
-                            Icon::Up
-                        } else {
-                            Icon::Down
-                        },
-                        11.,
-                        p.blue,
-                    ))
-                })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.inspect.ascending = ascending;
-                    app.inspect.sort = field;
-                    app.reindex(cx);
-                }))
+                let resizing = state.resize.is_some_and(|r| r.field == field);
+                let sort_button = p
+                    .hit(
+                        format!("sort-connections-{}", field.key()),
+                        format!("{direction} · {label}"),
+                    )
+                    .size_full()
+                    .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                    .min_w_0()
+                    .px(px(6.))
+                    .gap(px(3.))
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .when(field.numeric() && !i18n::rtl(), |s| s.justify_end())
+                    .hover(move |s| s.bg(p.hover))
+                    .child(
+                        strong(label, 12., if selected { p.blue } else { p.dim })
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when(selected, |s| {
+                        s.child(icon(
+                            if state.ascending {
+                                Icon::Up
+                            } else {
+                                Icon::Down
+                            },
+                            11.,
+                            p.blue,
+                        ))
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.inspect.ascending = ascending;
+                        app.inspect.sort = field;
+                        app.reindex(cx);
+                    }));
+                let handle = div()
+                    .id(format!("resize-connection-{}", field.key()))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .when(i18n::rtl(), |s| s.left_0())
+                    .when(!i18n::rtl(), |s| s.right_0())
+                    .w(px(7.))
+                    .flex()
+                    .when(i18n::rtl(), |s| s.justify_start())
+                    .when(!i18n::rtl(), |s| s.justify_end())
+                    .cursor_col_resize()
+                    .hover(move |s| s.bg(p.blue.alpha(0.18)))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h_full()
+                            .bg(if resizing { p.blue } else { p.line }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+                            if e.click_count == 2 {
+                                app.inspect.resize = None;
+                                app.prefs(cx, |prefs| {
+                                    prefs.connection_widths.remove(field.key());
+                                });
+                            } else {
+                                app.inspect.resize = Some(ColumnResize {
+                                    field,
+                                    start_x: f32::from(e.position.x),
+                                    start_width: width,
+                                    width,
+                                });
+                            }
+                            cx.notify();
+                            cx.stop_propagation();
+                        }),
+                    );
+                div()
+                    .relative()
+                    .h_full()
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .child(sort_button)
+                    .child(handle)
             }))
     }
 
@@ -685,8 +827,8 @@ impl Layout {
                 s.child(
                     row().gap(px(4.)).children(
                         [
-                            (Icon::Left, t("向左滚动", "Scroll left"), 1.),
-                            (Icon::Right, t("向右滚动", "Scroll right"), -1.),
+                            (Icon::Left, t("Scroll left"), 1.),
+                            (Icon::Right, t("Scroll right"), -1.),
                         ]
                         .map(|(glyph, label, dir)| {
                             tool(
@@ -713,17 +855,12 @@ impl Layout {
                 )
             })
             .child(
-                tool(
-                    "choose-connection-sort",
-                    t("选择排序字段", "Sort by field"),
-                    Icon::Sort,
-                    p,
-                )
-                .when(state.sort_open, |s| s.bg(p.surface_alt))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.inspect.sort_open = !app.inspect.sort_open;
-                    cx.notify();
-                })),
+                tool("choose-connection-sort", t("Sort by field"), Icon::Sort, p)
+                    .when(state.sort_open, |s| s.bg(p.surface_alt))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.inspect.sort_open = !app.inspect.sort_open;
+                        cx.notify();
+                    })),
             )
             .child(
                 link("connection-sort-direction", state.sort.label(), p)
@@ -744,17 +881,13 @@ impl Layout {
             )
             .when(state.sort != Column::Start || state.ascending, |s| {
                 s.child(
-                    tool(
-                        "reset-connection-sort",
-                        t("最新在前", "Newest first"),
-                        Icon::History,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.inspect.sort = Column::Start;
-                        app.inspect.ascending = false;
-                        app.reindex(cx);
-                    })),
+                    tool("reset-connection-sort", t("Newest first"), Icon::History, p).on_click(
+                        cx.listener(|app, _, _, cx| {
+                            app.inspect.sort = Column::Start;
+                            app.inspect.ascending = false;
+                            app.reindex(cx);
+                        }),
+                    ),
                 )
             })
     }
@@ -830,22 +963,18 @@ impl Layout {
     }
 
     fn render_row(&self, app: &JetClash, index: usize, p: Palette, cx: &Context<JetClash>) -> Div {
-        let rows = if self.history {
-            &app.metrics.history
-        } else {
-            &app.metrics.live().items
-        };
+        let rows = app.inspect.connection_slice(&app.metrics, self.history);
         let Some(c) = rows.get(index) else {
             return div();
         };
-        let speed = (!self.history).then(|| app.metrics.speed(&c.id));
+        let speed = (!self.history).then(|| app.inspect.connection_speed(&app.metrics, &c.id));
         let host = dash(Column::Host.value(c));
         let id = c.id.clone();
         let history = self.history;
         let details = p
             .hit(
                 format!("connection-{}", c.id),
-                format!("{} · {host}", t("连接详情", "Connection details")),
+                format!("{} · {host}", t("Connection details")),
             )
             .h_full()
             .when(i18n::rtl(), |s| s.flex_row_reverse().text_right())
@@ -882,11 +1011,7 @@ impl Layout {
             }))
             .on_click(cx.listener(move |app, _, w, cx| {
                 // Rows may move between paint and activation. Never open a different ID.
-                let rows = if history {
-                    &app.metrics.history
-                } else {
-                    &app.metrics.live().items
-                };
+                let rows = app.inspect.connection_slice(&app.metrics, history);
                 let Some(snapshot) = rows
                     .get(index)
                     .filter(|row| row.id == id)
@@ -900,7 +1025,7 @@ impl Layout {
                     focus,
                     Detail {
                         connection: snapshot.clone(),
-                        speed: (!history).then(|| app.metrics.speed(&id)),
+                        speed: (!history).then(|| app.inspect.connection_speed(&app.metrics, &id)),
                         selected: 0,
                     },
                 ));
@@ -910,7 +1035,7 @@ impl Layout {
             let close_id = c.id.clone();
             tool(
                 format!("close-connection-{}", c.id),
-                format!("{} · {host}", t("关闭", "Close")),
+                format!("{} · {host}", t("Close")),
                 Icon::X,
                 p,
             )
@@ -1016,5 +1141,36 @@ mod tests {
         assert!(layout.overflow);
         assert_eq!(layout.fields.len(), Column::ALL.len());
         assert!(layout.fields.iter().all(|(c, w)| *w >= c.width()));
+    }
+
+    #[test]
+    fn custom_widths_persist_reset_clamp_and_override_during_resize() {
+        let mut prefs = Preferences::default();
+        prefs.connection_widths.insert("host".into(), 300);
+        prefs.connection_widths.insert("type".into(), 20);
+        let draft = Editor::new(&prefs, 900.);
+        let mut saved = Preferences::default();
+        draft.save(&mut saved);
+        assert_eq!(saved.connection_widths, prefs.connection_widths);
+
+        let layout = Layout::new(&prefs, 1200., false);
+        let width_of =
+            |l: &Layout, col: Column| l.fields.iter().find(|(c, _)| *c == col).unwrap().1;
+        assert_eq!(width_of(&layout, Host), 300.);
+        assert_eq!(width_of(&layout, Protocol), super::MIN_WIDTH);
+        assert!(width_of(&layout, Route) > Route.width());
+
+        let active = super::ColumnResize {
+            field: Host,
+            start_x: 0.,
+            start_width: 300.,
+            width: 950.,
+        };
+        let resized = Layout::new_with_resize(&prefs, 900., false, Some(active));
+        assert_eq!(width_of(&resized, Host), super::MAX_WIDTH);
+        assert!(resized.overflow);
+
+        Editor::reset(900.).save(&mut saved);
+        assert!(saved.connection_widths.is_empty());
     }
 }

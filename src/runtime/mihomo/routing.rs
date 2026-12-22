@@ -65,7 +65,7 @@ fn set_mode(api: &Controller, mode: Mode) -> Result<()> {
     api.set_mode(mode.as_str())?;
     ensure!(
         Mode::parse(&api.mode()?) == Some(mode),
-        "代理模式未生效 · Mode mismatch"
+        msgid!("Mode mismatch")
     );
     Ok(())
 }
@@ -128,7 +128,7 @@ impl Plan {
 fn check_initial(api: &Controller, previous: &str) -> Result<()> {
     ensure!(
         api.selection("GLOBAL")?.as_deref() == Some(previous),
-        "请刷新代理组 · Refresh group before switching"
+        msgid!("Refresh group before switching")
     );
     Ok(())
 }
@@ -191,8 +191,7 @@ impl ModeChange {
             Some((old, _)) if self.attempted.get() => api.choose("GLOBAL", Some(old)),
             _ => Ok(()),
         };
-        mode.and(choice)
-            .context("恢复原代理模式失败 · Mode rollback failed")
+        mode.and(choice).context(msgid!("Mode rollback failed"))
     }
 }
 
@@ -255,7 +254,7 @@ impl Mihomo {
                 if let Some((name, old)) = &parent {
                     ensure!(
                         api.selection(name)?.as_ref() == Some(old),
-                        "请刷新代理组 · Refresh group before switching"
+                        msgid!("Refresh group before switching")
                     );
                     // A failed readback can still follow a successful PUT.
                     attempted.set(true);
@@ -273,7 +272,7 @@ impl Mihomo {
                 let restore_child = api.choose(group, previous.as_deref());
                 restore_parent
                     .and(restore_child)
-                    .context("恢复原代理节点失败 · Selection rollback failed")
+                    .context(msgid!("Selection rollback failed"))
             },
         )?;
         self.remember(group.into(), node.map(str::to_owned));
@@ -349,7 +348,7 @@ impl Mihomo {
                     live.reload(plan)?;
                     ensure!(
                         live.api.selections()? == live.plan.selected,
-                        "恢复原代理节点失败 · Selection rollback failed"
+                        msgid!("Selection rollback failed")
                     );
                 } else if live.forwards.server.take().is_some() {
                     // Discard any packets or connection attempts queued during

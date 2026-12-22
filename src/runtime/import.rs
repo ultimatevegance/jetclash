@@ -63,7 +63,7 @@ impl Import {
                         .to_owned();
                 }
                 let input = String::from_utf8(read_limited(&path, MAX_PROFILE)?)
-                    .context("请选择 UTF-8 配置 · Expected a UTF-8 profile")?;
+                    .context(msgid!("Expected a UTF-8 profile"))?;
                 return local(name, &input);
             }
             Input::Text(text) => text,
@@ -98,7 +98,7 @@ impl Import {
         let data = if let Some(expected) = self.retry_via {
             ensure!(
                 !source.use_proxy && !source.system_proxy && expected > 0 && Some(expected) == port,
-                "测试路径已改变 · Test route changed"
+                msgid!("Test route changed")
             );
             let once = Source {
                 use_proxy: true,
@@ -154,7 +154,7 @@ pub fn local(name: String, text: &str) -> Result<Profile> {
 fn system_route(status: ProxyStatus) -> Result<Proxy> {
     ensure!(
         status.manual && !status.pac && !status.auto_discovery,
-        "需要手动系统代理 · A manual system proxy is required"
+        msgid!("A manual system proxy is required")
     );
     // ProxyStatus supplies validated host:port strings, or just the protocol
     // for redacted endpoints. Reject missing and ambiguous routes per scheme.
@@ -192,13 +192,11 @@ pub(crate) fn download_cancellable(
         timeout_secs: source.timeout_secs,
         trusted_redirect_hosts: source.trusted_redirect_hosts.clone(),
         proxy: if source.use_proxy {
-            Proxy::Mihomo(
-                port.context("订阅指定使用代理，请先启动内核 · Start Mihomo before updating")?,
-            )
+            Proxy::Mihomo(port.context(msgid!("Start Mihomo before updating"))?)
         } else if source.system_proxy {
             system_route(
                 SystemProxy::inspect()
-                    .map_err(|_| anyhow!("无法读取系统代理 · Cannot inspect system proxy"))?,
+                    .map_err(|_| anyhow!(msgid!("Cannot inspect system proxy")))?,
             )?
         } else {
             Proxy::Direct
@@ -210,7 +208,7 @@ pub(crate) fn download_cancellable(
 pub fn refresh(profile: &mut Profile, previous: &Profile, data: Downloaded) -> Result<()> {
     ensure!(
         profile.source == previous.source && Arc::ptr_eq(&profile.yaml, &previous.yaml),
-        "订阅在更新期间已修改，已保留你的编辑 · Subscription changed during refresh"
+        msgid!("Subscription changed during refresh")
     );
     let src = profile.source.as_mut().context("Missing remote source")?;
     // A missing header is unknown, not an up-to-date reading from a previous response.

@@ -2,9 +2,11 @@
 //! in particular, script strings are never executed and URLs are never fetched.
 use crate::local;
 use anyhow::{Result, anyhow, ensure};
+use flate2::bufread::DeflateDecoder;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
+    io::Read,
     path::Path,
 };
 
@@ -157,7 +159,7 @@ impl Input {
     }
 }
 
-/// Read only a user-selected Verge data directory or its original stored ZIP32.
+/// Read only a user-selected Verge data directory or its Stored/Deflate ZIP32.
 /// Does not discover installations, extract files or restore credentials.
 pub fn read_verge(path: &Path) -> Result<VergeData> {
     let mut input = Input::default();
@@ -204,9 +206,59 @@ fn take<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
     Ok(head)
 }
 
-// The original writer uses Stored and seekable output. Walk the directory in
-// lockstep with the local records: no deflation, overlaps, hidden entries,
-// duplicate names, encryption, ZIP64, alternate names or data descriptors.
+fn verify_and_decode(
+    method: usize,
+    payload: &[u8],
+    expected_size: usize,
+    expected_crc: u32,
+    limit: usize,
+    mut sink: impl FnMut(&[u8]),
+) -> Result<()> {
+    ensure!(expected_size <= limit, "migration size limit exceeded");
+    match method {
+        0 => {
+            ensure!(
+                payload.len() == expected_size && crc32fast::hash(payload) == expected_crc,
+                INVALID
+            );
+            sink(payload);
+            Ok(())
+        }
+        8 => {
+            let mut decoder = DeflateDecoder::new(payload);
+            let mut hasher = crc32fast::Hasher::new();
+            let mut written = 0usize;
+            let mut buf = [0u8; 8192];
+            {
+                let mut limited = (&mut decoder).take((expected_size as u64) + 1);
+                loop {
+                    let n = match limited.read(&mut buf) {
+                        Ok(0) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Ok(n) => n,
+                        Err(_) => return Err(anyhow!(INVALID)),
+                    };
+                    written += n;
+                    ensure!(written <= expected_size, INVALID);
+                    hasher.update(&buf[..n]);
+                    sink(&buf[..n]);
+                }
+            }
+            ensure!(
+                written == expected_size
+                    && decoder.into_inner().is_empty()
+                    && hasher.finalize() == expected_crc,
+                INVALID
+            );
+            Ok(())
+        }
+        _ => Err(anyhow!(INVALID)),
+    }
+}
+
+// Walk the central directory in lockstep with local records: Stored or Deflate
+// only, no overlaps, hidden entries, duplicate names, encryption, ZIP64,
+// extra fields, comments, alternate names or data descriptors.
 fn read_zip(data: &[u8], input: &mut Input) -> Result<()> {
     let word = |s: &[u8], i: usize| u16::from_le_bytes([s[i], s[i + 1]]) as usize;
     let long =
@@ -226,15 +278,26 @@ fn read_zip(data: &[u8], input: &mut Input) -> Result<()> {
         .ok_or_else(|| anyhow!(INVALID))?;
     ensure!(directory.len() == long(end, 12), INVALID);
     let mut folder = false;
+    let mut inflated = 0usize;
     for _ in 0..count {
         let dir = take(&mut directory, 46)?;
+        let flags = word(dir, 8);
+        let method = word(dir, 10);
+        let allowed_flags = match method {
+            0 => 0x800,
+            // Deflate level hint bits (1–2) are harmless; encryption/descriptor bits stay rejected.
+            8 => 0x806,
+            _ => return Err(anyhow!(INVALID)),
+        };
+        let compressed_size = long(dir, 20);
+        let uncompressed_size = long(dir, 24);
+        let expected_crc = u32::from_le_bytes([dir[16], dir[17], dir[18], dir[19]]);
         ensure!(
             &dir[..4] == b"PK\x01\x02"
                 && dir[30..36] == [0; 6]
                 && long(dir, 42) == long(end, 16) - files.len()
-                && word(dir, 8) & !0x800 == 0
-                && word(dir, 10) == 0
-                && long(dir, 20) == long(dir, 24)
+                && flags & !allowed_flags == 0
+                && (method != 0 || compressed_size == uncompressed_size)
                 && word(dir, 28) <= 264,
             INVALID
         );
@@ -247,21 +310,49 @@ fn read_zip(data: &[u8], input: &mut Input) -> Result<()> {
             INVALID
         );
         let name = std::str::from_utf8(name).map_err(|_| anyhow!(INVALID))?;
-        let payload = take(&mut files, long(dir, 20))?;
-        ensure!(crc32fast::hash(payload) as usize == long(dir, 16), INVALID);
+        let payload = take(&mut files, compressed_size)?;
         let mode = word(dir, 40) & 0o170000;
         if name == "profiles/" {
             ensure!(
-                !folder && payload.is_empty() && matches!(mode, 0 | 0o040000),
+                !folder
+                    && method == 0
+                    && compressed_size == 0
+                    && uncompressed_size == 0
+                    && expected_crc == 0
+                    && payload.is_empty()
+                    && matches!(mode, 0 | 0o040000),
                 INVALID
             );
             folder = true;
         } else {
             ensure!(matches!(mode, 0 | 0o100000) && dir[38] & 0x18 == 0, INVALID);
+            let mut verified = false;
             input.add(name, |limit| {
-                ensure!(payload.len() <= limit, "migration size limit exceeded");
-                Ok(payload.to_vec())
+                verified = true;
+                let max_limit = limit.min(TOTAL.saturating_sub(inflated));
+                let mut data = Vec::new();
+                verify_and_decode(
+                    method,
+                    payload,
+                    uncompressed_size,
+                    expected_crc,
+                    max_limit,
+                    |chunk| data.extend_from_slice(chunk),
+                )?;
+                Ok(data)
             })?;
+            if !verified {
+                let cap = PROFILE.min(TOTAL.saturating_sub(inflated));
+                verify_and_decode(
+                    method,
+                    payload,
+                    uncompressed_size,
+                    expected_crc,
+                    cap,
+                    |_| {},
+                )?;
+            }
+            inflated += uncompressed_size;
         }
     }
     ensure!(directory.is_empty() && files.is_empty(), INVALID);

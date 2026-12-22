@@ -10,14 +10,11 @@ use std::net::IpAddr;
 mod tests;
 
 pub(super) fn label() -> &'static str {
-    t("创建或编辑规则", "Create or edit rule")
+    t("Create or edit rule")
 }
 
 fn stale() -> &'static str {
-    t(
-        "订阅已更新，请重新打开编辑器",
-        "The profile changed while editing",
-    )
+    t("The profile changed while editing")
 }
 
 fn safe(s: &str) -> bool {
@@ -305,7 +302,7 @@ impl Picker {
         let choosing_policy = self.selected.is_some();
         let bar = toolbar()
             .child(
-                action("connection-rule-back", t("返回", "Back"), None, false, p)
+                action("connection-rule-back", t("Back"), None, false, p)
                     .track_focus(focus)
                     .on_click(cx.listener(|app, _, w, cx| {
                         app.inspect.back_from_connection_rule();
@@ -317,11 +314,11 @@ impl Picker {
             )
             .child(headline(
                 if self.review.is_some() {
-                    t("正在检查规则…", "Checking rules…")
+                    t("Checking rules…")
                 } else if choosing_policy {
-                    t("策略", "Policy")
+                    t("Policy")
                 } else {
-                    t("匹配内容", "Match")
+                    t("Match")
                 },
                 p,
             ));
@@ -406,11 +403,7 @@ impl JetClash {
         };
         let conditions = conditions(&detail.connection);
         if conditions.is_empty() {
-            return self.notify(
-                t("没有可用的匹配条件。", "No usable match conditions.").into(),
-                false,
-                cx,
-            );
+            return self.notify(t("No usable match conditions.").into(), false, cx);
         }
         let policies = ["DIRECT", "REJECT"]
             .into_iter()
@@ -477,13 +470,10 @@ impl JetClash {
                     return app.notify(stale().into(), true, cx);
                 }
                 let Ok(edit) = result else {
-                    return app.notify(t(
-                        "无法安全修改规则，请在订阅增强中检查规则。",
-                        "Couldn’t safely update the rules. Check the rules in profile enhancements.",
-                    ).into(), true, cx);
+                    return app.notify(t("Couldn’t safely update the rules. Check the rules in profile enhancements.").into(), true, cx);
                 };
                 if edit.old.as_ref() == Some(&edit.line) {
-                    return app.notify(t("该规则已使用此策略。", "This rule already uses that policy.").into(), false, cx);
+                    return app.notify(t("This rule already uses that policy.").into(), false, cx);
                 }
                 app.confirm_connection_rule(opened, target, edit, w, cx);
             });
@@ -500,35 +490,25 @@ impl JetClash {
         cx: &mut Context<Self>,
     ) {
         let heading = if edit.old.is_some() {
-            t("编辑规则", "Edit rule")
+            t("Edit rule")
         } else {
-            t("创建规则", "Create rule")
+            t("Create rule")
         };
         let caption = format!(
             "{}: {}\n{}\n{} #{}\n{}{}\n{}\n{}",
-            t("当前订阅增强", "Active profile enhancements"),
+            t("Active profile enhancements"),
             opened.active().name,
-            t(
-                "连接快照可能来自其他订阅。",
-                "The connection snapshot may come from another profile."
-            ),
+            t("The connection snapshot may come from another profile."),
             edit.section,
             edit.index + 1,
             edit.old.map(|old| format!("{old}\n→ ")).unwrap_or_default(),
             edit.line,
             t(
-                "前置规则在原规则之前，追加规则在之后。合并、脚本或规则库可能改变优先级。",
                 "Prepend runs before original rules and append after them. Merges, scripts or the rule library may change priority."
             ),
-            t(
-                "仅修改增强规则，原订阅不变。",
-                "Only rule overrides will change. The original profile stays intact."
-            )
+            t("Only rule overrides will change. The original profile stays intact.")
         );
-        let confirm = t(
-            "确认写入当前订阅增强",
-            "Confirm changes to active profile enhancements",
-        );
+        let confirm = t("Confirm changes to active profile enhancements");
         let form = dialog::Form::new(heading, Icon::Rules)
             .caption(caption)
             .flag("confirmed", confirm, false);

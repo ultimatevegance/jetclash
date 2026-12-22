@@ -7,9 +7,8 @@ use std::{collections::HashSet, net::IpAddr};
 use uuid::Uuid;
 
 const LIMIT: usize = 4096;
-const INVALID: &str = "无法核验连接快照 · Could not verify the connection snapshot";
-const LARGE: &str =
-    "活动连接超过 4096 条，请稍后重试 · More than 4096 active connections. Try again later.";
+const INVALID: &str = msgid!("Could not verify the connection snapshot");
+const LARGE: &str = msgid!("More than 4096 active connections. Try again later.");
 
 #[derive(Deserialize)]
 pub(crate) struct Tracker {

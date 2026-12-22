@@ -164,14 +164,11 @@ fn rows(s: &State) -> Vec<Row> {
     use Action::*;
     use Row::{Branch, Separator};
     let language = jetclash_i18n::lookup(&s.language).unwrap_or(&jetclash_i18n::ENGLISH);
-    let t = |en: &'static str, cn: &'static str, tw: &'static str| match language.tag {
-        "zh-TW" => tw,
-        _ => language.text(cn, en),
-    };
+    let t = |key: &'static str| language.tr(key);
     let modes = [
-        ("rule", t("Rule", "规则", "規則")),
-        ("global", t("Global", "全局", "全域")),
-        ("direct", t("Direct", "直连", "直連")),
+        ("rule", t("Rule")),
+        ("global", t("Global")),
+        ("direct", t("Direct")),
     ]
     .into_iter()
     .map(|(key, text)| {
@@ -206,10 +203,7 @@ fn rows(s: &State) -> Vec<Row> {
                 || options.len() < choices.len()
                 || s.truncated_groups.contains(group)
             {
-                options.push(item(
-                    t("Show all proxies…", "查看全部节点…", "檢視所有節點…"),
-                    MoreProxies(group.clone()),
-                ));
+                options.push(item(t("Show all proxies…"), MoreProxies(group.clone())));
             }
             groups.push(Branch(
                 group.clone(),
@@ -219,11 +213,7 @@ fn rows(s: &State) -> Vec<Row> {
         }
         if s.more_groups || groups.len() < s.groups.len() {
             groups.push(item(
-                t(
-                    "Show all proxy groups…",
-                    "查看全部代理组…",
-                    "檢視所有代理群組…",
-                ),
+                t("Show all proxy groups…"),
                 MoreProxies(String::new()),
             ));
         }
@@ -235,74 +225,51 @@ fn rows(s: &State) -> Vec<Row> {
                 .map(|(id, name)| checked(name, Profile(id.clone()), id == &s.active)),
         );
         if profiles.len() < s.profiles.len() {
-            profiles.push(item(
-                t(
-                    "Show more in JetClash…",
-                    "在 JetClash 中查看更多…",
-                    "在 JetClash 中檢視更多…",
-                ),
-                Show,
-            ));
+            profiles.push(item(t("Show more in JetClash…"), Show));
         }
     }
     if !profiles.is_empty() {
         profiles.push(Separator);
     }
     profiles.push(Row::Item(
-        t("Update all profiles", "更新全部订阅", "更新全部訂閱").into(),
+        t("Update all profiles").into(),
         UpdateProfiles,
         None,
         !s.profiles.is_empty(),
     ));
     let core = if s.running {
-        t("Stop core", "停止内核", "停止核心")
+        t("Stop core")
     } else {
-        t("Start core", "启动内核", "啟動核心")
+        t("Start core")
     };
-    let show = || item(t("Show JetClash", "显示 JetClash", "顯示 JetClash"), Show);
+    let show = || item(t("Show JetClash"), Show);
     let mut entries = std::collections::HashMap::from([
         ("dashboard", show()),
         (
             "outbound_modes",
-            Branch(
-                t("Proxy mode", "代理模式", "代理模式").into(),
-                s.running,
-                modes,
-            ),
+            Branch(t("Proxy mode").into(), s.running, modes),
         ),
         (
             "proxies",
             Branch(
-                t("Proxy groups", "代理组", "代理群組").into(),
+                t("Proxy groups").into(),
                 s.running && !groups.is_empty(),
                 groups,
             ),
         ),
         (
             "profiles",
-            Branch(t("Profiles", "订阅", "訂閱").into(), true, profiles),
+            Branch(t("tray::Profiles").into(), true, profiles),
         ),
         (
             "system_proxy",
-            checked(
-                t("System proxy", "系统代理", "系統代理"),
-                ToggleSystem,
-                s.system,
-            ),
+            checked(t("System proxy"), ToggleSystem, s.system),
         ),
-        (
-            "tun_mode",
-            checked(t("TUN mode", "TUN 模式", "TUN 模式"), ToggleTun, s.tun),
-        ),
+        ("tun_mode", checked(t("TUN mode"), ToggleTun, s.tun)),
         (
             "copy_env",
             Row::Item(
-                t(
-                    "Copy proxy shell commands",
-                    "复制代理环境变量命令",
-                    "複製代理環境變數指令",
-                )
-                .into(),
+                t("Copy proxy shell commands").into(),
                 CopyEnv,
                 None,
                 s.running,
@@ -311,31 +278,19 @@ fn rows(s: &State) -> Vec<Row> {
         (
             "close_all_connections",
             Row::Item(
-                t("Close all connections", "关闭全部连接", "關閉所有連線").into(),
+                t("tray::Close all connections").into(),
                 CloseConnections,
                 None,
                 s.running,
             ),
         ),
-        (
-            "conf_dir",
-            item(
-                t("Open data folder", "打开数据目录", "開啟資料目錄"),
-                OpenData,
-            ),
-        ),
-        (
-            "logs_dir",
-            item(
-                t("Open logs folder", "打开日志目录", "開啟日誌目錄"),
-                OpenLogs,
-            ),
-        ),
+        ("conf_dir", item(t("Open data folder"), OpenData)),
+        ("logs_dir", item(t("Open logs folder"), OpenLogs)),
         ("toggle_core", item(core, ToggleCore)),
         (
             "restart_clash",
             Row::Item(
-                t("Restart Mihomo", "重启内核", "重新啟動核心").into(),
+                t("Restart Mihomo").into(),
                 Restart,
                 None,
                 s.running && !s.restart_blocked,
@@ -344,7 +299,7 @@ fn rows(s: &State) -> Vec<Row> {
         (
             "restart_app",
             Row::Item(
-                t("Restart JetClash", "重启 JetClash", "重新啟動 JetClash").into(),
+                t("Restart JetClash").into(),
                 RestartApp,
                 None,
                 !s.restart_blocked,
@@ -353,30 +308,15 @@ fn rows(s: &State) -> Vec<Row> {
         (
             "lightweight_mode",
             if s.lightweight {
-                item(
-                    t("Exit lightweight mode", "退出轻量模式", "退出輕量模式"),
-                    ExitLightweight,
-                )
+                item(t("Exit lightweight mode"), ExitLightweight)
             } else {
-                item(
-                    t("Enter lightweight mode", "进入轻量模式", "進入輕量模式"),
-                    Lightweight,
-                )
+                item(t("Enter lightweight mode"), Lightweight)
             },
         ),
-        ("settings", item(t("Settings…", "设置…", "設定…"), Settings)),
-        (
-            "about",
-            item(t("About JetClash", "关于 JetClash", "關於 JetClash"), About),
-        ),
-        (
-            "check_updates",
-            item(t("Check for Updates", "检查更新", "檢查更新"), CheckUpdates),
-        ),
-        (
-            "exit",
-            item(t("Quit JetClash", "退出 JetClash", "結束 JetClash"), Quit),
-        ),
+        ("settings", item(t("Settings…"), Settings)),
+        ("about", item(t("About JetClash"), About)),
+        ("check_updates", item(t("Check for Updates"), CheckUpdates)),
+        ("exit", item(t("Quit JetClash"), Quit)),
     ]);
     let order: Vec<_> = if s.tray_menu.is_empty() {
         DEFAULT_TRAY_MENU.to_vec()
@@ -414,27 +354,11 @@ fn rows(s: &State) -> Vec<Row> {
     }
     if s.switch_failed {
         result.insert(0, Separator);
-        result.insert(
-            0,
-            item(
-                t(
-                    "Switch failed. Open JetClash",
-                    "切换失败，打开 JetClash 查看",
-                    "切換失敗，開啟 JetClash 查看",
-                ),
-                Show,
-            ),
-        );
+        result.insert(0, item(t("Switch failed. Open JetClash"), Show));
     }
     if s.tun_unknown {
         result.insert(0, Separator);
-        result.insert(
-            0,
-            item(
-                t("Retry TUN cleanup", "重试清理 TUN", "重試清理 TUN"),
-                RetryTunCleanup,
-            ),
-        );
+        result.insert(0, item(t("Retry TUN cleanup"), RetryTunCleanup));
     }
     result
 }

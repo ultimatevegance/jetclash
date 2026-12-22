@@ -81,33 +81,17 @@ pub struct State {
 pub use tray::DEFAULT_TRAY_MENU;
 
 /// Editable functions in the order used by Clash Verge Rev's hotkey viewer.
-/// Each tuple is (settings ID, Simplified Chinese, English). System shortcuts
+/// Each tuple is (settings ID, English msgid). System shortcuts
 /// such as macOS Cmd+Q and Cmd+W belong to the focused window.
-pub const HOTKEYS: &[(&str, &str, &str)] = &[
-    (
-        "open_or_close_dashboard",
-        "打开/关闭面板",
-        "Open/Close Dashboard",
-    ),
-    ("clash_mode_rule", "规则模式", "Rule Mode"),
-    ("clash_mode_global", "全局模式", "Global Mode"),
-    ("clash_mode_direct", "直连模式", "Direct Mode"),
-    (
-        "toggle_system_proxy",
-        "打开/关闭系统代理",
-        "Enable/Disable System Proxy",
-    ),
-    (
-        "toggle_tun_mode",
-        "打开/关闭 TUN 模式",
-        "Enable/Disable TUN Mode",
-    ),
-    (
-        "entry_lightweight_mode",
-        "进入轻量模式",
-        "Enter Lightweight Mode",
-    ),
-    ("reactivate_profiles", "重新激活订阅", "Reactivate Profiles"),
+pub const HOTKEYS: &[(&str, &str)] = &[
+    ("open_or_close_dashboard", "Open/Close Dashboard"),
+    ("clash_mode_rule", "Rule Mode"),
+    ("clash_mode_global", "Global Mode"),
+    ("clash_mode_direct", "Direct Mode"),
+    ("toggle_system_proxy", "Enable/Disable System Proxy"),
+    ("toggle_tun_mode", "Enable/Disable TUN Mode"),
+    ("entry_lightweight_mode", "Enter Lightweight Mode"),
+    ("reactivate_profiles", "Reactivate Profiles"),
 ];
 
 /// Translate settings into [`Desktop::set_hotkeys`] input without registering
@@ -368,8 +352,8 @@ mod tests {
             Action::ReactivateProfiles,
         ];
         assert_eq!(HOTKEYS.len(), expected.len());
-        for (&(id, zh, en), action) in HOTKEYS.iter().zip(expected) {
-            assert!(!zh.is_empty() && !en.is_empty());
+        for (&(id, en), action) in HOTKEYS.iter().zip(expected) {
+            assert!(!en.is_empty());
             let input = BTreeMap::from([(format!(" {id} "), " CMD+OPTION+UP ".into())]);
             assert_eq!(
                 bindings(&input).unwrap(),

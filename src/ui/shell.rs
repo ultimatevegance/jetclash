@@ -111,14 +111,14 @@ pub(super) const PAGES: [Watch; 8] = [
 ];
 pub(super) fn info(page: Watch) -> (&'static str, &'static str, Icon) {
     match page {
-        Watch::Home => ("home", t("概览", "Overview"), Icon::Home),
-        Watch::Proxies => ("proxies", t("代理节点", "Proxies"), Icon::Proxies),
-        Watch::Profiles => ("profiles", t("订阅管理", "Profiles"), Icon::Profiles),
-        Watch::Connections => ("connections", t("连接", "Connections"), Icon::Connections),
-        Watch::Rules => ("rules", t("规则", "Rules"), Icon::Rules),
-        Watch::Logs => ("logs", t("日志", "Logs"), Icon::Log),
-        Watch::Tests => ("tests", t("网络检测", "Diagnostics"), Icon::Tests),
-        Watch::Settings => ("settings", t("设置", "Settings"), Icon::Settings),
+        Watch::Home => ("home", t("Overview"), Icon::Home),
+        Watch::Proxies => ("proxies", t("Proxies"), Icon::Proxies),
+        Watch::Profiles => ("profiles", t("Profiles"), Icon::Profiles),
+        Watch::Connections => ("connections", t("Connections"), Icon::Connections),
+        Watch::Rules => ("rules", t("Rules"), Icon::Rules),
+        Watch::Logs => ("logs", t("Logs"), Icon::Log),
+        Watch::Tests => ("tests", t("Diagnostics"), Icon::Tests),
+        Watch::Settings => ("settings", t("Settings"), Icon::Settings),
         Watch::Hidden => ("hidden", "", Icon::Moon),
     }
 }
@@ -165,30 +165,30 @@ pub fn install(prefs: &Preferences, cx: &mut App) {
 pub(super) fn menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("JetClash").items([
-            MenuItem::action(t("关于 JetClash", "About JetClash"), ShowAbout),
-            MenuItem::action(t("检查更新", "Check for Updates"), CheckUpdates),
+            MenuItem::action(t("About JetClash"), ShowAbout),
+            MenuItem::action(t("Check for Updates"), CheckUpdates),
             MenuItem::Separator,
-            MenuItem::action(t("设置…", "Settings…"), ShowSettings),
+            MenuItem::action(t("Settings…"), ShowSettings),
             MenuItem::Separator,
-            MenuItem::action(t("退出 JetClash", "Quit JetClash"), Quit),
+            MenuItem::action(t("Quit JetClash"), Quit),
         ]),
-        Menu::new(t("文件", "File")).items([
-            MenuItem::action(t("导入订阅…", "Import Profile…"), AddProfile),
-            MenuItem::action(t("切换节点…", "Switch Proxy…"), QuickSwitch),
-            MenuItem::action(t("收起或展开侧栏", "Toggle sidebar"), ToggleSidebar),
-            MenuItem::action(t("刷新", "Refresh"), Reload),
+        Menu::new(t("File")).items([
+            MenuItem::action(t("Import Profile…"), AddProfile),
+            MenuItem::action(t("Switch Proxy…"), QuickSwitch),
+            MenuItem::action(t("Toggle sidebar"), ToggleSidebar),
+            MenuItem::action(t("Refresh"), Reload),
             MenuItem::Separator,
-            MenuItem::action(t("关闭窗口", "Close Window"), CloseWindow),
+            MenuItem::action(t("Close Window"), CloseWindow),
         ]),
-        Menu::new(t("编辑", "Edit")).items([
-            MenuItem::action(t("撤销", "Undo"), input::Undo),
-            MenuItem::action(t("重做", "Redo"), input::Redo),
+        Menu::new(t("Edit")).items([
+            MenuItem::action(t("Undo"), input::Undo),
+            MenuItem::action(t("Redo"), input::Redo),
             MenuItem::Separator,
-            MenuItem::action(t("剪切", "Cut"), input::Cut),
-            MenuItem::action(t("复制", "Copy"), input::Copy),
-            MenuItem::action(t("粘贴", "Paste"), input::Paste),
-            MenuItem::action(t("全选", "Select All"), input::SelectAll),
-            MenuItem::action(t("查找", "Find"), Find),
+            MenuItem::action(t("Cut"), input::Cut),
+            MenuItem::action(t("Copy"), input::Copy),
+            MenuItem::action(t("Paste"), input::Paste),
+            MenuItem::action(t("Select All"), input::SelectAll),
+            MenuItem::action(t("Find"), Find),
         ]),
     ]);
 }
@@ -320,7 +320,7 @@ impl JetClash {
                 } else {
                     nav.child(
                         text(
-                            t("监控与诊断", "Monitoring"),
+                            t("Monitoring"),
                             12.,
                             if p.base.a < 1. { p.dim } else { p.muted },
                         )
@@ -359,7 +359,7 @@ impl JetClash {
             })
             .when(!small, |s| {
                 s.child(
-                    tool("find-proxy", t("搜索节点", "Find proxies"), Icon::Search, p)
+                    tool("find-proxy", t("Find proxies"), Icon::Search, p)
                         .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
                 )
             });
@@ -424,14 +424,14 @@ impl JetClash {
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.search)
-                        .aria_label(t("搜索", "Search"))
+                        .aria_label(t("Search"))
                         .appearance(false)
                         .text_size(px(14.)),
                 ),
             )
             .when(!query.is_empty(), |s| {
                 s.child(
-                    tool("clear-query", t("清空搜索", "Clear search"), Icon::X, p)
+                    tool("clear-query", t("Clear search"), Icon::X, p)
                         .size(px(24.))
                         .on_click(cx.listener(|app, _, w, cx| {
                             // The clear button leaves the focus tree as soon as
@@ -452,20 +452,12 @@ impl JetClash {
                 |s| {
                     s.children(
                         [
-                            (
-                                "Aa",
-                                self.search_options.match_case,
-                                t("区分大小写", "Match case"),
-                            ),
-                            (
-                                "ab",
-                                self.search_options.match_whole_word,
-                                t("全字匹配", "Whole word"),
-                            ),
+                            ("Aa", self.search_options.match_case, t("Match case")),
+                            ("ab", self.search_options.match_whole_word, t("Whole word")),
                             (
                                 ".*",
                                 self.search_options.use_regular_expression,
-                                t("正则表达式", "Regular expression"),
+                                t("Regular expression"),
                             ),
                         ]
                         .into_iter()
@@ -508,9 +500,9 @@ impl JetClash {
     }
     fn sidebar_toggle(&self, p: Palette, cx: &Context<Self>) -> Button {
         let label = if self.display_preferences().collapsed {
-            t("展开侧栏", "Expand sidebar")
+            t("Expand sidebar")
         } else {
-            t("收起侧栏", "Collapse sidebar")
+            t("Collapse sidebar")
         };
         tool("collapse", label, Icon::Collapse, p)
             .on_click(cx.listener(|app, _, _, cx| app.toggle_sidebar(cx)))
@@ -561,7 +553,7 @@ impl JetClash {
             )
             .when(page == Watch::Home && side < EXPANDED_MIN, |s| {
                 s.child(
-                    p.hit("quick-search", t("搜索节点", "Find proxies"))
+                    p.hit("quick-search", t("Find proxies"))
                         .gap(px(10.))
                         .h(px(36.))
                         .w(px((width * 0.3).clamp(185., 250.)))
@@ -572,7 +564,7 @@ impl JetClash {
                         .hover(move |s| s.bg(p.hover))
                         .when(i18n::rtl(), |s| s.flex_row_reverse())
                         .child(icon(Icon::Search, 16., p.muted))
-                        .child(text(t("搜索节点", "Find proxies"), 14., p.muted).truncate())
+                        .child(text(t("Find proxies"), 14., p.muted).truncate())
                         .child(spacer())
                         .child(shortcut("K", p))
                         .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
@@ -585,7 +577,7 @@ impl JetClash {
                 s.child(
                     action(
                         "new-profile",
-                        t("导入订阅", "Import profile"),
+                        t("Import profile"),
                         Some(Icon::Plus),
                         true,
                         p,
@@ -600,7 +592,7 @@ impl JetClash {
                 ),
                 |s| {
                     s.child(
-                        tool("refresh", t("刷新", "Refresh"), Icon::Refresh, p)
+                        tool("refresh", t("Refresh"), Icon::Refresh, p)
                             .bg(p.soft)
                             .on_click(cx.listener(|app, _, _, cx| app.send(Command::Refresh, cx))),
                     )
@@ -679,21 +671,23 @@ impl JetClash {
                     .child(icon(glyph, 18., color))
                     .child(message)
                     .when(opened.is_some(), |s| {
-                        s.child(tool("dismiss", t("关闭", "Dismiss"), Icon::X, p).on_click(
-                            cx.listener(move |app, _, w, cx| {
-                                cx.stop_propagation();
-                                if let Some(n) = &mut app.notice
-                                    && n.opened == opened
-                                {
-                                    n.opened = None;
-                                    app.dismiss_switch(opened);
-                                    if !app.modal() {
-                                        app.focus.focus(w, cx);
+                        s.child(
+                            tool("dismiss", t("Dismiss"), Icon::X, p).on_click(cx.listener(
+                                move |app, _, w, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(n) = &mut app.notice
+                                        && n.opened == opened
+                                    {
+                                        n.opened = None;
+                                        app.dismiss_switch(opened);
+                                        if !app.modal() {
+                                            app.focus.focus(w, cx);
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
-                                }
-                            }),
-                        ))
+                                },
+                            )),
+                        )
                     })
                     .when(opened.is_none(), |s| {
                         s.child(center().size(px(32.)).child(icon(Icon::X, 18., p.dim)))
@@ -770,6 +764,8 @@ impl Render for JetClash {
             Some(self.share_overlay(p, width, height, cx))
         } else if self.structured_editor.is_some() {
             Some(self.structured_overlay(p, width, height, cx))
+        } else if self.uwp.is_some() {
+            Some(self.uwp_overlay(p, width, height, cx))
         } else {
             None
         };
@@ -858,6 +854,8 @@ impl Render for JetClash {
                         app.close_share(w, cx);
                     } else if app.structured_editor.is_some() {
                         app.close_structured(w, cx);
+                    } else if app.uwp.is_some() {
+                        app.close_uwp(w, cx);
                     } else if app.profile_menu.take().is_some() {
                         cx.notify();
                     } else if (app.page == Watch::Rules && app.back_rule_view(w, cx))
@@ -920,16 +918,13 @@ impl Render for StartupError {
             .p(px(25.))
             .gap(px(14.))
             .child(row().gap(px(12.)).child(art(Art::Mark, 38.)).child(strong(
-                t("无法启动 JetClash", "JetClash couldn’t start"),
+                t("JetClash couldn’t start"),
                 19.,
                 p.ink,
             )))
             .child(text(self.message.clone(), 14., p.dim))
             .child(text(
-                t(
-                    "现有配置已保留。请检查文件权限和可用空间。",
-                    "Your configuration has been preserved. Check permissions and available space.",
-                ),
+                t("Your configuration has been preserved. Check permissions and available space."),
                 13.,
                 p.muted,
             ))
@@ -939,19 +934,10 @@ impl Render for StartupError {
                     .justify_end()
                     .gap(px(12.))
                     .child(
-                        action(
-                            "locate",
-                            t("打开数据目录", "Show data folder"),
-                            None,
-                            false,
-                            p,
-                        )
-                        .on_click(move |_, _, cx| cx.reveal_path(&root)),
+                        action("locate", t("Show data folder"), None, false, p)
+                            .on_click(move |_, _, cx| cx.reveal_path(&root)),
                     )
-                    .child(
-                        action("quit", t("退出", "Quit"), None, true, p)
-                            .on_click(|_, _, cx| cx.quit()),
-                    ),
+                    .child(action("quit", t("Quit"), None, true, p).on_click(|_, _, cx| cx.quit())),
             )
     }
 }

@@ -19,9 +19,24 @@ LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
 SHOTS = "home profiles proxies connections impact".split()
 VERSION = build["VERSION"]
 DOWNLOAD = f'{build["REPO"]}/releases/download/{VERSION}/' if VERSION else None
+RELEASE = run_path(str(Path(__file__).with_name("release-assets.py")))
 FILES = {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip",
          "JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip",
-         "JetClash-windows-x86_64.zip", "JetClash-linux-x86_64.zip", "SHA256SUMS.txt"}
+         "JetClash-windows-x86_64.zip", "JetClash-linux-x86_64.zip",
+         "JetClash-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
+         "SHA256SUMS.txt"}
+assert FILES == set(RELEASE["ASSETS"]) | {RELEASE["SUMS"]}
+PREVIEW_FORBIDDEN = (
+    "/releases/",
+    "v0.0.1",
+    "v0.1.0",
+    "v1.0.0",
+    "JetClash-macos-",
+    "JetClash-windows-",
+    "JetClash-linux-",
+    "JetClash-engine-sources",
+    "SHA256SUMS.txt",
+)
 
 
 class Page(HTMLParser):
@@ -100,10 +115,12 @@ def static():
         assert path.read_text(encoding="utf8") == html, f"Run scripts/build-site.py: {path}"
         Page(path).check(path.parent.name if path.parent != SITE else "en")
         if not VERSION:
-            for obsolete in ("/releases/", "v0.0.1", "JetClash-macos-", "SHA256SUMS.txt"):
-                assert obsolete not in html, path
+            for obsolete in PREVIEW_FORBIDDEN:
+                assert obsolete not in html, (path, obsolete)
             assert f'class="primary" href="{build["REPO"]}"' in html
-        required = (VERSION, "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38") if VERSION else ()
+        required = (VERSION, "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38",
+                    "JetClash-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
+                    "GPL-3.0", "CC BY-SA 4.0") if VERSION else ()
         for text in (*required, "Mihomo v1.19.35", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO"):
             assert text in html
     shots = set()

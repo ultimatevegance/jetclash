@@ -169,14 +169,11 @@ fn tun_scope(core: &CoreStatus) -> Option<(&'static str, &'static str)> {
     tun::active(core).then(|| {
         (
             if core.system {
-                t("JetClash 已设置系统代理", "System proxy set by JetClash")
+                t("System proxy set by JetClash")
             } else {
-                t("TUN 模式", "TUN mode")
+                t("TUN mode")
             },
-            t(
-                "内核报告 TUN 已开启，尚未验证实际路由。",
-                "Core reports TUN enabled. Routing is unverified.",
-            ),
+            t("Core reports TUN enabled. Routing is unverified."),
         )
     })
 }
@@ -187,11 +184,8 @@ impl JetClash {
     fn network_scope(core: &CoreStatus, pac: bool) -> (&'static str, &'static str) {
         if core.recovery {
             return (
-                t("需要恢复系统代理", "Proxy recovery needed"),
-                t(
-                    "恢复上次退出前的系统代理设置。",
-                    "Restore the original proxy settings after the last exit.",
-                ),
+                t("Proxy recovery needed"),
+                t("Restore the original proxy settings after the last exit."),
             );
         }
         if (tun::unknown(core) || core.usable_port().is_some())
@@ -201,17 +195,14 @@ impl JetClash {
         }
         if !core.running {
             return (
-                t("本地代理已停止", "Local proxy offline"),
-                t(
-                    "启动内核后即可使用本地代理。",
-                    "Start the core to use your local proxy.",
-                ),
+                t("Local proxy offline"),
+                t("Start the core to use your local proxy."),
             );
         }
         if core.usable_port().is_none() {
             return (
-                t("无法确认内核状态", "Cannot confirm core status"),
-                t("请先停止正在运行的内核", "Stop the current core first"),
+                t("Cannot confirm core status"),
+                t("Stop the current core first"),
             );
         }
         // The lease records our last write. Other apps or a network change
@@ -219,22 +210,16 @@ impl JetClash {
         if core.system {
             (
                 if pac {
-                    t("JetClash 已设置 PAC", "PAC set by JetClash")
+                    t("PAC set by JetClash")
                 } else {
-                    t("JetClash 已设置系统代理", "System proxy set by JetClash")
+                    t("System proxy set by JetClash")
                 },
-                t(
-                    "可在「设置 → 网络与代理」中检查当前系统代理。",
-                    "Check the current system proxy in Settings → Network.",
-                ),
+                t("Check the current system proxy in Settings → Network."),
             )
         } else {
             (
-                t("本地代理已就绪", "Local proxy ready"),
-                t(
-                    "复制底部地址，在应用中设置 HTTP 或 SOCKS5 代理。",
-                    "Copy the address below to set up HTTP or SOCKS5 in your app.",
-                ),
+                t("Local proxy ready"),
+                t("Copy the address below to set up HTTP or SOCKS5 in your app."),
             )
         }
     }
@@ -258,7 +243,7 @@ impl JetClash {
             line = line.child(
                 action(
                     "proxy-recovery",
-                    t("恢复原设置", "Restore settings"),
+                    t("Restore settings"),
                     Some(Icon::History),
                     true,
                     p,
@@ -269,7 +254,7 @@ impl JetClash {
             line = line.child(
                 action(
                     "new-profile",
-                    t("导入订阅", "Import profile"),
+                    t("Import profile"),
                     Some(Icon::Plus),
                     false,
                     p,
@@ -466,39 +451,39 @@ impl JetClash {
                 )
         };
         let surface = || card(p).h_full().flex_1();
-        let total = |n| format!("{} {}", t("累计", "Total"), value(n));
+        let total = |n| format!("{} {}", t("Total"), value(n));
         let details = live
             .memory
             .filter(|n| *n > 0 && self.display_preferences().show_memory)
-            .map(|n| format!("{} {}", t("内存", "Memory"), value(n)))
-            .unwrap_or_else(|| format!("{} {}", t("已关闭", "Closed"), self.metrics.history.len()));
+            .map(|n| format!("{} {}", t("Memory"), value(n)))
+            .unwrap_or_else(|| format!("{} {}", t("Closed"), self.metrics.history.len()));
         row()
             .flex_shrink_0()
             .gap(px(12.))
             .when(i18n::rtl(), |r| r.flex_row_reverse())
             .child(surface().child(metric(
                 Icon::ArrowDown,
-                t("下载速度", "Download speed"),
+                t("Download speed"),
                 Signal::Download,
                 speed(self.metrics.down),
                 total(live.download),
             )))
             .child(surface().child(metric(
                 Icon::ArrowUp,
-                t("上传速度", "Upload speed"),
+                t("Upload speed"),
                 Signal::Upload,
                 speed(self.metrics.up),
                 total(live.upload),
             )))
             .child(
                 surface().child(
-                    p.hit("live-count", t("查看连接", "View connections"))
+                    p.hit("live-count", t("View connections"))
                         .size_full()
                         .rounded(px(p.radius.card))
                         .hover(move |s| s.bg(p.hover))
                         .child(metric(
                             Icon::Pulse,
-                            t("活动连接", "Active connections"),
+                            t("Active connections"),
                             Signal::Connections,
                             (live.items.len().to_string(), String::new()),
                             details,
@@ -557,7 +542,7 @@ impl JetClash {
                 .child(switch(on, p))
         };
         let proxy = if core.recovery {
-            p.hit("system-proxy", t("恢复原设置", "Restore settings"))
+            p.hit("system-proxy", t("Restore settings"))
                 .min_h(px(46.))
                 .flex_1()
                 .px(px(8.))
@@ -565,29 +550,22 @@ impl JetClash {
                 .gap(px(7.))
                 .bg(p.amber.alpha(0.11))
                 .child(icon(Icon::Warning, 18., p.amber))
-                .child(strong(
-                    t("恢复系统代理", "Restore system proxy"),
-                    13.,
-                    p.amber,
-                ))
+                .child(strong(t("Restore system proxy"), 13., p.amber))
                 .when(!busy, |s| {
                     s.on_click(cx.listener(|app, _, w, cx| app.setting("recover", w, cx)))
                 })
         } else {
             toggle(
                 "system-proxy",
-                t("系统代理", "System proxy"),
+                t("System proxy"),
                 Icon::Globe,
                 core.system,
                 if net.pac {
                     "PAC".into()
                 } else {
-                    t("手动", "Manual").into()
+                    t("Manual").into()
                 },
-                t(
-                    "仅对遵循系统代理设置的应用生效",
-                    "Applies to apps that use the system proxy.",
-                ),
+                t("Applies to apps that use the system proxy."),
             )
             .when(!busy, |s| {
                 s.on_click(cx.listener(|app, _, w, cx| app.setting("system", w, cx)))
@@ -624,13 +602,13 @@ impl JetClash {
         } else {
             toggle(
                 "toggle-tun",
-                t("TUN 模式", "TUN mode"),
+                t("TUN mode"),
                 Icon::Shield,
                 tun::active(core),
                 if self.tun_service.busy() {
-                    t("处理中", "Working").into()
+                    t("Working").into()
                 } else if !tun::MANAGED {
-                    t("不可用", "Unavailable").into()
+                    t("Unavailable").into()
                 } else {
                     net.tun_stack.to_uppercase()
                 },
@@ -647,7 +625,7 @@ impl JetClash {
             .when(horizontal, |s| s.flex_1())
             .when(!short && !horizontal, |s| {
                 s.child(
-                    text(t("代理模式", "Proxy mode"), 14., p.muted)
+                    text(t("Proxy mode"), 14., p.muted)
                         .font_weight(FontWeight::MEDIUM)
                         .when(i18n::rtl(), |s| s.text_right()),
                 )
@@ -658,20 +636,11 @@ impl JetClash {
             .px(px(4.))
             .flex_shrink_0()
             .when(i18n::rtl(), |s| s.flex_row_reverse())
-            .child(
-                headline(t("代理控制", "Proxy controls"), p)
-                    .min_w_0()
-                    .truncate(),
-            )
+            .child(headline(t("Proxy controls"), p).min_w_0().truncate())
             .child(spacer())
             .child(
-                tool(
-                    "network-settings",
-                    t("网络与代理", "Network"),
-                    Icon::Settings,
-                    p,
-                )
-                .on_click(cx.listener(|app, _, w, cx| app.network_settings(w, cx))),
+                tool("network-settings", t("Network"), Icon::Settings, p)
+                    .on_click(cx.listener(|app, _, w, cx| app.network_settings(w, cx))),
             );
         let frame = card(p)
             .px(px(if short { 8. } else { 12. }))
@@ -708,11 +677,11 @@ impl JetClash {
         }
         let displayed = chain.last().copied();
         let name = if !self.core.running && tun::unknown(&self.core) {
-            t("不可用", "Unavailable")
+            t("Unavailable")
         } else if !self.core.running {
-            t("内核已停止", "Core stopped")
+            t("Core stopped")
         } else if self.state.network.mode == Mode::Direct {
-            t("直连模式", "Direct mode")
+            t("Direct mode")
         } else {
             displayed
                 .map(|g| {
@@ -722,25 +691,25 @@ impl JetClash {
                         g.now.as_str()
                     }
                 })
-                .unwrap_or(t("跟随规则", "Follow rules"))
+                .unwrap_or(t("Follow rules"))
         };
         let caption = if let Some(g) = current {
-            format!("{}  ·  {}", t("当前节点", "Current proxy"), g.name)
+            format!("{}  ·  {}", t("Current proxy"), g.name)
         } else if self.state.network.mode == Mode::Rule {
-            t("代理组", "Proxy groups").to_string()
+            t("Proxy groups").to_string()
         } else {
-            t("当前节点", "Current proxy").to_string()
+            t("Current proxy").to_string()
         };
         let switch = if current.is_some_and(|g| g.selectable && !g.nodes.is_empty()) {
-            t("切换节点", "Switch proxy")
+            t("Switch proxy")
         } else {
-            t("代理节点", "Proxies")
+            t("Proxies")
         };
         let mut body = row()
             .size_full()
             .when(i18n::rtl(), |s| s.flex_row_reverse());
         if let Some(g) = current.filter(|_| choose_group || nested) {
-            let choose = t("选择代理组", "Choose proxy group");
+            let choose = t("Choose proxy group");
             let hint = format!("{choose} · {}", g.name);
             let title = if nested {
                 chain
@@ -751,49 +720,43 @@ impl JetClash {
             } else {
                 g.name.clone()
             };
-            body = body
-                .px(px(10.))
-                .gap(px(6.))
-                .when(choose_group, |s| {
-                    s.child(
-                        tool("quick-groups", hint, Icon::List, p)
-                            .on_click(cx.listener(|app, _, w, cx| app.quick_groups(w, cx))),
-                    )
-                })
-                .child(
-                    p.hit("quick-switch", switch)
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .gap(px(4.))
-                        .when(i18n::rtl(), |s| s.flex_row_reverse())
-                        .hover(move |s| s.bg(p.hover))
-                        .when(nested, |s| {
-                            let detail =
-                                format!("{} · {title}: {name}", t("当前成员", "Current member"));
-                            s.tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
-                        })
-                        .child(tile_text(title, name, short, p))
-                        .child(chevron(p))
-                        .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
-                )
-                .when(nested, |s| {
-                    let level = members::Level::new(self, &chain);
-                    s.child(
-                        tool(
-                            "quick-members",
-                            t("查看各级代理组", "View nested groups"),
-                            Icon::Network,
-                            p,
+            body =
+                body.px(px(10.))
+                    .gap(px(6.))
+                    .when(choose_group, |s| {
+                        s.child(
+                            tool("quick-groups", hint, Icon::List, p)
+                                .on_click(cx.listener(|app, _, w, cx| app.quick_groups(w, cx))),
                         )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if level.live(app).is_some() {
-                                app.home.level = Some(level.clone());
-                                cx.notify();
-                            }
-                        })),
+                    })
+                    .child(
+                        p.hit("quick-switch", switch)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap(px(4.))
+                            .when(i18n::rtl(), |s| s.flex_row_reverse())
+                            .hover(move |s| s.bg(p.hover))
+                            .when(nested, |s| {
+                                let detail = format!("{} · {title}: {name}", t("Current member"));
+                                s.tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                            })
+                            .child(tile_text(title, name, short, p))
+                            .child(chevron(p))
+                            .on_click(cx.listener(|app, _, w, cx| app.quick(w, cx))),
                     )
-                });
+                    .when(nested, |s| {
+                        let level = members::Level::new(self, &chain);
+                        s.child(
+                            tool("quick-members", t("View nested groups"), Icon::Network, p)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    if level.live(app).is_some() {
+                                        app.home.level = Some(level.clone());
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    });
         } else {
             body = body.child(
                 tile("quick-switch", switch, Icon::World, short, p)
@@ -819,7 +782,7 @@ impl JetClash {
                 let profile = self.state.active;
                 let group = g.name.clone();
                 let proxy = node.name.clone();
-                let test = t("测试当前节点延迟", "Test current proxy latency");
+                let test = t("Test current proxy latency");
                 body = body.child(
                     p.hit("current-proxy-delay", test)
                         .tooltip(move |w, cx| Tooltip::new(test).build(w, cx))
@@ -859,19 +822,19 @@ impl JetClash {
         let caption = match quota {
             Some(usage) => format!(
                 "{}  ·  {} / {}",
-                t("当前订阅", "Profile"),
+                t("current::Profile"),
                 value(usage.download.saturating_add(usage.upload)),
                 value(usage.total)
             ),
-            None if remote.is_some() => t("当前订阅", "Profile").into(),
-            None => t("当前配置", "Active profile").into(),
+            None if remote.is_some() => t("current::Profile").into(),
+            None => t("Active profile").into(),
         };
         let id = profile.id;
         let busy = self.updating.contains(&id);
         let failed = self.refresh_failed.contains_key(&id);
         let action = tile(
             "current-profile",
-            t("管理当前配置", "Manage profile"),
+            t("Manage profile"),
             Icon::Profiles,
             short,
             p,
@@ -891,8 +854,7 @@ impl JetClash {
             ),
         )
         .when(remote.is_none(), |s| {
-            s.child(badge(t("本地", "Local"), p.dim, p))
-                .child(chevron(p))
+            s.child(badge(t("Local"), p.dim, p)).child(chevron(p))
         })
         .on_click(cx.listener(|app, _, w, cx| app.navigate(Watch::Profiles, w, cx)));
         card(p)
@@ -904,11 +866,11 @@ impl JetClash {
             .child(action)
             .when(remote.is_some(), |s| {
                 let label = if busy {
-                    t("刷新中…", "Refreshing…")
+                    t("Refreshing…")
                 } else if failed {
-                    t("重试", "Retry")
+                    t("Retry")
                 } else {
-                    t("刷新", "Refresh")
+                    t("Refresh")
                 };
                 s.child(
                     tool(
@@ -942,15 +904,15 @@ impl JetClash {
         let cleanup = tun::unknown(core);
         let busy = !self.pending.is_empty();
         let label = if core.recovery {
-            t("需要恢复系统代理", "Proxy recovery needed")
+            t("Proxy recovery needed")
         } else if cleanup {
             tun::unknown_label()
         } else if core.control_unavailable {
-            t("无法确认内核状态", "Cannot confirm core status")
+            t("Cannot confirm core status")
         } else if running {
-            t("内核运行中", "Core running")
+            t("Core running")
         } else {
-            t("内核已停止", "Core stopped")
+            t("Core stopped")
         };
         let color = if core.recovery || core.control_unavailable || cleanup {
             p.amber
@@ -960,9 +922,9 @@ impl JetClash {
             p.muted
         };
         let power = if running {
-            t("停止内核", "Stop core")
+            t("Stop core")
         } else {
-            t("启动内核", "Start core")
+            t("Start core")
         };
         let mut strip = row()
             .h(px(if short { 38. } else { 46. }))
@@ -970,7 +932,7 @@ impl JetClash {
             .gap(px(9.))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .child(
-                p.hit("core-details", t("查看系统信息", "System information"))
+                p.hit("core-details", t("view::System information"))
                     .gap(px(7.))
                     .rounded(px(p.radius.row))
                     .h(px(28.))
@@ -1046,7 +1008,7 @@ impl JetClash {
                     if self.state.network.pac {
                         "PAC"
                     } else {
-                        t("系统代理", "System proxy")
+                        t("System proxy")
                     },
                     p.green,
                     p,
@@ -1060,32 +1022,22 @@ impl JetClash {
         }
         strip
             .child(
-                p.hit(
-                    "copy-port",
-                    t("复制本地代理地址", "Copy local proxy address"),
-                )
-                .tooltip(|w, cx| {
-                    Tooltip::new(t("复制本地代理地址", "Copy local proxy address")).build(w, cx)
-                })
-                .h(px(28.))
-                .rounded(px(p.radius.row))
-                .gap(px(6.))
-                .px(px(4.))
-                .hover(move |s| s.bg(p.soft))
-                .child(icon(Icon::Server, 15., p.muted))
-                .child(text(address.clone(), 12., p.dim).whitespace_nowrap())
-                .child(icon(Icon::Copy, 14., p.muted))
-                .on_click(cx.listener(move |app, _, _, cx| app.copy(address.clone(), cx))),
+                p.hit("copy-port", t("Copy local proxy address"))
+                    .tooltip(|w, cx| Tooltip::new(t("Copy local proxy address")).build(w, cx))
+                    .h(px(28.))
+                    .rounded(px(p.radius.row))
+                    .gap(px(6.))
+                    .px(px(4.))
+                    .hover(move |s| s.bg(p.soft))
+                    .child(icon(Icon::Server, 15., p.muted))
+                    .child(text(address.clone(), 12., p.dim).whitespace_nowrap())
+                    .child(icon(Icon::Copy, 14., p.muted))
+                    .on_click(cx.listener(move |app, _, _, cx| app.copy(address.clone(), cx))),
             )
             .child(
-                tool(
-                    "env",
-                    t("复制环境变量", "Copy shell command"),
-                    Icon::Terminal,
-                    p,
-                )
-                .size(px(28.))
-                .on_click(cx.listener(|app, _, _, cx| app.copy_env(cx))),
+                tool("env", t("Copy shell command"), Icon::Terminal, p)
+                    .size(px(28.))
+                    .on_click(cx.listener(|app, _, _, cx| app.copy_env(cx))),
             )
     }
 }

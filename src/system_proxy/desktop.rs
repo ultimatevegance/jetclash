@@ -16,6 +16,7 @@ const LIMIT: u64 = 128 * 1024;
 pub(super) enum Platform {
     Windows,
     Gnome,
+    Kde,
 }
 
 impl Platform {
@@ -23,12 +24,16 @@ impl Platform {
         match self {
             Self::Windows => "system-proxy-wininet-v1.json",
             Self::Gnome => "system-proxy-gnome-v1.json",
+            Self::Kde => "system-proxy-kde-v1.json",
         }
     }
 
     pub(super) fn defaults(self) -> &'static str {
         match self {
             Self::Gnome => "localhost,127.0.0.1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,::1",
+            Self::Kde => {
+                "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,*.local"
+            }
             Self::Windows => concat!(
                 "localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;",
                 "172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;",
@@ -50,8 +55,13 @@ impl Platform {
             .filter(|s| !s.is_empty())
         {
             ensure!(
-                self != Self::Gnome || !entry.eq_ignore_ascii_case("<local>"),
-                "GNOME requires explicit bypass hosts instead of <local>"
+                !matches!(self, Self::Gnome | Self::Kde) || !entry.eq_ignore_ascii_case("<local>"),
+                "{} requires explicit bypass hosts instead of <local>",
+                if self == Self::Kde {
+                    "KDE Plasma"
+                } else {
+                    "GNOME"
+                }
             );
             ensure!(
                 self != Self::Windows || !entry.contains('/'),
@@ -89,6 +99,11 @@ pub(super) enum Config {
         servers: [(String, u16); 3],
         bypass: Vec<String>,
         same: bool,
+    },
+    Kde {
+        servers: [(String, u16); 3],
+        bypass: Vec<String>,
+        reversed: bool,
     },
 }
 
@@ -142,6 +157,11 @@ impl Config {
                 bypass,
                 same: false,
             },
+            Platform::Kde => Self::Kde {
+                servers: std::array::from_fn(|_| ("127.0.0.1".into(), port)),
+                bypass,
+                reversed: false,
+            },
         })
     }
 
@@ -170,6 +190,9 @@ impl Config {
             }
             Self::Gnome {
                 servers, bypass, ..
+            }
+            | Self::Kde {
+                servers, bypass, ..
             } => {
                 servers
                     .iter()
@@ -183,7 +206,8 @@ impl Config {
     fn same_servers(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Windows { server: a, .. }, Self::Windows { server: b, .. }) => a == b,
-            (Self::Gnome { servers: a, .. }, Self::Gnome { servers: b, .. }) => a == b,
+            (Self::Gnome { servers: a, .. }, Self::Gnome { servers: b, .. })
+            | (Self::Kde { servers: a, .. }, Self::Kde { servers: b, .. }) => a == b,
             _ => self == other,
         }
     }
@@ -219,7 +243,7 @@ impl Config {
                 Self::Gnome {
                     servers,
                     bypass,
-                    same,
+                    same: flag,
                 },
                 Self::Gnome {
                     servers: ts,
@@ -231,6 +255,23 @@ impl Config {
                     bypass: nb,
                     same: nm,
                 },
+            )
+            | (
+                Self::Kde {
+                    servers,
+                    bypass,
+                    reversed: flag,
+                },
+                Self::Kde {
+                    servers: ts,
+                    bypass: tb,
+                    reversed: tm,
+                },
+                Self::Kde {
+                    servers: ns,
+                    bypass: nb,
+                    reversed: nm,
+                },
             ) => {
                 for ((original, target), now) in servers.iter_mut().zip(ts).zip(ns) {
                     if now != target {
@@ -241,7 +282,7 @@ impl Config {
                     bypass.clone_from(nb);
                 }
                 if nm != tm {
-                    *same = *nm;
+                    *flag = *nm;
                 }
             }
             _ => bail!("Proxy settings type changed"),
@@ -278,7 +319,9 @@ impl Backup {
     fn validate(&self, platform: Platform) -> Result<()> {
         let (bypass, pac) = match &self.target {
             Config::Pac { url } => (None, Some(url.as_str())),
-            Config::Gnome { bypass, .. } => (Some(bypass.join(",")), None),
+            Config::Gnome { bypass, .. } | Config::Kde { bypass, .. } => {
+                (Some(bypass.join(",")), None)
+            }
             Config::Windows { bypass, .. } => (Some(bypass.clone()), None),
         };
         ensure!(
@@ -420,7 +463,7 @@ impl<B: Backend> Controller<B> {
             use super::bypass::Rules;
             let rules = match platform {
                 Platform::Windows => Rules::Windows,
-                Platform::Gnome => Rules::Gnome,
+                Platform::Gnome | Platform::Kde => Rules::Gnome,
             };
             rules.validate(
                 bypass
@@ -568,7 +611,7 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
-    const PLATFORMS: [Platform; 2] = [Platform::Windows, Platform::Gnome];
+    const PLATFORMS: [Platform; 3] = [Platform::Windows, Platform::Gnome, Platform::Kde];
     const PAC: &str = "http://127.0.0.1:49001/commands/pac?token=test";
 
     struct Fixture {
@@ -629,6 +672,15 @@ mod tests {
                 bypass: vec!["localhost".into()],
                 same: true,
             },
+            (_, Platform::Kde) => Config::Kde {
+                servers: [
+                    ("old.example".into(), 90),
+                    ("".into(), 0),
+                    ("".into(), 1080),
+                ],
+                bypass: vec!["localhost".into()],
+                reversed: true,
+            },
         };
         let fake = Fake(
             platform,
@@ -684,7 +736,12 @@ mod tests {
                 Config::Gnome {
                     servers,
                     bypass,
-                    same,
+                    same: flag,
+                }
+                | Config::Kde {
+                    servers,
+                    bypass,
+                    reversed: flag,
                 } => {
                     assert!(
                         servers
@@ -692,7 +749,7 @@ mod tests {
                             .all(|(host, port)| host == "127.0.0.1" && *port == 7890)
                     );
                     assert_eq!(bypass, &["localhost", "*.test"]);
-                    assert!(!same);
+                    assert!(!flag);
                 }
                 _ => panic!("Expected manual proxy"),
             }
@@ -746,7 +803,9 @@ mod tests {
             for config in [&mut restored.config, &mut fake.1.borrow_mut().state.config] {
                 match config {
                     Config::Windows { bypass, .. } => *bypass = "changed.example".into(),
-                    Config::Gnome { bypass, .. } => *bypass = vec!["changed.example".into()],
+                    Config::Gnome { bypass, .. } | Config::Kde { bypass, .. } => {
+                        *bypass = vec!["changed.example".into()]
+                    }
                     _ => unreachable!(),
                 }
             }

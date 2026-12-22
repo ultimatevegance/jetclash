@@ -43,7 +43,7 @@ impl PausedProviders {
 }
 
 type Mapping = Map<String, Value>;
-const STALE: &str = "提供器配置已变更 · Provider configuration changed";
+const STALE: &str = msgid!("Provider configuration changed");
 
 fn restore(map: &mut Mapping, timers: &Timers, mut overlay: Option<&mut Mapping>) -> Result<()> {
     let mut pending = timers.iter().peekable();

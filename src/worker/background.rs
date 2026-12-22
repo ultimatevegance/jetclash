@@ -40,7 +40,7 @@ fn selected_sites<'a>(
             .iter()
             .find(|site| site.id == id)
             .map(std::slice::from_ref)
-            .context("测试站点已改变 · Test sites changed"),
+            .context(msgid!("Test sites changed")),
     }
 }
 
@@ -106,7 +106,7 @@ impl Worker {
                         .is_some_and(|flag| flag.load(Ordering::Acquire))
             };
             let result = if is_cancelled() {
-                Err(anyhow!("操作已取消 · Cancelled"))
+                Err(anyhow!(msgid!("Cancelled")))
             } else {
                 work(&is_cancelled)
             };
@@ -124,7 +124,7 @@ impl Worker {
             &self.pool
         };
         pool.try_send(job)
-            .map_err(|_| anyhow!("后台任务过多，请稍后重试 · Background queue full"))?;
+            .map_err(|_| anyhow!(msgid!("Background queue full")))?;
         if matches!(kind, Kind::UpdateProviders(_) | Kind::Maintenance) {
             self.revoke_impact();
             self.pending_mutations += 1;
@@ -195,10 +195,7 @@ impl Worker {
         }
         if cancelled {
             if ticket != 0 {
-                self.done(
-                    ticket,
-                    Err(anyhow!("路由已改变或操作已取消 · Request cancelled")),
-                );
+                self.done(ticket, Err(anyhow!(msgid!("Request cancelled"))));
             }
             self.complete_batch_item(kind, false);
             return;
@@ -212,9 +209,7 @@ impl Worker {
                 if result.is_err() {
                     self.failures += 1;
                     if self.failures == 3 {
-                        self.emit(Event::Error(
-                            "内核运行中，控制接口暂无响应 · Controller unresponsive".into(),
-                        ));
+                        self.emit(Event::Error(msgid!("Controller unresponsive").into()));
                     }
                     return;
                 }
@@ -381,7 +376,7 @@ impl Worker {
                     | Probe::Sites(_)
             )
         {
-            bail!("无法确认内核状态 · Cannot confirm core status");
+            bail!(msgid!("Cannot confirm core status"));
         }
         let cancelled = self.route.clone();
         self.submit(ticket,Kind::Probe,move||{
@@ -390,21 +385,21 @@ impl Worker {
                 Probe::Via(path, test) => {
                     let route = match path {
                         TestPath::Auto(expected) => {
-                            ensure!(port == expected, "测试路径已改变 · Test route changed");
+                            ensure!(port == expected, msgid!("Test route changed"));
                             checks::Route::from(port)
                         }
                         TestPath::Mihomo(expected) => {
-                            let port = port.context("请先启动内核 · Start Mihomo first")?;
-                            ensure!(expected == Some(port), "测试路径已改变 · Test route changed");
+                            let port = port.context(msgid!("Start Mihomo first"))?;
+                            ensure!(expected == Some(port), msgid!("Test route changed"));
                             checks::Route::Mihomo(port)
                         }
                         TestPath::Direct => checks::Route::Direct,
                         TestPath::System => {
                             system = SystemProxy::inspect()
-                                .map_err(|_| anyhow!("无法读取系统代理 · Cannot inspect system proxy"))?;
+                                .map_err(|_| anyhow!(msgid!("Cannot inspect system proxy")))?;
                             ensure!(
                                 system.manual && !system.pac && !system.auto_discovery,
-                                "需要手动系统代理 · A manual system proxy is required"
+                                msgid!("A manual system proxy is required")
                             );
                             checks::Route::System(&system.endpoints)
                         }
@@ -413,7 +408,7 @@ impl Worker {
                         Diagnostic::Ip => Probe::Ip,
                         Diagnostic::Media(name) => Probe::Media(name),
                         Diagnostic::Sites(id, sites) => {
-                            ensure!(sites == state.preferences.test_sites, "测试站点已改变 · Test sites changed");
+                            ensure!(sites == state.preferences.test_sites, msgid!("Test sites changed"));
                             Probe::Sites(id)
                         }
                     };
@@ -448,12 +443,12 @@ impl Worker {
                     let text=format!("JetClash {}\n{}\nMihomo {}\nExecution mode: {}\nSystem proxy (JetClash lease active): {}  ·  Recovery needed: {}\nTUN (core report): {}\nMixed: {}  ·  Mode: {}\nProfiles: {}\nTime: {}",
                         env!("CARGO_PKG_VERSION"),checks::system_info(),status.version,execution,status.system,status.recovery,system_info_tun(&status),
                         status.mixed,state.network.mode.as_str(),state.profiles.len(),timestamp(now(),"%F %T"));
-                    Event::Detail("系统信息 · System information".into(),text)
+                    Event::Detail(msgid!("System information").into(),text)
                 }
                 Probe::HostProxy=>{
                     let settings=SystemProxy::inspect()?;
                     let text=format!("{} \nHTTP / SOCKS: {}\nPAC: {}\nWPAD: {}\n{}",settings.service,settings.manual,settings.pac,settings.auto_discovery,settings.endpoints.join("\n"));
-                    Event::Detail("系统代理 · System proxy".into(),text)
+                    Event::Detail(msgid!("System proxy").into(),text)
                 }
                 Probe::CoreRelease=>unreachable!("handled by check_core"),
             };

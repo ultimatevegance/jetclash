@@ -447,9 +447,9 @@ pub fn drag_bar() -> Div {
 }
 pub fn mode_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Rule => t("规则", "Rule"),
-        Mode::Global => t("全局", "Global"),
-        Mode::Direct => t("直连", "Direct"),
+        Mode::Rule => t("Rule"),
+        Mode::Global => t("Global"),
+        Mode::Direct => t("Direct"),
     }
 }
 pub fn latency(delay: Delay, p: Palette) -> (String, Rgba) {
@@ -464,9 +464,9 @@ pub fn latency(delay: Delay, p: Palette) -> (String, Rgba) {
                 p.red
             },
         ),
-        Delay::Timeout => (t("超时", "Timeout").into(), p.red),
-        Delay::Error => (t("失败", "Failed").into(), p.red),
-        Delay::Testing => (t("测速中", "Testing").into(), p.blue),
+        Delay::Timeout => (t("Timeout").into(), p.red),
+        Delay::Error => (t("Failed").into(), p.red),
+        Delay::Testing => (t("Testing").into(), p.blue),
         Delay::Untested => ("—".into(), p.muted),
     }
 }

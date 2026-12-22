@@ -276,9 +276,9 @@ impl WriteBack {
                 }
                 ensure!(
                     restored,
-                    "提供器缓存恢复失败，请在普通模式下重新刷新。 · Provider cache recovery failed. Refresh in ordinary mode."
+                    msgid!("Provider cache recovery failed. Refresh in ordinary mode.")
                 );
-                anyhow::bail!("无法写入代理集缓存 · Could not save provider cache");
+                anyhow::bail!(msgid!("Could not save provider cache"));
             }
         }
         Ok(())

@@ -169,7 +169,7 @@ pub fn run(
         Backup::Reconnect => {
             let id = account_id(root)?;
             let data = jetclash_backup::load_password(&id)?
-                .context("找不到已保存的凭据 · No saved WebDAV credentials")?;
+                .context(msgid!("No saved WebDAV credentials"))?;
             let account: Account = serde_json::from_str(&data)
                 .map_err(|_| anyhow::anyhow!("Invalid WebDAV account"))?;
             let client = Arc::new(account.client()?);
@@ -186,9 +186,7 @@ pub fn run(
     }
     let local = local(root);
     let backend: &dyn Backups = if cloud {
-        remote
-            .as_deref()
-            .context("请先连接 WebDAV · Connect WebDAV first")?
+        remote.as_deref().context(msgid!("Connect WebDAV first"))?
     } else {
         &local
     };
@@ -212,16 +210,21 @@ pub fn run(
             keep_local_credentials(&mut next, state);
             let mut warnings = Vec::new();
             if next.pause_restored_dns_listeners()? {
-                warnings.push("恢复后需重新确认含监听地址的 DNS 覆写。高级 YAML 中的 DNS 监听地址已移除。 · Review DNS overrides with listeners after restore. DNS listen addresses were removed from advanced YAML.".into());
+                warnings.push(msgid!("Review DNS overrides with listeners after restore. DNS listen addresses were removed from advanced YAML.").into());
             }
             if next.network.active_forwards().next().is_some() {
                 for item in &mut next.network.forwards {
                     item.enabled = false;
                 }
-                warnings.push("恢复备份后，端口转发已暂停。 · Port forwards are paused after restoring a backup.".into());
+                warnings.push(msgid!("Port forwards are paused after restoring a backup.").into());
             }
             if next.network.tun || next.network.allow_lan || !next.preferences.hotkeys.is_empty() {
-                warnings.push("恢复后需重新启用 TUN、局域网共享及全局快捷键。 · Re-enable TUN, LAN sharing and global shortcuts after restoring a backup.".into());
+                warnings.push(
+                    msgid!(
+                        "Re-enable TUN, LAN sharing and global shortcuts after restoring a backup."
+                    )
+                    .into(),
+                );
                 next.network.tun = false;
                 next.network.allow_lan = false;
                 next.preferences.hotkeys.clear();

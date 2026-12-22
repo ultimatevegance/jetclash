@@ -45,6 +45,24 @@ pub fn apply(
     apply_with_options(input, profile_name, global, local, true, false)
 }
 
+/// A sanitized, bounded `console.*` diagnostic captured from an enhance script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleEntry {
+    /// Script scope that emitted the entry: `"global"` or `"profile"`.
+    pub scope: String,
+    /// Console method name (e.g. `"log"`, `"info"`, `"warn"`, `"error"`, `"debug"`, `"table"`).
+    pub level: String,
+    /// Bounded, control-character-sanitized message text.
+    pub message: String,
+}
+
+/// Transformed profile alongside bounded `console.*` diagnostics from scripts.
+#[derive(Clone, Debug)]
+pub struct Enhanced {
+    pub config: Value,
+    pub logs: Vec<ConsoleEntry>,
+}
+
 /// As [`apply`], with explicit builtin and app DNS ownership switches.
 pub fn apply_with_options(
     input: Value,
@@ -54,6 +72,20 @@ pub fn apply_with_options(
     mihomo_builtins: bool,
     app_dns: bool,
 ) -> Result<Value> {
+    apply_with_logs(input, profile_name, global, local, mihomo_builtins, app_dns)
+        .map(|enhanced| enhanced.config)
+}
+
+/// As [`apply_with_options`], also returning bounded `console.*` diagnostics
+/// emitted by global and profile scripts.
+pub fn apply_with_logs(
+    input: Value,
+    profile_name: &str,
+    global: &Enhancement,
+    local: &Enhancement,
+    mihomo_builtins: bool,
+    app_dns: bool,
+) -> Result<Enhanced> {
     let mut config = lowercase(input)?;
     sequence::edit(&mut config, global, false).context("global sequence edits")?;
     sequence::edit(&mut config, local, true).context("profile sequence edits")?;
@@ -76,6 +108,7 @@ pub fn apply_with_options(
     let ipv6 = app_dns
         .then(|| config["dns"].get("ipv6").cloned())
         .flatten();
+    let mut logs = Vec::new();
     for (scope, edits) in [("global", global), ("profile", local)] {
         if !blank_yaml(&edits.merge) {
             let patch = yaml(&edits.merge, "merge")
@@ -84,9 +117,10 @@ pub fn apply_with_options(
             merge(&mut config, patch);
         }
         if !edits.script.trim().is_empty() {
-            config = script::run(&edits.script, &config, profile_name)
-                .and_then(lowercase)
+            let (next, script_logs) = script::run(&edits.script, &config, profile_name, scope)
                 .with_context(|| format!("{scope} script"))?;
+            config = lowercase(next).with_context(|| format!("{scope} script"))?;
+            logs.extend(script_logs);
         }
     }
     let object = config
@@ -114,7 +148,7 @@ pub fn apply_with_options(
         );
     }
     sequence::cleanup(&mut config);
-    Ok(config)
+    Ok(Enhanced { config, logs })
 }
 
 const CONTROL: &[&str] = &[

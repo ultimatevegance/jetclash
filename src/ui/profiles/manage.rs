@@ -136,9 +136,9 @@ impl JetClash {
         let select = action(
             "profile-select-all",
             if all {
-                t("取消全选", "Clear all")
+                t("Clear all")
             } else {
-                t("全选非活动配置", "Select all inactive")
+                t("Select all inactive")
             },
             Some(if all { Icon::CheckCircle } else { Icon::Circle }),
             false,
@@ -151,17 +151,12 @@ impl JetClash {
                 cx.notify();
             }
         }));
-        let cancel = action(
-            "profile-selection-cancel",
-            t("取消", "Cancel"),
-            None,
-            false,
-            p,
-        )
-        .on_click(cx.listener(|_, _, _, cx| {
-            cx.set_global(Selection::default());
-            cx.notify();
-        }));
+        let cancel = action("profile-selection-cancel", t("Cancel"), None, false, p).on_click(
+            cx.listener(|_, _, _, cx| {
+                cx.set_global(Selection::default());
+                cx.notify();
+            }),
+        );
         Some(
             flow()
                 .flex_wrap()
@@ -173,7 +168,7 @@ impl JetClash {
                     s.child(
                         action(
                             "profile-delete-selected",
-                            format!("{} ({count})", t("删除", "Delete")),
+                            format!("{} ({count})", t("Delete")),
                             Some(Icon::Trash),
                             false,
                             p,
@@ -192,16 +187,8 @@ impl JetClash {
         }
         let ids = selection.ids.clone();
         self.confirm(
-            format!(
-                "{} ({})?",
-                t("删除所选配置", "Delete selected profiles"),
-                ids.len()
-            ),
-            t(
-                "将先创建本地备份。使用中的配置会保留。",
-                "A local backup will be made first. The active profile will be kept.",
-            )
-            .into(),
+            format!("{} ({})?", t("Delete selected profiles"), ids.len()),
+            t("A local backup will be made first. The active profile will be kept.").into(),
             Command::DeleteSelected(self.state.clone(), ids),
             w,
             cx,

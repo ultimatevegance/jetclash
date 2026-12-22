@@ -8,6 +8,12 @@ use reqwest::{Client, Proxy, RequestBuilder, Url, redirect::Policy};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+macro_rules! msgid {
+    ($en:literal $(,)?) => {
+        $en
+    };
+}
+
 mod address;
 mod local;
 mod unlock;
@@ -118,7 +124,7 @@ impl Route<'_> {
                         && address.rsplit_once(':').is_some_and(|(host, port)| {
                             !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0)
                         }),
-                    "系统代理不可用 · Required system proxy unavailable"
+                    msgid!("Required system proxy unavailable")
                 );
                 Ok(Some(format!("http://{address}")))
             }

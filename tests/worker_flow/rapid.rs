@@ -1,6 +1,6 @@
 use super::*;
 
-const SUPERSEDED: &str = "已切换到更新的选择 · Profile selection superseded";
+const SUPERSEDED: &str = "Profile selection superseded";
 
 fn switch(intervening_watch: bool) -> Result<(Session, Vec<String>)> {
     let a = Profile::local("Alpha", yaml("Alpha"));

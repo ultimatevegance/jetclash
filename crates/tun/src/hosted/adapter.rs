@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 
-const SETTINGS: &str =
-    "请检查设备名称、路由、DNS 和 MTU。 · Check the TUN device, routes, DNS and MTU.";
+const SETTINGS: &str = msgid!("Check the TUN device, routes, DNS and MTU.");
 pub const V4: &str = "198.18.0.1/30";
 pub const V6: &str = "fdfe:dcba:9876::1/126";
 pub const DNS4: &str = "198.18.0.2";

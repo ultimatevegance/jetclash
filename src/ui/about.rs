@@ -40,31 +40,23 @@ impl Check {
     pub(super) fn summary(&self) -> String {
         let Self::Finished { result, .. } = self else {
             return if matches!(self, Self::Checking) {
-                t("检查中…", "Checking…").into()
+                t("Checking…").into()
             } else {
-                t("稳定版", "Stable").into()
+                t("Stable").into()
             };
         };
         match result {
-            Ok(Release::Current) => t("已是最新版本", "Up to date").into(),
-            Ok(Release::Ahead(_)) => t("高于最新稳定版", "Ahead of stable").into(),
+            Ok(Release::Current) => t("Up to date").into(),
+            Ok(Release::Ahead(_)) => t("Ahead of stable").into(),
             Ok(Release::Available(offer)) => {
-                format!("{} {}", t("发现新版本", "Update available"), offer.tag())
+                format!("{} {}", t("Update available"), offer.tag())
             }
-            Err(CheckError::Unavailable) => t("暂无公开稳定版", "No public stable release").into(),
-            Err(CheckError::RateLimited) => t(
-                "请求过于频繁，请稍后重试。",
-                "Rate limit reached. Try again later.",
-            )
-            .into(),
-            Err(CheckError::Invalid) => {
-                t("无法验证版本信息", "Couldn’t verify release information").into()
+            Err(CheckError::Unavailable) => t("No public stable release").into(),
+            Err(CheckError::RateLimited) => t("Rate limit reached. Try again later.").into(),
+            Err(CheckError::Invalid) => t("Couldn’t verify release information").into(),
+            Err(CheckError::Network) => {
+                t("Check failed. Check your connection and try again.").into()
             }
-            Err(CheckError::Network) => t(
-                "检查失败，请检查网络后重试。",
-                "Check failed. Check your connection and try again.",
-            )
-            .into(),
         }
     }
 }
@@ -90,8 +82,7 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
-        "v0.1.0" => Some(t(
-            "在「设置 → 网络」中管理 TUN 服务。安装后，每次开启 TUN 都需单独确认。可在更新规则前预览受影响的目标，并在新连接中查看命中的规则和代理链。",
+        "v1.0.0" => Some(t(
             "Manage the TUN service in Settings → Network. Confirm each TUN session separately after installation. Preview which destinations a rule update affects, then check the matched rule and proxy chain on new connections.",
         )),
         _ => None,
@@ -101,29 +92,29 @@ fn installed_notes(version: &str) -> Option<&'static str> {
 pub(super) fn engine_label(core: &CoreStatus, selected: Option<&update::Status>) -> String {
     if core.running {
         return if core.version.is_empty() {
-            t("未知", "Unknown").into()
+            t("Unknown").into()
         } else {
             core.version.clone()
         };
     }
-    selected.map_or_else(|| t("不可用", "Unavailable").into(), |s| s.current.clone())
+    selected.map_or_else(|| t("Unavailable").into(), |s| s.current.clone())
 }
 
 fn diagnostic_versions(core: &CoreStatus, selected: Option<&update::Status>) -> String {
     let running = if core.running {
         engine_label(core, selected)
     } else if tun::unknown(core) {
-        t("无法确认内核状态", "Cannot confirm core status").into()
+        t("Cannot confirm core status").into()
     } else {
-        t("内核已停止", "Core stopped").into()
+        t("Core stopped").into()
     };
-    let selected = selected.map_or(t("不可用", "Unavailable"), |s| s.current.as_str());
+    let selected = selected.map_or(t("Unavailable"), |s| s.current.as_str());
     format!(
         "JetClash {VERSION}\n{}\nMihomo · {}: {running}\nMihomo · {}: {selected}\nMihomo · {}: {}",
         platform(),
-        t("运行版本", "Running version"),
-        t("已选版本", "Selected version"),
-        t("内置版本", "Bundled version"),
+        t("Running version"),
+        t("Selected version"),
+        t("Bundled version"),
         update::BUNDLED
     )
 }
@@ -137,7 +128,7 @@ impl JetClash {
         cx: &Context<Self>,
     ) -> Button {
         let available = self.app_update.offer().is_some();
-        let label = format!("{}  {VERSION}", t("关于 JetClash", "About JetClash"));
+        let label = format!("{}  {VERSION}", t("About JetClash"));
         p.hit("about-app", label.clone())
             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
             .h(px(40.))
@@ -188,12 +179,16 @@ impl JetClash {
             return;
         }
         cx.notify();
-        let task = cx.background_executor().spawn(async {
+        let proxy = self
+            .core
+            .usable_port()
+            .map(|port| format!("http://127.0.0.1:{port}"));
+        let task = cx.background_executor().spawn(async move {
             if driven() || cfg!(test) {
                 // Automated UI runs are entirely local, including the retry path.
                 Err(CheckError::Unavailable)
             } else {
-                app::check(env!("CARGO_PKG_VERSION"))
+                app::check_via(env!("CARGO_PKG_VERSION"), proxy.as_deref())
             }
         });
         cx.spawn(async move |view, cx| {
@@ -242,7 +237,7 @@ impl JetClash {
             } => format!("{}  ·  {at}", state.summary()),
             _ => state.summary(),
         };
-        let check = t("检查更新", "Check for Updates");
+        let check = t("Check for Updates");
         let actions = if let Some(offer) = offer {
             let tag = offer.tag().to_owned();
             flow()
@@ -254,7 +249,7 @@ impl JetClash {
                 .child(
                     action(
                         "open-release",
-                        t("前往下载", "View release"),
+                        t("View release"),
                         Some(Icon::External),
                         true,
                         p,
@@ -286,7 +281,7 @@ impl JetClash {
                     }),
             )
         };
-        let title = t("更新说明", "Release notes");
+        let title = t("Release notes");
         let notes = offer
             .map(|new| new.notes())
             .or_else(|| installed_notes(VERSION));
@@ -310,7 +305,7 @@ impl JetClash {
                             .min_w(px(158.))
                             .gap(px(3.))
                             .when(i18n::rtl(), |s| s.items_end().text_right())
-                            .child(strong(t("版本更新", "Software update"), 14., p.ink))
+                            .child(strong(t("Software update"), 14., p.ink))
                             .child(
                                 text(status.clone(), 13., status_color)
                                     .id("app-update-status")
@@ -347,7 +342,7 @@ impl JetClash {
                     )
                     .when(expanded, |s| {
                         let notes = if notes.is_empty() {
-                            t("请在发布页查看详情。", "See the release page for details.")
+                            t("See the release page for details.")
                         } else {
                             notes
                         };
@@ -381,20 +376,16 @@ impl JetClash {
                     .child(text(format!("{}  ·  GPL-3.0", platform()), 13., p.muted)),
             )
             .child(
-                tool(
-                    "copy-version",
-                    t("复制版本信息", "Copy version information"),
-                    Icon::Copy,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !driven() && this.showing_about() {
-                        this.copy(
-                            diagnostic_versions(&this.core, this.core_version.as_ref()),
-                            cx,
-                        );
-                    }
-                })),
+                tool("copy-version", t("Copy version information"), Icon::Copy, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if !driven() && this.showing_about() {
+                            this.copy(
+                                diagnostic_versions(&this.core, this.core_version.as_ref()),
+                                cx,
+                            );
+                        }
+                    }),
+                ),
             );
         let core = flow()
             .gap(px(10.))
@@ -411,7 +402,7 @@ impl JetClash {
             )
             .child(spacer())
             .child(
-                link("about-core", t("内核设置", "Core settings"), p).on_click(cx.listener(
+                link("about-core", t("Core settings"), p).on_click(cx.listener(
                     |this, _, w, cx| {
                         if this.showing_about() {
                             this.close_dialog(w, cx);

@@ -22,7 +22,7 @@ fn flow() -> Div {
 
 fn local_metadata(kind: &str, updated: u64) -> String {
     match subscription::date(updated) {
-        Some(modified) => format!("{kind}  ·  {} {modified}", t("修改于", "Modified")),
+        Some(modified) => format!("{kind}  ·  {} {modified}", t("Modified")),
         None => kind.to_owned(),
     }
 }
@@ -45,7 +45,7 @@ mod metadata_tests {
                 local_metadata("Local", at),
                 format!(
                     "Local  ·  {} {}",
-                    t("修改于", "Modified"),
+                    t("Modified"),
                     timestamp(at, "%Y-%m-%d %H:%M")
                 )
             );
@@ -55,9 +55,9 @@ mod metadata_tests {
 
 pub(super) fn display_name(profile: &Profile) -> String {
     if profile.name == "Local · DIRECT" && profile.yaml.as_ref() == jetclash::data::STARTER {
-        t("本地直连", "Local · DIRECT").into()
+        t("Local · DIRECT").into()
     } else {
-        safe_label(&profile.name).unwrap_or_else(|| t("配置", "Profile").into())
+        safe_label(&profile.name).unwrap_or_else(|| t("Profile").into())
     }
 }
 
@@ -137,7 +137,7 @@ impl JetClash {
             files: !folders,
             directories: folders,
             multiple: false,
-            prompt: Some(t("选择", "Choose").into()),
+            prompt: Some(t("Choose").into()),
         });
         cx.spawn_in(w, async move |view, cx| {
             let reply = answer.await;
@@ -148,11 +148,7 @@ impl JetClash {
                     }
                 }
                 Ok(Ok(None)) => {}
-                _ => app.notify(
-                    t("无法打开文件选择器", "File picker unavailable").into(),
-                    true,
-                    cx,
-                ),
+                _ => app.notify(t("File picker unavailable").into(), true, cx),
             });
         })
         .detach();
@@ -172,11 +168,7 @@ impl JetClash {
             let _ = view.update(cx, |app, cx| match result {
                 Ok(Ok(Some(path))) => app.send(save(path), cx),
                 Ok(Ok(None)) => {}
-                _ => app.notify(
-                    t("无法打开保存对话框", "Save panel unavailable").into(),
-                    true,
-                    cx,
-                ),
+                _ => app.notify(t("Save panel unavailable").into(), true, cx),
             });
         })
         .detach();
@@ -187,7 +179,7 @@ impl JetClash {
             .child(
                 action(
                     "paste-source",
-                    t("从剪贴板粘贴", "Paste"),
+                    t("clipboard::Paste"),
                     Some(Icon::Paste),
                     false,
                     p,
@@ -197,7 +189,7 @@ impl JetClash {
             .child(
                 action(
                     "choose-profile",
-                    t("本地文件", "Choose file"),
+                    t("Choose file"),
                     Some(Icon::Folder),
                     false,
                     p,
@@ -210,14 +202,14 @@ impl JetClash {
             )
             .child(spacer())
             .child(
-                link("blank", t("新建 YAML", "New YAML"), p)
+                link("blank", t("New YAML"), p)
                     .on_click(cx.listener(|app, _, w, cx| app.new_yaml(w, cx))),
             )
     }
     fn subscription_route(form: Form, mihomo: bool, system: bool) -> Form {
         form.choice(
             "proxy",
-            t("订阅下载方式", "Download via"),
+            t("Download via"),
             if mihomo {
                 "mihomo"
             } else if system {
@@ -226,8 +218,8 @@ impl JetClash {
                 "direct"
             },
             vec![
-                ("direct", t("直连", "Direct")),
-                ("system", t("系统代理", "System proxy")),
+                ("direct", t("Direct")),
+                ("system", t("System proxy")),
                 ("mihomo", "Mihomo"),
             ],
         )
@@ -243,10 +235,7 @@ impl JetClash {
     fn redirect_field(form: Form, hosts: &[String]) -> Form {
         form.area(
             "redirects",
-            t(
-                "信任的 HTTPS 跳转域名（每行一个，可留空）",
-                "Trusted HTTPS redirect hosts (one per line, optional)",
-            ),
+            t("Trusted HTTPS redirect hosts (one per line, optional)"),
             hosts.join("\n"),
             "cdn.example.com",
         )
@@ -257,20 +246,16 @@ impl JetClash {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let form =
-            Form::new(t("导入订阅", "Import profile"), Icon::Profiles).button(t("导入", "Import"));
+        let form = Form::new(t("Import profile"), Icon::Profiles).button(t("Import"));
         let (form, file) = match input {
             Some(SourceInput::File(path)) => {
                 let name = path
                     .file_stem()
                     .and_then(|v| v.to_str())
                     .unwrap_or_default();
-                let f = form.caption(path.to_string_lossy()).field(
-                    "name",
-                    t("配置名称", "Profile name"),
-                    name,
-                    "",
-                );
+                let f =
+                    form.caption(path.to_string_lossy())
+                        .field("name", t("Profile name"), name, "");
                 (f, Some(path))
             }
             source => {
@@ -280,28 +265,21 @@ impl JetClash {
                     String::new()
                 };
                 let f=form.import()
-                    .area("source",t("订阅地址或配置内容","Subscription URL or configuration"),initial,
-                        t("粘贴订阅链接、节点 URI、Base64 或 YAML，也可以将文件拖入窗口。","Paste a link, proxy URI, Base64 or YAML. You can also drop a file here."))
-                    .field("name",t("名称（可选）","Name (optional)"),"",t("自动识别","Use the profile name"));
+                    .area("source",t("Subscription URL or configuration"),initial,
+                        t("Paste a link, proxy URI, Base64 or YAML. You can also drop a file here."))
+                    .field("name",t("Name (optional)"),"",t("Use the profile name"));
                 (f, None)
             }
         };
-        let mut form = form.flag(
-            "activate",
-            t("导入后立即使用", "Activate after import"),
-            true,
-        );
+        let mut form = form.flag("activate", t("Activate after import"), true);
         if file.is_none() {
             form = form
                 .advanced()
                 .field(
                     "interval",
-                    t("自动更新间隔（分钟）", "Update interval (minutes)"),
+                    t("Update interval (minutes)"),
                     "",
-                    t(
-                        "留空跟随服务器，0 表示关闭",
-                        "Leave blank for server default, 0 to disable",
-                    ),
+                    t("Leave blank for server default, 0 to disable"),
                 )
                 .field(
                     "ua",
@@ -309,7 +287,7 @@ impl JetClash {
                     jetclash_subscription::Options::default().user_agent,
                     "",
                 )
-                .field("timeout", t("超时（秒）", "Timeout (seconds)"), 20, "");
+                .field("timeout", t("Timeout (seconds)"), 20, "");
             form = Self::redirect_field(Self::subscription_route(form, false, false), &[]);
         }
         self.form(form, w, cx, move |_, v| {
@@ -320,10 +298,7 @@ impl JetClash {
                 ensure!(
                     !text.is_empty(),
                     "{}",
-                    t(
-                        "请输入订阅链接或配置。",
-                        "Enter a subscription or configuration."
-                    )
+                    t("Enter a subscription or configuration.")
                 );
                 SourceInput::Text(text.to_owned())
             };
@@ -345,21 +320,16 @@ impl JetClash {
         });
     }
     fn new_yaml(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let form = Form::new(t("新建本地配置", "Create local profile"), Icon::File)
-            .field(
-                "name",
-                t("名称", "Name"),
-                "",
-                t("本地配置", "Local profile"),
-            )
+        let form = Form::new(t("Create local profile"), Icon::File)
+            .field("name", t("Name"), "", t("Local profile"))
             .code("yaml", "YAML", jetclash::data::STARTER, "yaml")
-            .flag("activate", t("保存后立即使用", "Activate on save"), false);
+            .flag("activate", t("Activate on save"), false);
         self.form(form, w, cx, |_, v| {
             let text = v.get("yaml");
             ensure!(
                 jetclash::runtime::config::parse(text).is_ok(),
                 "{}",
-                t("请输入有效的 Clash YAML。", "Enter valid Clash YAML.")
+                t("Enter valid Clash YAML.")
             );
             let mut request = Import::new(SourceInput::Text(text.into()));
             request.name = v.get("name").trim().into();
@@ -373,60 +343,35 @@ impl JetClash {
         };
         let mut form = if raw {
             Form::new(display_name(&profile),Icon::Code).code("yaml","YAML",&profile.yaml,"yaml")
-                .caption(if profile.source.is_some(){t("订阅更新可能覆盖直接编辑的内容，长期修改可使用配置增强。","A subscription update may overwrite these changes. Use enhancements for persistent edits.")}else{t("保存前会使用 Mihomo 校验。","Mihomo will validate before saving.")})
+                .caption(if profile.source.is_some(){t("A subscription update may overwrite these changes. Use enhancements for persistent edits.")}else{t("Mihomo will validate before saving.")})
         } else {
-            Form::new(t("编辑配置", "Edit profile"), Icon::Edit)
-                .field("name", t("名称", "Name"), &profile.name, "")
-                .field(
-                    "detail",
-                    t("备注", "Notes"),
-                    &profile.description,
-                    t("添加备注", "Add notes"),
-                )
+            Form::new(t("Edit profile"), Icon::Edit)
+                .field("name", t("Name"), &profile.name, "")
+                .field("detail", t("Notes"), &profile.description, t("Add notes"))
         };
         if !raw && profile.has_paused_providers() {
             form = form.flag(
                 "providers",
-                t(
-                    "恢复此配置的提供器更新和健康检查",
-                    "Resume provider updates and health checks for this profile",
-                ),
+                t("Resume provider updates and health checks for this profile"),
                 false,
             );
         }
         if !raw && let Some(src) = &profile.source {
             form = form
-                .secret(
-                    "url",
-                    t("订阅地址", "Subscription URL"),
-                    &src.url,
-                    "https://",
-                )
+                .secret("url", t("Subscription URL"), &src.url, "https://")
                 .field(
                     "interval",
-                    t(
-                        "更新间隔（分钟，0 关闭）",
-                        "Interval (minutes, 0 to disable)",
-                    ),
+                    t("Interval (minutes, 0 to disable)"),
                     src.paused_interval.unwrap_or(src.interval),
                     "",
                 );
             if src.paused_interval.is_some() {
-                form = form.flag(
-                    "resume",
-                    t("恢复已暂停的自动更新", "Resume paused automatic updates"),
-                    false,
-                );
+                form = form.flag("resume", t("Resume paused automatic updates"), false);
             }
             form = Self::subscription_route(form, src.use_proxy, src.system_proxy)
                 .advanced()
                 .field("ua", "User-Agent", &src.user_agent, "")
-                .field(
-                    "timeout",
-                    t("超时（秒）", "Timeout (seconds)"),
-                    src.timeout_secs,
-                    "",
-                );
+                .field("timeout", t("Timeout (seconds)"), src.timeout_secs, "");
             form = Self::redirect_field(form, &src.trusted_redirect_hosts);
         }
         self.form(form, w, cx, move |app, v| {
@@ -443,10 +388,7 @@ impl JetClash {
                         ensure!(
                             hosts.is_empty() || hosts == src.trusted_redirect_hosts,
                             "{}",
-                            t(
-                                "请先保存新地址，再设置跳转域名。",
-                                "Save the new URL before adding trusted hosts."
-                            )
+                            t("Save the new URL before adding trusted hosts.")
                         );
                         src.trusted_redirect_hosts.clear();
                     } else {
@@ -456,10 +398,7 @@ impl JetClash {
                         ensure!(
                             !v.on("resume"),
                             "{}",
-                            t(
-                                "请先保存新地址，再启用自动更新。",
-                                "Save the new URL before enabling automatic updates."
-                            )
+                            t("Save the new URL before enabling automatic updates.")
                         );
                         src.paused_interval = None;
                     } else {
@@ -494,21 +433,18 @@ impl JetClash {
     ) {
         let (title, e) = match scope.and_then(|id| self.state.profile(id).ok()) {
             Some(p) => (
-                format!("{} · {}", display_name(p), t("配置增强", "Enhancements")),
+                format!("{} · {}", display_name(p), t("Enhancements")),
                 &p.enhancement,
             ),
-            None => (
-                t("全局增强", "Global enhancements").to_string(),
-                &self.state.global,
-            ),
+            None => (t("Global enhancements").to_string(), &self.state.global),
         };
         let old = e.clone();
         let form=Form::new(title,Icon::Brackets).tabs()
-            .caption(t("列表可用 prepend、append、delete。脚本入口为 main(config, profileName)，请只使用可信脚本。","Use prepend, append and delete for lists. Only use trusted scripts with main(config, profileName)."))
-            .code("merge",t("合并配置","Merge"),&e.merge,"yaml")
-            .code("rules",t("规则","Rules"),&e.rules,"yaml")
-            .code("proxies",t("节点","Proxies"),&e.proxies,"yaml")
-            .code("groups",t("代理组","Groups"),&e.groups,"yaml")
+            .caption(t("Use prepend, append and delete for lists. Only use trusted scripts with main(config, profileName)."))
+            .code("merge",t("Merge"),&e.merge,"yaml")
+            .code("rules",t("Rules"),&e.rules,"yaml")
+            .code("proxies",t("items::Proxies"),&e.proxies,"yaml")
+            .code("groups",t("profile::Groups"),&e.groups,"yaml")
             .code("script","JavaScript",&e.script,"javascript");
         self.form(form, w, cx, move |app, v| {
             let current = if let Some(id) = scope {
@@ -519,10 +455,7 @@ impl JetClash {
             ensure!(
                 current == &old,
                 "{}",
-                t(
-                    "增强配置已变更，请重新打开。",
-                    "Enhancements changed. Reopen the editor."
-                )
+                t("Enhancements changed. Reopen the editor.")
             );
             Ok(Command::Enhance(
                 scope,
@@ -551,7 +484,7 @@ impl JetClash {
             "refresh-system" => self.refresh_profiles_with(Some(id), Command::UpdateSystem(id, self.state.clone()), cx),
             "refresh-mihomo" => {
                 if self.core.usable_port().is_none() {
-                    self.notify(t("请先启动 Mihomo", "Start Mihomo first").into(), true, cx);
+                    self.notify(t("mihomo::Start Mihomo first").into(), true, cx);
                     return;
                 }
                 self.refresh_profiles_with(Some(id), Command::UpdateMihomo(id, self.state.clone(), self.core.mixed), cx);
@@ -559,6 +492,12 @@ impl JetClash {
             "edit" => self.edit_profile(id, false, w, cx),
             "yaml" => self.edit_profile(id, true, w, cx),
             "enhance" => self.enhancement(Some(id), w, cx),
+            "script-logs"
+                if !self.state.global.script.trim().is_empty()
+                    || !profile.enhancement.script.trim().is_empty() =>
+            {
+                self.send(Command::ScriptLogs(id), cx)
+            }
             "chain" => self.open_chain(id, w, cx),
             "use" => self.send(Command::Activate(id), cx),
             "share" if profile.source.is_some() => self.open_share(id, w, cx),
@@ -571,11 +510,8 @@ impl JetClash {
             "preview" => self.send(Command::Preview(id), cx),
             "export" => self.export_file("profile.yaml", cx, move |path| Command::Export(id, path)),
             "delete" => self.confirm(
-                format!("{} “{}”?", t("删除", "Delete"), display_name(profile)),
-                t(
-                    "将先创建本地备份。如果此配置正在使用，会切换至相邻配置。",
-                    "A local backup will be made. The next available profile will become active if needed.",
-                ).into(),
+                format!("{} “{}”?", t("Delete"), display_name(profile)),
+                t("A local backup will be made. The next available profile will become active if needed.").into(),
                 Command::Delete(id),
                 w,
                 cx,
@@ -601,9 +537,9 @@ impl JetClash {
             .filter(|s| s.current(&self.state));
         let checked = selection.is_some_and(|s| s.ids.contains(&id));
         let (kind, glyph) = if remote {
-            (t("远程订阅", "Subscription"), Icon::Cloud)
+            (t("Subscription"), Icon::Cloud)
         } else {
-            (t("本地配置", "Local profile"), Icon::File)
+            (t("Local profile"), Icon::File)
         };
         let failed = self.refresh_failed.get(&id).copied();
         let mut meta = if remote {
@@ -615,7 +551,7 @@ impl JetClash {
             && !busy
             && let Some(at) = failed
         {
-            meta = t("刷新失败", "Refresh failed").to_owned();
+            meta = t("Refresh failed").to_owned();
             if let Some(date) = subscription::date(at) {
                 meta.push_str(&format!("  ·  {date}"));
             }
@@ -643,11 +579,7 @@ impl JetClash {
                 s.child(
                     tool(
                         ("profile-select", index),
-                        if checked {
-                            t("取消选择", "Deselect")
-                        } else {
-                            t("选择", "Select")
-                        },
+                        if checked { t("Deselect") } else { t("Select") },
                         if checked {
                             Icon::CheckCircle
                         } else {
@@ -675,7 +607,7 @@ impl JetClash {
                                     .min_w_0()
                                     .truncate(),
                             )
-                            .when(active, |s| s.child(badge(t("使用中", "Active"), p.blue, p))),
+                            .when(active, |s| s.child(badge(t("profile::Active"), p.blue, p))),
                     )
                     .child(
                         text(
@@ -699,7 +631,7 @@ impl JetClash {
             .flex_wrap()
             .when(!active, |s| {
                 s.child(
-                    action(("activate", index), t("使用", "Use"), None, false, p).on_click(
+                    action(("activate", index), t("Use"), None, false, p).on_click(
                         cx.listener(move |app, _, w, cx| app.profile_action(id, "use", w, cx)),
                     ),
                 )
@@ -714,28 +646,19 @@ impl JetClash {
                 ))
             })
             .when(width >= 640., |s| {
-                s.child(button("yaml", t("编辑 YAML", "Edit YAML"), Icon::Code))
-                    .child(button("edit", t("编辑配置", "Edit profile"), Icon::Edit))
+                s.child(button("yaml", t("Edit YAML"), Icon::Code))
+                    .child(button("edit", t("Edit profile"), Icon::Edit))
             })
             .when(width >= 720. && website(profile).is_some(), |s| {
-                s.child(button(
-                    "website",
-                    t("服务商网站", "Provider website"),
-                    Icon::External,
-                ))
+                s.child(button("website", t("Provider website"), Icon::External))
             })
             .child(
-                tool(
-                    ("expand", index),
-                    t("更多操作", "More actions"),
-                    Icon::Dots,
-                    p,
-                )
-                .when(selected, |s| s.bg(p.tint))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.profile_menu = (!selected).then_some(id);
-                    cx.notify();
-                })),
+                tool(("expand", index), t("More actions"), Icon::Dots, p)
+                    .when(selected, |s| s.bg(p.tint))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.profile_menu = (!selected).then_some(id);
+                        cx.notify();
+                    })),
             );
         let heading = if selection.is_some() {
             header
@@ -769,43 +692,32 @@ impl JetClash {
     }
     fn profile_actions(&self, id: Uuid, width: f32, p: Palette, cx: &Context<Self>) -> Div {
         let actions = [
-            (
-                "refresh-direct",
-                t("此次直连刷新", "Refresh directly once"),
-                Icon::Refresh,
-            ),
+            ("refresh-direct", t("Refresh directly once"), Icon::Refresh),
             (
                 "refresh-mihomo",
-                t("此次通过 Mihomo 刷新", "Refresh via Mihomo once"),
+                t("Refresh via Mihomo once"),
                 Icon::Proxies,
             ),
             (
                 "refresh-system",
-                t("此次通过系统代理刷新", "Refresh via system proxy once"),
+                t("Refresh via system proxy once"),
                 Icon::Monitor,
             ),
-            ("share", t("分享订阅", "Share subscription"), Icon::Network),
-            (
-                "website",
-                t("服务商网站", "Provider website"),
-                Icon::External,
-            ),
-            (
-                "structured",
-                t("编辑规则与节点", "Edit rules and proxies"),
-                Icon::List,
-            ),
-            ("edit", t("编辑配置", "Edit profile"), Icon::Edit),
-            ("yaml", t("编辑 YAML", "Edit YAML"), Icon::Code),
-            ("preview", t("查看生效配置", "Preview"), Icon::Eye),
-            ("validate", t("校验", "Validate"), Icon::Shield),
-            ("enhance", t("配置增强", "Enhance"), Icon::Brackets),
-            ("chain", t("代理链", "Chain"), Icon::Link),
-            ("duplicate", t("复制为本地", "Duplicate"), Icon::Copy),
-            ("export", t("导出", "Export"), Icon::Export),
-            ("up", t("上移", "Move up"), Icon::ArrowUp),
-            ("down", t("下移", "Move down"), Icon::ArrowDown),
-            ("delete", t("删除", "Delete"), Icon::Trash),
+            ("share", t("Share subscription"), Icon::Network),
+            ("website", t("Provider website"), Icon::External),
+            ("structured", t("Edit rules and proxies"), Icon::List),
+            ("edit", t("Edit profile"), Icon::Edit),
+            ("yaml", t("Edit YAML"), Icon::Code),
+            ("preview", t("effective::Preview"), Icon::Eye),
+            ("validate", t("Validate"), Icon::Shield),
+            ("enhance", t("Enhance"), Icon::Brackets),
+            ("script-logs", t("Script output"), Icon::Terminal),
+            ("chain", t("Chain"), Icon::Link),
+            ("duplicate", t("Duplicate"), Icon::Copy),
+            ("export", t("Export"), Icon::Export),
+            ("up", t("Move up"), Icon::ArrowUp),
+            ("down", t("Move down"), Icon::ArrowDown),
+            ("delete", t("Delete"), Icon::Trash),
         ];
         let Ok(profile) = self.state.profile(id) else {
             return div();
@@ -814,6 +726,8 @@ impl JetClash {
         let last = self.state.profiles.last().is_some_and(|p| p.id == id);
         let can_refresh =
             profile.source.is_some() && !self.refresh_busy(id) && !self.refreshing_all();
+        let has_script = !self.state.global.script.trim().is_empty()
+            || !profile.enhancement.script.trim().is_empty();
         card(p)
             .p(px(15.))
             .gap(px(9.))
@@ -828,7 +742,7 @@ impl JetClash {
                             .flex_1(),
                     )
                     .child(
-                        tool("hide-operations", t("收起操作", "Hide actions"), Icon::X, p)
+                        tool("hide-operations", t("Hide actions"), Icon::X, p)
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.profile_menu = None;
                                 cx.notify();
@@ -848,6 +762,7 @@ impl JetClash {
                             .filter(|(key, _, _)| {
                                 (!key.starts_with("refresh-") || can_refresh)
                                     && !matches!(*key,"share" if profile.source.is_none())
+                                    && !matches!(*key,"script-logs" if !has_script)
                                     && !matches!(*key,"website" if width >= 720. || website(profile).is_none())
                                     && !matches!(*key,"yaml"|"edit" if width >= 640.)
                                     && !matches!(*key,"up" if first)
@@ -868,7 +783,7 @@ impl JetClash {
                                     .child(text(label, 13., color))
                                     .on_click(cx.listener(move |app, _, w, cx| {
                                         if key.starts_with("refresh-") && !Arc::ptr_eq(&snapshot, &app.state) {
-                                            app.notify(t("配置已变更，请重试", "Profiles changed, try again").into(), true, cx);
+                                            app.notify(t("Profiles changed, try again").into(), true, cx);
                                             return;
                                         }
                                         app.profile_action(id, key, w, cx)
@@ -904,7 +819,7 @@ impl JetClash {
                     .gap(px(9.))
                     .flex_shrink_0()
                     .child(strong(
-                        format!("{}  {}", t("所有配置", "All profiles"), list.len()),
+                        format!("{}  {}", t("All profiles"), list.len()),
                         14.,
                         p.dim,
                     ))
@@ -917,7 +832,7 @@ impl JetClash {
                             s.child(
                                 action(
                                     "profile-manage",
-                                    t("多选", "Select"),
+                                    t("multi::Select"),
                                     Some(Icon::CheckCircle),
                                     false,
                                     p,
@@ -931,7 +846,7 @@ impl JetClash {
                     .child(
                         action(
                             "edit-global",
-                            t("全局增强", "Enhancements"),
+                            t("global::Enhancements"),
                             Some(Icon::Brackets),
                             false,
                             p,
@@ -951,8 +866,8 @@ impl JetClash {
         if list.is_empty() {
             return page.child(empty(
                 Icon::Search,
-                t("没有匹配的配置", "No matching profiles"),
-                t("试试其他名称或备注", "Try a different name or note."),
+                t("No matching profiles"),
+                t("Try a different name or note."),
                 p,
             ));
         }
@@ -984,13 +899,9 @@ impl JetClash {
                     .gap(px(7.))
                     .min_h(px(36.))
                     .child(icon(Icon::Download, 17., p.muted))
-                    .child(text(
-                        t("可将 YAML 文件拖到这里。", "Drop a YAML file here."),
-                        12.5,
-                        p.muted,
-                    ))
+                    .child(text(t("Drop a YAML file here."), 12.5, p.muted))
                     .child(
-                        link("migrate", t("迁移数据", "Migrate"), p).on_click(
+                        link("migrate", t("Migrate"), p).on_click(
                             cx.listener(|app, _, w, cx| app.migration_picker(false, w, cx)),
                         ),
                     ),

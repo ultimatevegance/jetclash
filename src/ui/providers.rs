@@ -68,7 +68,7 @@ impl JetClash {
             job.failed.clear();
         }
         if outcome.is_ok() {
-            self.notify(t("提供器已更新", "Providers updated").into(), false, cx);
+            self.notify(t("Providers updated").into(), false, cx);
         }
         cx.notify();
     }
@@ -90,7 +90,7 @@ impl JetClash {
                 .h(px(36.))
                 .child(icon(Icon::Clock, 16., p.blue))
                 .child(strong(
-                    format!("{}  {}/{}", t("更新中", "Updating"), job.done, job.total),
+                    format!("{}  {}/{}", t("Updating"), job.done, job.total),
                     14.,
                     p.ink,
                 ));
@@ -101,35 +101,21 @@ impl JetClash {
             let count = failed.len();
             return bar
                 .child(
-                    link(
-                        "provider-errors",
-                        format!("{} {count}", t("失败", "Failed")),
-                        p,
-                    )
-                    .h(px(36.))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.show_text(
-                            t("更新失败", "Failed to update").into(),
-                            details.clone(),
-                            w,
-                            cx,
-                        )
-                    })),
+                    link("provider-errors", format!("{} {count}", t("Failed")), p)
+                        .h(px(36.))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            app.show_text(t("Failed to update").into(), details.clone(), w, cx)
+                        })),
                 )
                 .child(
-                    action(
-                        "retry-providers",
-                        t("重试", "Retry"),
-                        Some(Icon::Refresh),
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.update_providers(failed.clone(), rules, cx)
-                    })),
+                    action("retry-providers", t("Retry"), Some(Icon::Refresh), false, p).on_click(
+                        cx.listener(move |app, _, _, cx| {
+                            app.update_providers(failed.clone(), rules, cx)
+                        }),
+                    ),
                 )
                 .child(
-                    tool("dismiss-providers", t("忽略", "Dismiss"), Icon::X, p).on_click(
+                    tool("dismiss-providers", t("ignore::Dismiss"), Icon::X, p).on_click(
                         cx.listener(move |app, _, _, cx| {
                             app.provider_jobs[usize::from(rules)] = Progress::default();
                             cx.notify();
@@ -157,9 +143,9 @@ impl JetClash {
                 action(
                     "update-providers",
                     if filtered {
-                        t("更新筛选结果", "Update filtered")
+                        t("Update filtered")
                     } else {
-                        t("更新全部", "Update all")
+                        t("Update all")
                     },
                     Some(Icon::Refresh),
                     false,

@@ -1,5 +1,11 @@
 //! Subscription import adapted from Clash Verge Rev 2.5.3 (`85eb3931`),
 //! src/utils/uri-parser and src-tauri/src/config/prfitem.rs, GPL-3.0-only.
+macro_rules! msgid {
+    ($en:literal $(,)?) => {
+        $en
+    };
+}
+
 mod profile_yaml;
 mod remote;
 mod uri;

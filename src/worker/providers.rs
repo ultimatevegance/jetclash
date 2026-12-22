@@ -31,7 +31,7 @@ impl Worker {
                 && !(cfg!(any(target_os = "macos", windows))
                     && self.runtime.status().tun
                     && !self.provider_tickets.is_empty()),
-            "正在更新提供器 · Provider update in progress"
+            msgid!("Provider update in progress")
         );
         let api = self.runtime.api()?.clone();
         // File-backed library snapshots can only change via the preview and
@@ -41,7 +41,7 @@ impl Worker {
         }
         let mut seen = HashSet::new();
         names.retain(|name| seen.insert(name.clone()));
-        ensure!(!names.is_empty(), "请选择提供器 · No providers selected");
+        ensure!(!names.is_empty(), msgid!("No providers selected"));
         #[cfg(any(target_os = "macos", windows))]
         let updater = if !rules && let Some(transfers) = self.runtime.provider_transfers(&names) {
             Updater::Snapshots(Box::new(transfers))
@@ -115,6 +115,27 @@ impl Worker {
         Ok(dispatch)
     }
 
+    pub(super) fn healthcheck_provider(&mut self, ticket: u64, name: String) -> Result<Dispatch> {
+        ensure!(
+            !name.trim().is_empty()
+                && !matches!(name.as_str(), "." | "..")
+                && !name.chars().any(char::is_control),
+            msgid!("Invalid provider name")
+        );
+        let api = self.runtime.api()?.clone();
+        let generation = self.generation;
+        let tx = self.tx.clone();
+        self.submit_cancellable(ticket, Kind::Maintenance, move |cancelled| {
+            api.healthcheck_proxy_provider(&name)?;
+            ensure!(!cancelled(), "Provider health check cancelled");
+            let _ = tx.try_send(Message::ProviderProgress(
+                generation,
+                Event::Notice(msgid!("Provider health check complete").into()),
+            ));
+            Ok(Output::Refresh)
+        })
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     pub(super) fn publish_providers(
         &mut self,
@@ -176,13 +197,50 @@ impl Worker {
                 failed,
             });
         }
-        ensure!(
-            count == 0,
-            "提供器更新失败 · {count}/{total} provider updates failed"
-        );
+        ensure!(count == 0, "{count}/{total} provider updates failed");
         Ok(())
     }
 }
 
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests;
+
+#[cfg(test)]
+mod healthcheck_tests {
+    use super::*;
+
+    #[test]
+    fn healthcheck_provider_rejects_invalid_names_before_touching_controller() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, mut state) = Store::open(dir.path().into())?;
+        state.preferences.start_core = false;
+        let (tx, _messages) = mpsc::sync_channel(4);
+        let client = Client {
+            tx,
+            ticket: Default::default(),
+            stopped: Default::default(),
+        };
+        let (events_tx, _events) = async_channel::unbounded();
+        let (pool, jobs) = async_channel::bounded(4);
+        let mut worker = Worker::new(
+            store,
+            Arc::new(state),
+            &client,
+            events_tx,
+            pool.clone(),
+            pool,
+        );
+        for bad in ["", "   ", ".", "..", "a\0b", "a\nb"] {
+            let err = worker
+                .handle(1, Command::HealthcheckProvider(bad.into()))
+                .err()
+                .expect("invalid provider name should be rejected");
+            assert!(
+                err.to_string().contains("Invalid provider name"),
+                "{bad:?}: {err}"
+            );
+        }
+        assert!(jobs.is_empty());
+        Ok(())
+    }
+}

@@ -1,6 +1,13 @@
 //! Explicitly authorized TUN sessions. macOS and Windows use the verified
 //! service core. Linux delegates device setup and keeps a user-owned core.
 #[cfg(any(target_os = "macos", windows))]
+macro_rules! msgid {
+    ($en:literal $(,)?) => {
+        $en
+    };
+}
+
+#[cfg(any(target_os = "macos", windows))]
 pub mod hosted;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod runner;

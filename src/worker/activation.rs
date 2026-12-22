@@ -1,6 +1,6 @@
 use super::{Command, Duration, Instant, Message, VecDeque, mpsc};
 
-pub const SUPERSEDED: &str = "已切换到更新的选择 · Profile selection superseded";
+pub const SUPERSEDED: &str = msgid!("Profile selection superseded");
 const GRACE: Duration = Duration::from_millis(20);
 // Bound lookahead even when producers continuously refill the control channel.
 const MAX_BURST: usize = 256;

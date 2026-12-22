@@ -24,9 +24,9 @@ impl Section {
 
     pub(super) fn title(self) -> &'static str {
         match self {
-            Rules => t("规则", "Rules"),
-            Nodes => t("节点", "Proxies"),
-            Groups => t("分组", "Groups"),
+            Rules => t("Rules"),
+            Nodes => t("items::Proxies"),
+            Groups => t("structured::Groups"),
         }
     }
 
@@ -175,10 +175,7 @@ fn rule(fields: &[String]) -> Checked<Value> {
     let [kind, payload, target, option] = fields else {
         unreachable!()
     };
-    let invalid = t(
-        "请检查规则类型、条件、策略和选项。",
-        "Check the rule type, condition, policy and option.",
-    );
+    let invalid = t("Check the rule type, condition, policy and option.");
     if fields
         .iter()
         .any(|v| v.contains(',') || v.contains(char::is_control) || v.trim() != v)
@@ -319,10 +316,7 @@ impl Document {
         index: Option<usize>,
         fields: &[String],
     ) -> Checked<usize> {
-        let invalid = t(
-            "无法安全编辑该条目，请使用 YAML。",
-            "Use YAML to edit this entry safely.",
-        );
+        let invalid = t("Use YAML to edit this entry safely.");
         let old = match index {
             Some(i) => Some(self.items(s).get(i).ok_or(invalid)?),
             None => None,
@@ -356,16 +350,10 @@ impl Document {
                     })
                 })
             {
-                return Err(t(
-                    "名称为空、重复或为保留名称。",
-                    "Missing, duplicate or reserved name.",
-                ));
+                return Err(t("Missing, duplicate or reserved name."));
             }
             if !s.supports(kind) {
-                return Err(t(
-                    "类型不受支持，请检查拼写或使用 YAML。",
-                    "Unsupported type. Check spelling or use YAML.",
-                ));
+                return Err(t("Unsupported type. Check spelling or use YAML."));
             }
             let mut value = old.cloned().unwrap_or_else(|| json!({}));
             for (i, &key) in s.keys().iter().enumerate() {
@@ -385,27 +373,24 @@ impl Document {
                         if members.iter().any(|&n| {
                             !clean(n) || (key == "proxies" && n == name) || !names.insert(n)
                         }) {
-                            return Err(t(
-                                "成员不能为空、重复或引用自身。",
-                                "Empty, duplicate or self-referencing member.",
-                            ));
+                            return Err(t("Empty, duplicate or self-referencing member."));
                         }
                         json!(members)
                     }
                     "port" if valid_port(v) => json!(v.parse::<u16>().unwrap()),
-                    "port" => return Err(t("端口范围：1–65535。", "Port must be 1–65535.")),
+                    "port" => return Err(t("Port must be 1–65535.")),
                     "interval" => json!(
                         v.parse::<u32>()
                             .ok()
                             .filter(|n| *n > 0)
-                            .ok_or(t("间隔应为正整数。", "Interval must be positive."))?
+                            .ok_or(t("Interval must be positive."))?
                     ),
                     "url"
                         if !url::Url::parse(v).is_ok_and(|u| {
                             matches!(u.scheme(), "http" | "https") && u.has_host()
                         }) =>
                     {
-                        return Err(t("请输入 HTTP(S) 地址。", "Enter an HTTP(S) URL."));
+                        return Err(t("Enter an HTTP(S) URL."));
                     }
                     _ if v.contains(char::is_control) => return Err(invalid),
                     _ => Value::String(v.clone()),
@@ -419,16 +404,13 @@ impl Document {
                     || (server.parse::<std::net::IpAddr>().is_err()
                         && url::Host::parse(server).is_err())
                 {
-                    return Err(t("请检查服务器地址和端口。", "Check the server and port."));
+                    return Err(t("Check the server and port."));
                 }
                 if (matches!(kind, "ss" | "trojan") && fields[5].is_empty())
                     || (kind == "ss" && !clean(&fields[6]))
                     || (matches!(kind, "vmess" | "vless") && !clean(&fields[7]))
                 {
-                    return Err(t(
-                        "请检查密码、加密方式或 UUID。",
-                        "Check password, cipher or UUID.",
-                    ));
+                    return Err(t("Check password, cipher or UUID."));
                 }
             } else if fields[2].lines().any(|n| n.trim() == name)
                 || (fields[2].is_empty()
@@ -442,7 +424,6 @@ impl Document {
                     .any(|&k| value[k] == true))
             {
                 return Err(t(
-                    "请指定成员或提供者，不能引用自身。",
                     "Specify members or providers without referencing this group.",
                 ));
             }
@@ -457,7 +438,7 @@ impl Document {
                 .enumerate()
                 .any(|(i, v)| index != Some(i) && fallback(v))
         {
-            return Err(t("已存在 MATCH 规则。", "A MATCH rule already exists."));
+            return Err(t("A MATCH rule already exists."));
         }
         if let Some(i) = index {
             list[i] = value;

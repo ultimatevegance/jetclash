@@ -180,6 +180,15 @@ fn allowed(call: &Call) -> bool {
     if call.argument.is_some() {
         return false;
     }
+    if let Some(id) = path.strip_prefix("/providers/proxies/") {
+        if method != "GET" {
+            return false;
+        }
+        if let Some((name, query)) = id.split_once("/healthcheck?") {
+            return segment(name) && delay(query);
+        }
+        return id.strip_suffix("/healthcheck").is_some_and(segment);
+    }
     match method {
         "GET" => matches!(
             path,
@@ -387,6 +396,15 @@ mod tests {
                 "GET",
                 "/proxies/test/delay?url=https%3A%2F%2Fexample.invalid%2F&timeout=5000",
             ),
+            ("GET", "/providers/proxies/sample/healthcheck"),
+            (
+                "GET",
+                "/providers/proxies/%E8%8A%82%E7%82%B9%20A/healthcheck",
+            ),
+            (
+                "GET",
+                "/providers/proxies/sample/healthcheck?url=https%3A%2F%2Fexample.invalid%2F&timeout=5000",
+            ),
         ] {
             assert!(allowed(&call(method, path, None)));
             assert!(!allowed(&call(method, path, Some(json!({"path":"test"})))));
@@ -412,6 +430,31 @@ mod tests {
             ("GET", "/connections?interval=1"),
             ("PUT", "/providers/rules/../x"),
             ("PUT", "/providers/proxies/sample"),
+            ("GET", "/providers/proxies/sample"),
+            ("PUT", "/providers/proxies/sample/healthcheck"),
+            ("POST", "/providers/proxies/sample/healthcheck"),
+            ("DELETE", "/providers/proxies/sample/healthcheck"),
+            ("GET", "/providers/proxies//healthcheck"),
+            ("GET", "/providers/proxies/../healthcheck"),
+            ("GET", "/providers/proxies/%2e./healthcheck"),
+            ("GET", "/providers/proxies/..%0d%0a/healthcheck"),
+            ("GET", "/providers/proxies/a/b/healthcheck"),
+            ("GET", "/providers/proxies/sample/healthcheck/"),
+            ("GET", "/providers/proxies/sample/healthcheck?"),
+            ("GET", "/providers/proxies/sample/healthcheck?url=x"),
+            (
+                "GET",
+                "/providers/proxies/sample/healthcheck?url=file%3A%2F%2Fexample&timeout=1000",
+            ),
+            (
+                "GET",
+                "/providers/proxies/sample/healthcheck?url=https%3A%2F%2Fexample.invalid%2F&timeout=0",
+            ),
+            (
+                "GET",
+                "/providers/proxies/sample/healthcheck?url=https%3A%2F%2Fexample.invalid%2F&timeout=5000&extra=1",
+            ),
+            ("GET", "/providers/proxies/sample/healthcheck/extra"),
         ] {
             assert!(!allowed(&call(method, path, None)));
         }

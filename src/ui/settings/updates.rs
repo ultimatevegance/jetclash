@@ -3,9 +3,9 @@ use jetclash::display::bytes;
 
 pub(super) fn running_description(core: &CoreStatus) -> String {
     if !core.running {
-        return format!("Mihomo · {}", t("内核已停止", "Core stopped"));
+        return format!("Mihomo · {}", t("Core stopped"));
     }
-    let mode = t("运行版本", "Running version");
+    let mode = t("Running version");
     format!("Mihomo {} · {mode}", about::engine_label(core, None))
 }
 
@@ -15,24 +15,24 @@ pub(in crate::ui) fn checked_version(
     tag: &str,
 ) -> String {
     let Some(selected) = selected else {
-        return format!("Mihomo · {} {tag}", t("稳定版", "Stable"));
+        return format!("Mihomo · {} {tag}", t("Stable"));
     };
     if core.running && core.version != selected.current {
         return format!(
             "{}\n{}: {} · {} {tag}",
             running_description(core),
-            t("已选版本", "Selected version"),
+            t("Selected version"),
             selected.current,
-            t("稳定版", "Stable")
+            t("Stable")
         );
     }
     if selected.current == tag {
-        format!("Mihomo {tag} · {}", t("已是最新版本", "Up to date"))
+        format!("Mihomo {tag} · {}", t("Up to date"))
     } else {
         format!(
             "Mihomo {} · {} ({tag})",
             selected.current,
-            t("高于最新稳定版", "Ahead of stable")
+            t("Ahead of stable")
         )
     }
 }
@@ -56,10 +56,7 @@ impl JetClash {
                 format!(
                     "Mihomo {} · {}",
                     offer.tag(),
-                    t(
-                        "请在本地内核运行时重新检查更新。",
-                        "Check again while the local core is running."
-                    )
+                    t("Check again while the local core is running.")
                 ),
                 false,
                 cx,
@@ -72,14 +69,13 @@ impl JetClash {
                 cx,
             );
         }
-        let title = format!("{} Mihomo {}?", t("安装", "Install"), offer.tag());
+        let title = format!("{} Mihomo {}?", t("Install"), offer.tag());
         let body = format!(
             "{} → {}  ·  {}\n{}\n\nGitHub · MetaCubeX/mihomo\nSHA-256: {}",
             selected.current,
             offer.tag(),
             bytes(offer.size()),
             t(
-                "下载并校验稳定版后将重启内核，现有连接可能中断。",
                 "The core will restart after the stable release is downloaded and verified. Active connections may be interrupted."
             ),
             offer.sha256()
@@ -109,22 +105,12 @@ impl JetClash {
             return self.notify(switch_hint().into(), true, cx);
         }
         let detail = if self.core.running {
-            t(
-                "切换后将重启内核，现有连接可能中断。",
-                "Switching will restart the core and may interrupt active connections.",
-            )
+            t("Switching will restart the core and may interrupt active connections.")
         } else {
-            t(
-                "切换后内核将保持停止状态。",
-                "The core will stay stopped after the switch.",
-            )
+            t("The core will stay stopped after the switch.")
         };
         self.confirm(
-            t(
-                "回滚到上一稳定版？",
-                "Roll back to the previous stable release?",
-            )
-            .into(),
+            t("Roll back to the previous stable release?").into(),
             format!("Mihomo {} → {previous}\n{detail}", selected.current),
             Command::RollbackCore(CoreTarget::new(&self.core, Some(selected))),
             w,
@@ -142,15 +128,13 @@ impl JetClash {
             return;
         }
         let detail = t(
-            "将清除已下载的内核版本和回滚记录。订阅和设置会保留，内核保持停止。",
             "Downloaded cores and rollback history will be removed. Profiles and settings will be kept. The core will stay stopped.",
         );
         let validation = t(
-            "本次仅验证内置内核。下次启动时将检查当前配置，若不兼容需先修复或切换配置。",
             "Only the bundled core is verified now. The active profile will be checked on next start. If incompatible, edit it or switch profiles.",
         );
         self.confirm(
-            t("恢复内置内核", "Restore bundled core").into(),
+            t("Restore bundled core").into(),
             format!("Mihomo {}\n{detail}\n\n{validation}", update::BUNDLED),
             Command::ResetCore(CoreTarget::new(&self.core, self.core_version.as_ref())),
             w,
@@ -160,10 +144,7 @@ impl JetClash {
 }
 
 fn switch_hint() -> Label {
-    t(
-        "请先关闭 TUN 再切换内核。",
-        "Turn off TUN before switching cores.",
-    )
+    t("Turn off TUN before switching cores.")
 }
 
 #[cfg(test)]

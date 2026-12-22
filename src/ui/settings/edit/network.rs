@@ -20,184 +20,128 @@ struct Field(Label, Label, Kind);
 
 fn fields(key: Label) -> Vec<Field> {
     use Kind::*;
-    let automatic = t("自动", "Automatic");
+    let automatic = t("Automatic");
     if key == "dns" {
         return vec![
             Field(
                 "enhanced-mode",
-                t("DNS 增强模式", "DNS enhanced mode"),
+                t("DNS enhanced mode"),
                 Choice(vec![
-                    ("fake-ip", t("虚拟 IP (fake-ip)", "Fake IP (fake-ip)")),
-                    (
-                        "redir-host",
-                        t("真实 IP (redir-host)", "Real IP (redir-host)"),
-                    ),
-                    ("", t("跟随订阅 YAML", "Follow profile YAML")),
+                    ("fake-ip", t("Fake IP (fake-ip)")),
+                    ("redir-host", t("Real IP (redir-host)")),
+                    ("", t("Follow profile YAML")),
                 ]),
             ),
-            Field(
-                "ipv6",
-                t("DNS 解析 IPv6", "Resolve IPv6 addresses"),
-                Inheritable,
-            ),
+            Field("ipv6", t("Resolve IPv6 addresses"), Inheritable),
             Field(
                 "nameserver",
-                t(
-                    "上游 DNS（每行一个）",
-                    "Upstream DNS servers (one per line)",
-                ),
+                t("Upstream DNS servers (one per line)"),
                 Lines("https://dns.alidns.com/dns-query"),
             ),
             Field(
                 "default-nameserver",
-                t(
-                    "引导 DNS（IP 或 system，每行一个）",
-                    "Bootstrap DNS (IP or system, one per line)",
-                ),
+                t("Bootstrap DNS (IP or system, one per line)"),
                 Lines("1.1.1.1"),
             ),
             Field(
                 "fallback",
-                t(
-                    "备用 DNS（每行一个）",
-                    "Fallback DNS servers (one per line)",
-                ),
+                t("Fallback DNS servers (one per line)"),
                 Lines("tls://1.1.1.1"),
             ),
             Field(
                 "direct-nameserver",
-                t("直连 DNS（每行一个）", "Direct DNS servers (one per line)"),
+                t("Direct DNS servers (one per line)"),
                 Lines("system"),
             ),
             Field(
                 "direct-nameserver-follow-policy",
-                t(
-                    "直连 DNS 遵循解析策略",
-                    "Apply DNS policies to direct connections",
-                ),
+                t("Apply DNS policies to direct connections"),
                 Inheritable,
             ),
             Field(
                 "fake-ip-filter-mode",
-                t("Fake IP 过滤模式", "Fake IP filter mode"),
+                t("Fake IP filter mode"),
                 Choice(vec![
                     ("", automatic),
-                    ("blacklist", t("黑名单", "Blacklist")),
-                    ("whitelist", t("白名单", "Whitelist")),
-                    ("rule", t("规则", "Rule")),
+                    ("blacklist", t("Blacklist")),
+                    ("whitelist", t("Whitelist")),
+                    ("rule", t("Rule")),
                 ]),
             ),
             Field(
                 "fake-ip-filter",
-                t(
-                    "Fake IP 过滤（每行一个域名或规则，[] 表示空列表）",
-                    "Fake IP filter (one domain or rule per line, [] for an empty list)",
-                ),
+                t("Fake IP filter (one domain or rule per line, [] for an empty list)"),
                 Lines("+.lan"),
             ),
             Field(
                 "fake-ip-range",
-                t("Fake IP · IPv4 网段", "Fake IP · IPv4 range"),
+                t("Fake IP · IPv4 range"),
                 Text("198.18.0.1/16"),
             ),
             Field(
                 "fake-ip-range6",
-                t("Fake IP · IPv6 网段", "Fake IP · IPv6 range"),
+                t("Fake IP · IPv6 range"),
                 Text("fdfe:dcba:9876::1/64"),
             ),
-            Field(
-                "use-hosts",
-                t("使用配置中的 hosts", "Use profile hosts"),
-                Inheritable,
-            ),
-            Field(
-                "use-system-hosts",
-                t("使用系统 hosts", "Use system hosts"),
-                Inheritable,
-            ),
-            Field(
-                "prefer-h3",
-                t("DoH 优先使用 HTTP/3", "Prefer HTTP/3 for DoH"),
-                Inheritable,
-            ),
+            Field("use-hosts", t("Use profile hosts"), Inheritable),
+            Field("use-system-hosts", t("Use system hosts"), Inheritable),
+            Field("prefer-h3", t("Prefer HTTP/3 for DoH"), Inheritable),
             Field(
                 "respect-rules",
-                t("DNS 请求遵循路由规则", "Route DNS requests by rules"),
+                t("Route DNS requests by rules"),
                 Inheritable,
             ),
             Field(
                 "proxy-server-nameserver",
-                t(
-                    "节点域名解析（遵循规则时必填，每行一个）",
-                    "Proxy DNS servers (required for routing by rules, one per line)",
-                ),
+                t("Proxy DNS servers (required for routing by rules, one per line)"),
                 Lines("1.1.1.1"),
             ),
             Field(
                 "fallback-filter",
-                t(
-                    "备用 DNS 过滤条件 · YAML 映射",
-                    "Fallback DNS filter · YAML mapping",
-                ),
+                t("Fallback DNS filter · YAML mapping"),
                 Mapping,
             ),
             Field(
                 "nameserver-policy",
-                t(
-                    "域名解析策略 · YAML 映射",
-                    "DNS server policies · YAML mapping",
-                ),
+                t("DNS server policies · YAML mapping"),
                 Mapping,
             ),
             Field(
                 "proxy-server-nameserver-policy",
-                t(
-                    "节点域名解析策略 · YAML 映射",
-                    "Proxy DNS server policies · YAML mapping",
-                ),
+                t("Proxy DNS server policies · YAML mapping"),
                 Mapping,
             ),
-            Field(
-                "hosts",
-                t("顶层 hosts · YAML 映射", "Top-level hosts · YAML mapping"),
-                Mapping,
-            ),
+            Field("hosts", t("Top-level hosts · YAML mapping"), Mapping),
         ];
     }
     let mut fields = vec![
         Field(
             "mtu",
-            t("最大传输单元 (MTU)", "Maximum transmission unit (MTU)"),
+            t("Maximum transmission unit (MTU)"),
             Text(if tun::MANAGED {
                 "1500 · 1280–9000"
             } else {
                 automatic
             }),
         ),
-        Field("auto-route", t("自动路由", "Automatic routing"), Flag(true)),
+        Field("auto-route", t("Automatic routing"), Flag(true)),
         Field(
             "dns-mode",
-            t("TUN DNS 模式", "TUN DNS mode"),
+            t("TUN DNS mode"),
             Choice(vec![
                 ("", automatic),
-                ("hijack", t("劫持", "Hijack")),
-                ("native", t("原生", "Native")),
-                ("disabled", t("禁用", "Disabled")),
+                ("hijack", t("Hijack")),
+                ("native", t("Native")),
+                ("disabled", t("Disabled")),
             ]),
         ),
         Field(
             "device",
-            t("设备名称", "Device name"),
+            t("Device name"),
             Text(if cfg!(target_os = "macos") {
-                t(
-                    "留空自动分配，或填 utun 加数字",
-                    "Leave blank or enter utun followed by digits",
-                )
+                t("Leave blank or enter utun followed by digits")
             } else if cfg!(windows) {
-                t(
-                    "留空自动分配，或填 JetClash-1 等名称",
-                    "Leave blank or enter a name such as JetClash-1",
-                )
+                t("Leave blank or enter a name such as JetClash-1")
             } else {
                 automatic
             }),
@@ -205,44 +149,32 @@ fn fields(key: Label) -> Vec<Field> {
         Field(
             "strict-route",
             if cfg!(target_os = "macos") {
-                t(
-                    "严格路由（仅 Windows 生效）",
-                    "Strict routing (Windows only)",
-                )
+                t("Strict routing (Windows only)")
             } else {
-                t("严格路由", "Strict routing")
+                t("Strict routing")
             },
             Flag(false),
         ),
         Field(
             "auto-detect-interface",
-            t("自动选择出口网卡", "Detect outbound interface"),
+            t("Detect outbound interface"),
             Flag(true),
         ),
         Field(
             "dns-hijack",
-            t(
-                "DNS 劫持地址（每行一个，清空取消自定义劫持）",
-                "DNS hijack addresses (one per line, clear to remove custom hijacks)",
-            ),
+            t("DNS hijack addresses (one per line, clear to remove custom hijacks)"),
             Lines("any:53\ntcp://any:53"),
         ),
         Field(
             "route-exclude-address",
-            t(
-                "排除网段（每行一个 IPv4 或 IPv6 CIDR）",
-                "Excluded routes (one IPv4 or IPv6 CIDR per line)",
-            ),
+            t("Excluded routes (one IPv4 or IPv6 CIDR per line)"),
             Lines("192.168.0.0/16\nfc00::/7"),
         ),
     ];
     if cfg!(target_os = "linux") {
         fields.push(Field(
             "auto-redirect",
-            t(
-                "自动重定向（需开启自动路由）",
-                "Auto redirect (requires automatic routing)",
-            ),
+            t("Auto redirect (requires automatic routing)"),
             Flag(false),
         ));
     }
@@ -293,9 +225,9 @@ impl Field {
                 self.1,
                 text,
                 vec![
-                    ("", t("自动（继承）", "Auto (inherit)")),
-                    ("true", t("开启", "On")),
-                    ("false", t("关闭", "Off")),
+                    ("", t("Auto (inherit)")),
+                    ("true", t("On")),
+                    ("false", t("Off")),
                 ],
             ),
             Kind::Choice(options) => form.choice(self.0, self.1, text, options.clone()),
@@ -332,13 +264,8 @@ impl Field {
                     legacy_octal_numbers: true,
                     budget: serde_saphyr::budget! { max_documents: 1 },
                 };
-                serde_saphyr::from_str_with_options(text, options).map_err(|_| {
-                    anyhow::anyhow!(
-                        "{}: {}",
-                        self.1,
-                        t("请检查 YAML 映射。", "Check the YAML mapping.")
-                    )
-                })?
+                serde_saphyr::from_str_with_options(text, options)
+                    .map_err(|_| anyhow::anyhow!("{}: {}", self.1, t("Check the YAML mapping.")))?
             }
             Kind::Lines(_) if text == "[]" && self.allows_empty_list() => Value::Array(vec![]),
             Kind::Lines(_) => Value::Array(
@@ -348,11 +275,10 @@ impl Field {
                     .map(Value::from)
                     .collect(),
             ),
-            Kind::Flag(_) | Kind::Inheritable => {
-                Value::Bool(text.parse::<bool>().map_err(|_| {
-                    anyhow::anyhow!("{}: {}", self.1, t("字段格式无效", "Invalid field format"))
-                })?)
-            }
+            Kind::Flag(_) | Kind::Inheritable => Value::Bool(
+                text.parse::<bool>()
+                    .map_err(|_| anyhow::anyhow!("{}: {}", self.1, t("Invalid field format")))?,
+            ),
             _ if self.0 == "mtu" => Value::from(
                 text.parse::<u16>()
                     .map_err(|_| anyhow::anyhow!("{}", mtu_error()))?,
@@ -379,10 +305,7 @@ impl Editor {
             ensure!(
                 !body.keys().any(|name| name.eq_ignore_ascii_case("hosts")),
                 "{}",
-                t(
-                    "请将 hosts 放在顶层，与 dns 并列。",
-                    "Place hosts at the top level alongside dns."
-                )
+                t("Place hosts at the top level alongside dns.")
             );
             if let Some(hosts) = wrapper.as_mut().and_then(|root| root.shift_remove("hosts")) {
                 body.insert("hosts".into(), hosts);
@@ -443,7 +366,7 @@ impl Editor {
                 if *id == "mtu" {
                     mtu_error()
                 } else {
-                    t("字段格式无效", "Invalid field format")
+                    t("Invalid field format")
                 }
             );
         }
@@ -468,20 +391,12 @@ impl Editor {
 
     fn finish(mut self, key: Label, source: &str, extra: &str) -> Result<String> {
         if self.extra.trim() != extra.trim() {
-            let (other, wrapper) = network_section(extra, key).map_err(|_| {
-                anyhow::anyhow!(
-                    "{}",
-                    t(
-                        "请检查高级选项的 YAML 格式。",
-                        "Check the advanced YAML syntax."
-                    )
-                )
-            })?;
+            let (other, wrapper) = network_section(extra, key)
+                .map_err(|_| anyhow::anyhow!("{}", t("Check the advanced YAML syntax.")))?;
             ensure!(
                 wrapper.is_none() && !other.keys().any(|k| reserved(key, k, &self.fields)),
                 "{}",
                 t(
-                    "高级选项仅接受表单以外的字段，请勿添加外层键或开关。",
                     "Advanced YAML accepts only additional fields. Omit the section key and managed switches."
                 )
             );
@@ -530,10 +445,7 @@ fn section(n: &Network, id: Label) -> (Label, &str) {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn reset_label() -> Label {
-    t(
-        "替换不兼容的旧网卡设置",
-        "Replace incompatible adapter settings",
-    )
+    t("Replace incompatible adapter settings")
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -570,15 +482,9 @@ fn managed_editor(n: &Network) -> (Editor, bool) {
 fn managed_form(mut form: Form, n: &Network) -> Form {
     let (editor, reset) = managed_editor(n);
     form = form.caption(if cfg!(target_os = "linux") {
-        t(
-            "JetClash 自动分配网卡、选择出口并管理临时路由和 DNS。MTU 默认为 1500。保存不会开启 TUN。",
-            "JetClash assigns the adapter, selects the outbound interface and manages temporary routes and DNS. The default MTU is 1500. Saving leaves TUN off.",
-        )
+        t("JetClash assigns the adapter, selects the outbound interface and manages temporary routes and DNS. The default MTU is 1500. Saving leaves TUN off.")
     } else {
-        t(
-            "DNS 设为自动时，仅在自动路由开启时设置系统 DNS。保存不会开启 TUN。",
-            "Automatic DNS sets system DNS only when automatic routing is on. Saving leaves TUN off.",
-        )
+        t("Automatic DNS sets system DNS only when automatic routing is on. Saving leaves TUN off.")
     });
     for field in &editor.fields {
         if field.0 == "device" {
@@ -601,10 +507,7 @@ fn save_managed(n: &mut Network, v: &Values) -> Result<()> {
         ensure!(
             editor.body.get("strict-route") != Some(&Value::Bool(true)),
             "{}",
-            t(
-                "严格路由需要开启自动路由。",
-                "Strict routing requires automatic routing."
-            )
+            t("Strict routing requires automatic routing.")
         );
     }
     let mut next = n.clone();
@@ -621,21 +524,17 @@ fn save_managed(n: &mut Network, v: &Values) -> Result<()> {
 pub(super) fn form(n: &Network, id: Label) -> Form {
     let (key, source) = section(n, id);
     let mut form = if key == "dns" {
-        Form::new(t("DNS 覆写", "DNS override"), Icon::Split)
-            .caption(t(
-                "留空继承此订阅的设置。用 [] 清空列表，用 {} 清空映射。开启并保存即同意覆盖提供方的 DNS 解析策略。提供方更改策略时，覆写会暂停。",
-                "Blank fields inherit this profile’s settings. Use [] to clear a list or {} to clear a mapping. Saving with the override on confirms you accept overriding the provider’s DNS resolver policies. The override pauses if those policies change.",
-            ))
-            .flag("enabled", t("仅为此订阅覆写 DNS", "Override DNS for this profile only"), n.dns_enabled)
+        Form::new(t("DNS override"), Icon::Split)
+            .caption(t("Blank fields inherit this profile’s settings. Use [] to clear a list or {} to clear a mapping. Saving with the override on confirms you accept overriding the provider’s DNS resolver policies. The override pauses if those policies change."))
+            .flag("enabled", t("Override DNS for this profile only"), n.dns_enabled)
     } else {
-        Form::new(t("虚拟网卡配置", "TUN configuration"), Icon::Network)
+        Form::new(t("TUN configuration"), Icon::Network)
             .caption(t(
-                "保存不会开启虚拟网卡。启用 TUN 时会自动开启 DNS 解析。",
                 "Saving keeps the current TUN state. TUN enables DNS resolution automatically.",
             ))
             .choice(
                 "stack",
-                t("协议栈", "Stack"),
+                t("Stack"),
                 n.tun_stack.to_ascii_lowercase(),
                 vec![
                     ("mixed", "Mixed"),
@@ -650,8 +549,8 @@ pub(super) fn form(n: &Network, id: Label) -> Form {
         return managed_form(form, n);
     }
     let Ok(editor) = Editor::load(key, source) else {
-        return form.caption(t("原配置无法载入，请修复或清空 YAML，保存后重新打开。开关和协议栈由应用管理。", "Repair or clear the original YAML, save and reopen. The app controls enable and stack."))
-            .code("repair", t("修复配置 · YAML", "Repair configuration · YAML"), source, "yaml");
+        return form.caption(t("Repair or clear the original YAML, save and reopen. The app controls enable and stack."))
+            .code("repair", t("Repair configuration · YAML"), source, "yaml");
     };
     let split = editor
         .fields
@@ -666,7 +565,7 @@ pub(super) fn form(n: &Network, id: Label) -> Form {
     }
     form.code(
         "config",
-        t("其他字段 · YAML", "Additional fields · YAML"),
+        t("Additional fields · YAML"),
         editor.extra,
         "yaml",
     )
@@ -688,10 +587,7 @@ pub(super) fn save(n: &mut Network, id: Label, v: &Values) -> Result<()> {
             network_section(repaired, key).map_err(|_| {
                 anyhow::anyhow!(
                     "{}",
-                    t(
-                        "请检查 YAML 格式和缩进，配置必须是映射。",
-                        "Check YAML syntax and indentation. Settings must be a mapping."
-                    )
+                    t("Check YAML syntax and indentation. Settings must be a mapping.")
                 )
             })?;
             Editor::load(key, repaired)?;
@@ -710,15 +606,9 @@ pub(super) fn save(n: &mut Network, id: Label, v: &Values) -> Result<()> {
 
 fn mtu_error() -> Label {
     if tun::MANAGED {
-        return t(
-            "TUN 的 MTU 请留空、填 0 或 1280–9000。",
-            "Leave TUN MTU blank or enter 0 or 1280–9000.",
-        );
+        return t("Leave TUN MTU blank or enter 0 or 1280–9000.");
     }
-    t(
-        "MTU 请留空、填 0 或 576–65535。",
-        "Leave MTU blank or enter 0 or 576–65535.",
-    )
+    t("Leave MTU blank or enter 0 or 576–65535.")
 }
 
 fn cidr(text: &str, fake_v6: Option<bool>) -> bool {
@@ -751,10 +641,7 @@ fn validate_tun(body: &Body) -> Result<()> {
     ensure!(
         !device.contains(char::is_control),
         "{}",
-        t(
-            "设备名称不能含控制字符。",
-            "Device names cannot contain control characters."
-        )
+        t("Device names cannot contain control characters.")
     );
     if cfg!(target_os = "macos") && !device.is_empty() {
         ensure!(
@@ -762,10 +649,7 @@ fn validate_tun(body: &Body) -> Result<()> {
                 .strip_prefix("utun")
                 .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i16>().is_ok()),
             "{}",
-            t(
-                "macOS 设备名请留空或使用 utun 加数字，例如 utun8。",
-                "On macOS, leave the device blank or use utun followed by digits, such as utun8."
-            )
+            t("On macOS, leave the device blank or use utun followed by digits, such as utun8.")
         );
     }
     if cfg!(target_os = "linux") {
@@ -773,10 +657,7 @@ fn validate_tun(body: &Body) -> Result<()> {
             body.get("auto-redirect") != Some(&Value::Bool(true))
                 || body.get("auto-route") != Some(&Value::Bool(false)),
             "{}",
-            t(
-                "自动重定向需要开启自动路由。",
-                "Auto redirect requires automatic routing."
-            )
+            t("Auto redirect requires automatic routing.")
         );
     }
     for address in entries(body, "dns-hijack") {
@@ -791,19 +672,13 @@ fn validate_tun(body: &Body) -> Result<()> {
         ensure!(
             valid,
             "{}",
-            t(
-                "DNS 劫持请使用 any:53、tcp://any:53 或 IP:端口。",
-                "For DNS hijack use any:53, tcp://any:53 or IP:port."
-            )
+            t("For DNS hijack use any:53, tcp://any:53 or IP:port.")
         );
     }
     ensure!(
         entries(body, "route-exclude-address").all(|s| cidr(s, None)),
         "{}",
-        t(
-            "排除网段需要 IPv4 或 IPv6 CIDR。",
-            "Excluded routes require IPv4 or IPv6 CIDRs."
-        )
+        t("Excluded routes require IPv4 or IPv6 CIDRs.")
     );
     Ok(())
 }
@@ -888,10 +763,7 @@ fn validate_dns(body: &Body) -> Result<()> {
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
             && entries(body, "default-nameserver").all(bootstrap_server),
         "{}",
-        t(
-            "引导 DNS 需使用 IP 地址或 system，留空使用默认值。",
-            "Use IP addresses or system for bootstrap DNS, or leave blank for defaults."
-        )
+        t("Use IP addresses or system for bootstrap DNS, or leave blank for defaults.")
     );
     for (key, ipv6) in [("fake-ip-range", false), ("fake-ip-range6", true)] {
         if let Some(range) = body.get(key).and_then(Value::as_str) {
@@ -899,7 +771,6 @@ fn validate_dns(body: &Body) -> Result<()> {
                 range.is_empty() || cidr(range, Some(ipv6)),
                 "{}",
                 t(
-                    "请检查 Fake IP 地址族和 CIDR，网段至少需 8 个地址。",
                     "Check the Fake IP address family and CIDR. Each pool needs at least 8 addresses."
                 )
             );
@@ -915,10 +786,7 @@ fn validate_dns(body: &Body) -> Result<()> {
             entries(body, key).all(server),
             "{}: {}",
             key,
-            t(
-                "请检查 DNS 服务器地址、协议和端口，每行一个。",
-                "Check DNS server addresses, protocols and ports. Enter one per line."
-            )
+            t("Check DNS server addresses, protocols and ports. Enter one per line.")
         );
     }
     for policy in POLICIES
@@ -932,10 +800,7 @@ fn validate_dns(body: &Body) -> Result<()> {
                 _ => false,
             }),
             "{}",
-            t(
-                "解析策略的值需为 DNS 服务器地址或地址列表。",
-                "Each DNS policy needs a server address or a list of addresses."
-            )
+            t("Each DNS policy needs a server address or a list of addresses.")
         );
     }
     if let Some(Value::Object(hosts)) = body.get("hosts") {
@@ -944,10 +809,7 @@ fn validate_dns(body: &Body) -> Result<()> {
                 .iter()
                 .all(|(name, value)| !name.trim().is_empty() && valid_host_target(value)),
             "{}",
-            t(
-                "hosts 的值需为 IP 地址、域名或 IP 地址列表。",
-                "Each hosts entry needs an IP address, a hostname or a list of IP addresses."
-            )
+            t("Each hosts entry needs an IP address, a hostname or a list of IP addresses.")
         );
     }
     if let Some(Value::Object(filter)) = body.get("fallback-filter") {
@@ -965,7 +827,7 @@ fn validate_dns(body: &Body) -> Result<()> {
             ensure!(
                 valid,
                 "fallback-filter.{key}: {}",
-                t("字段格式无效", "Invalid field format")
+                t("Invalid field format")
             );
         }
     }
@@ -984,10 +846,7 @@ fn validate_dns(body: &Body) -> Result<()> {
                 })
             }),
             "{}",
-            t(
-                "规则模式下请填写以 fake-ip 或 real-ip 结尾的规则，或输入 []。",
-                "In rule mode, enter rules ending in fake-ip or real-ip, or enter []."
-            )
+            t("In rule mode, enter rules ending in fake-ip or real-ip, or enter [].")
         );
     }
     ensure!(
@@ -995,10 +854,7 @@ fn validate_dns(body: &Body) -> Result<()> {
             || !body.contains_key("proxy-server-nameserver")
             || entries(body, "proxy-server-nameserver").next().is_some(),
         "{}",
-        t(
-            "遵循路由规则时请填写节点域名解析服务器。",
-            "Enter proxy DNS servers when routing DNS by rules."
-        )
+        t("Enter proxy DNS servers when routing DNS by rules.")
     );
     Ok(())
 }

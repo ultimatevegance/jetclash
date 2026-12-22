@@ -28,17 +28,12 @@ impl JetClash {
         let path = self.test_path();
         let sites = self.state.preferences.test_sites.len();
         let items = [
-            ("home-ip", Icon::World, t("公网 IP", "Public IP"), Probe::Ip),
-            (
-                "home-sites",
-                Icon::Globe,
-                t("站点延迟", "Sites"),
-                Probe::Sites(None),
-            ),
+            ("home-ip", Icon::World, t("Public IP"), Probe::Ip),
+            ("home-sites", Icon::Globe, t("Sites"), Probe::Sites(None)),
             (
                 "home-system",
                 Icon::Cpu,
-                t("系统信息", "System information"),
+                t("System information"),
                 Probe::System,
             ),
         ];
@@ -51,17 +46,17 @@ impl JetClash {
             let busy = self.probing(&probe);
             let open_tests = !system && !can_run_here(path);
             let action = if busy {
-                t("测试中…", "Testing…").to_owned()
+                t("Testing…").to_owned()
             } else if empty {
-                t("添加站点", "Add sites").to_owned()
+                t("Add sites").to_owned()
             } else if open_tests {
-                t("打开网络检测", "Open diagnostics").to_owned()
+                t("Open diagnostics").to_owned()
             } else if system {
-                t("查看详情", "View details").to_owned()
+                t("View details").to_owned()
             } else if matches!(probe, Probe::Ip) {
-                t("查询 IP", "Check IP").to_owned()
+                t("Check IP").to_owned()
             } else {
-                format!("{} ({sites})", t("全部测试", "Test all"))
+                format!("{} ({sites})", t("Test all"))
             };
             let (detail, last) = if system {
                 (
@@ -69,7 +64,7 @@ impl JetClash {
                     None,
                 )
             } else if empty {
-                (t("暂无站点", "No sites").to_owned(), None)
+                (t("No sites").to_owned(), None)
             } else {
                 self.dashboard_reading(&probe, p)
             };

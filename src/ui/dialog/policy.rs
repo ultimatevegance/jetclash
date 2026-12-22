@@ -66,7 +66,7 @@ impl Choice {
 
 fn label(value: &str) -> &str {
     if value.is_empty() {
-        t("跟随规则", "Follow rules")
+        t("Follow rules")
     } else {
         value
     }
@@ -143,9 +143,7 @@ impl Policy {
                 .placeholder(hint)
                 .default_value(value)
         });
-        let search = cx.new(|cx| {
-            InputState::new(w, cx).placeholder(t("搜索节点或协议", "Search name or protocol"))
-        });
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder(t("Search name or protocol")));
         cx.subscribe(&search, move |app, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(p) = app.active_dialog(id).and_then(Dialog::policy)
@@ -283,7 +281,7 @@ impl JetClash {
                 s.child(
                     tool(
                         "forward-picker",
-                        t("快速查找", "Find a proxy"),
+                        t("Find a proxy"),
                         if open { Icon::X } else { Icon::Down },
                         p,
                     )
@@ -330,16 +328,16 @@ impl JetClash {
                     .child(icon(Icon::Search, 16., p.muted))
                     .child(
                         Input::new(&policy.search)
-                            .aria_label(t("搜索", "Search"))
+                            .aria_label(t("Search"))
                             .appearance(false)
                             .text_size(px(14.)),
                     ),
             );
         if rows.is_empty() {
             let msg = if matches!(policy.catalog, Catalog::Loading) {
-                t("正在读取节点…", "Reading proxies…")
+                t("Reading proxies…")
             } else {
-                t("没有匹配的节点", "No matching proxies")
+                t("No matching proxies")
             };
             return field.child(panel.child(center().h(px(36.)).child(text(msg, 13., p.muted))));
         }

@@ -60,7 +60,8 @@ fn decode_mapping(s: &str, proxy_edits: bool) -> Option<Map<String, Value>> {
 }
 
 fn yaml(map: &Map<String, Value>) -> Result<String> {
-    serde_saphyr::to_string(map).map_err(|_| anyhow::anyhow!("无法转换配置内容"))
+    serde_saphyr::to_string(map)
+        .map_err(|_| anyhow::anyhow!(msgid!("Could not convert profile configuration")))
 }
 
 // Remove application-owned fields from both profile and merge documents.
@@ -126,7 +127,7 @@ fn clean(map: &mut Map<String, Value>, report: &mut Report, paused: &mut Timers)
                     .and_then(text)
                     .is_some_and(|ty| ty.eq_ignore_ascii_case("http"))
                 {
-                    report.warn("保留了远程提供器。手动启动内核后，内核可能下载缺失的数据。");
+                    report.warn(msgid!("Remote providers were kept. Starting the core manually may download missing data."));
                 }
                 if let Some(interval) = provider.get_mut("interval")
                     && interval.as_u64() != Some(0)
@@ -154,10 +155,12 @@ fn clean(map: &mut Map<String, Value>, report: &mut Report, paused: &mut Timers)
         }
     }
     if changed {
-        report.warn("已移除配置或合并文件中的服务认证、监听或系统接管字段。");
+        report.warn(msgid!("Removed service authentication, listener, or system takeover fields from profiles or merge files."));
     }
     if timers {
-        report.warn("已关闭提供器的定时更新和定期健康检查。");
+        report.warn(msgid!(
+            "Disabled scheduled updates and periodic health checks for providers."
+        ));
     }
     changed || timers
 }
@@ -203,7 +206,7 @@ fn chain<'a>(nodes: impl Iterator<Item = &'a Value>, report: &mut Report) -> Opt
             return Some(path);
         }
     }
-    report.warn("复杂代理链保留在原配置中，未转换为单条链。");
+    report.warn(msgid!("Complex proxy chains were kept in the original profile without converting to a single chain."));
     None
 }
 
@@ -274,7 +277,7 @@ fn identity_script(raw: &str) -> bool {
 
 fn source(item: &Value, report: &mut Report) -> Option<Source> {
     let Some(url) = address(&item["url"]) else {
-        report.warn("部分订阅地址缺失、不受支持或含登录信息，已改为本地配置。");
+        report.warn(msgid!("Some subscription URLs were missing, unsupported, or contained credentials and were converted to local profiles."));
         return None;
     };
     let opt = &item["option"];
@@ -283,11 +286,15 @@ fn source(item: &Value, report: &mut Report) -> Option<Source> {
             .iter()
             .any(|key| !opt[*key].is_null() && !opt[*key].is_boolean())
     {
-        report.warn("部分订阅代理设置无效，已改为本地配置。");
+        report.warn(msgid!(
+            "Some subscription proxy settings were invalid and were converted to local profiles."
+        ));
         return None;
     }
     if opt["danger_accept_invalid_certs"] == true {
-        report.warn("未沿用跳过证书验证的设置。");
+        report.warn(msgid!(
+            "Certificate verification bypass settings were not carried over."
+        ));
     }
     let timeout = opt["timeout_seconds"].as_u64().unwrap_or(20);
     let agent = text(&opt["user_agent"])
@@ -297,7 +304,9 @@ fn source(item: &Value, report: &mut Report) -> Option<Source> {
         || (!opt["timeout_seconds"].is_null() && !opt["timeout_seconds"].is_u64())
         || (agent.is_empty() && !opt["user_agent"].is_null() && opt["user_agent"] != "")
     {
-        report.warn("部分订阅请求超时或用户代理超出限制，已调整。");
+        report.warn(msgid!(
+            "Some subscription timeouts or user-agent strings exceeded limits and were adjusted."
+        ));
     }
     let usage = item["extra"].as_object().and_then(|extra| {
         Some(Usage {
@@ -312,19 +321,23 @@ fn source(item: &Value, report: &mut Report) -> Option<Source> {
         })
     });
     if item["extra"].is_object() && (usage.is_none() || !item["extra"]["total"].is_u64()) {
-        report.warn("部分订阅流量信息不完整，已保留为未知。");
+        report.warn(msgid!(
+            "Some subscription traffic metadata was incomplete and left unknown."
+        ));
     }
     let paused_interval = opt["update_interval"].as_u64().filter(|n| {
         (1..=525_600).contains(n)
             && (opt["allow_auto_update"].is_null() || opt["allow_auto_update"] == true)
     });
     if paused_interval.is_some() {
-        report.warn("远程订阅已改为手动更新，已保留更新间隔，可在编辑配置中恢复自动更新。");
+        report.warn(msgid!("Remote subscriptions were set to manual updates with their intervals preserved; automatic updates can be re-enabled when editing the profile."));
     } else if opt["allow_auto_update"] != false
         && !opt["update_interval"].is_null()
         && opt["update_interval"] != 0
     {
-        report.warn("部分订阅更新间隔无效，未启用自动更新。");
+        report.warn(msgid!(
+            "Some subscription update intervals were invalid; automatic updates were left disabled."
+        ));
     }
     Some(Source {
         url: url.into(),
@@ -372,10 +385,9 @@ impl Catalog<'_> {
         let Some(value) = self.files.get(name) else {
             return Ok(None);
         };
-        self.remaining = self
-            .remaining
-            .checked_sub(value.len())
-            .ok_or_else(|| anyhow::anyhow!("引用的配置总大小超过 64 MiB"))?;
+        self.remaining = self.remaining.checked_sub(value.len()).ok_or_else(|| {
+            anyhow::anyhow!(msgid!("Total referenced configuration size exceeds 64 MiB"))
+        })?;
         Ok(Some(value))
     }
 
@@ -404,7 +416,9 @@ impl Catalog<'_> {
             }
             let item = self.items.get(uid).copied();
             if item.is_some_and(|i| i["type"] != kind) {
-                report.warn("部分增强引用类型不匹配，已跳过。");
+                report.warn(msgid!(
+                    "Skipped some enhancement references with mismatched types."
+                ));
                 continue;
             }
             if item.is_none() && option.is_some() && explicit.is_none() {
@@ -412,7 +426,7 @@ impl Catalog<'_> {
             }
             let Some(raw) = self.file(item.unwrap_or(&Value::Null), uid, kind)? else {
                 if explicit.is_some() || item.is_some() {
-                    report.warn("部分增强文件缺失或扩展名不匹配，已跳过。");
+                    report.warn(msgid!("Skipped some enhancement files that were missing or had mismatched extensions."));
                 }
                 continue;
             };
@@ -421,18 +435,22 @@ impl Catalog<'_> {
                 continue;
             }
             if raw.len() > if kind == "script" { 1 << 20 } else { 10 << 20 } {
-                report.warn("部分增强文件超过内核处理限制，已跳过。");
+                report.warn(msgid!(
+                    "Skipped some enhancement files that exceeded core processing limits."
+                ));
                 continue;
             }
             if kind == "script" {
                 links.dynamic = !identity_script(raw);
-                report.warn("已保留 JavaScript 增强代码，迁移时未执行。启动内核前请检查脚本。");
+                report.warn(msgid!("Preserved JavaScript enhancement code without executing it during migration. Review scripts before starting the core."));
             } else if raw
                 .lines()
                 .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
             {
                 let Some(mut map) = decode_mapping(raw, kind == "proxies") else {
-                    report.warn("无法解析部分 YAML 增强，已跳过。");
+                    report.warn(msgid!(
+                        "Skipped some YAML enhancements that could not be parsed."
+                    ));
                     continue;
                 };
                 if kind == "merge" {
@@ -455,12 +473,16 @@ impl Catalog<'_> {
                             })
                         })
                     {
-                        report.warn("部分规则、节点或代理组增强格式无效，已跳过。");
+                        report.warn(msgid!(
+                            "Skipped some rule, proxy, or group enhancements with invalid formats."
+                        ));
                         continue;
                     }
                     if map.len() != old {
                         *dest = yaml(&map)?;
-                        report.warn("已忽略列表增强中不支持的字段。");
+                        report.warn(msgid!(
+                            "Ignored unsupported fields in sequence enhancements."
+                        ));
                     }
                     if kind == "proxies" {
                         links.sequence = map;
@@ -478,13 +500,13 @@ impl Catalog<'_> {
 fn profiles(data: &VergeData, state: &mut State, report: &mut Report) -> Result<()> {
     ensure!(
         data.profiles["items"].is_null() || data.profiles["items"].is_array(),
-        "原配置列表格式错误"
+        msgid!("Invalid source profile list format")
     );
     let records = data.profiles["items"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    ensure!(records.len() <= 4096, "配置条目过多");
+    ensure!(records.len() <= 4096, msgid!("Too many profile entries"));
     let mut catalog = Catalog {
         items: HashMap::new(),
         files: &data.files,
@@ -494,7 +516,7 @@ fn profiles(data: &VergeData, state: &mut State, report: &mut Report) -> Result<
         if let Some(uid) = text(&item["uid"]) {
             ensure!(
                 catalog.items.insert(uid, item).is_none(),
-                "原配置标识重复，无法安全匹配增强文件"
+                msgid!("Duplicate source profile identifiers prevented safe enhancement matching")
             );
         }
     }
@@ -510,13 +532,15 @@ fn profiles(data: &VergeData, state: &mut State, report: &mut Report) -> Result<
             Some("local" | "remote") => (),
             Some("merge" | "script" | "rules" | "proxies" | "groups") => continue,
             _ => {
-                report.warn("未识别的配置类型已跳过。");
+                report.warn(msgid!("Skipped unrecognized profile types."));
                 continue;
             }
         }
         let uid = text(&item["uid"]);
         let Some(raw) = catalog.file(item, uid.unwrap_or_default(), "local")? else {
-            report.warn("部分配置文件缺失，未尝试联网重新下载。");
+            report.warn(msgid!(
+                "Some profile files were missing; no network redownload was attempted."
+            ));
             continue;
         };
         let Some(mut map) = (raw.len() <= MAX_PROFILE as usize)
@@ -524,21 +548,27 @@ fn profiles(data: &VergeData, state: &mut State, report: &mut Report) -> Result<
             .flatten()
             .filter(|m| !m.is_empty())
         else {
-            report.warn("部分配置为空、格式无效或超过 16 MiB，已跳过。");
+            report.warn(msgid!(
+                "Skipped some profiles that were empty, malformed, or exceeded 16 MiB."
+            ));
             continue;
         };
         let mut timers = Timers::new();
         let changed = clean(&mut map, report, &mut timers);
         if map.is_empty() {
-            report.warn("部分配置仅含被排除的字段，已跳过。");
+            report.warn(msgid!(
+                "Skipped some profiles that contained only excluded fields."
+            ));
             continue;
         }
         let name = text(&item["name"])
             .filter(|s| s.chars().count() <= 160)
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                report.warn("部分配置名称缺失或无效，已使用序号命名。");
-                format!("导入配置 {}", index + 1)
+                report.warn(msgid!(
+                    "Some profile names were missing or invalid and were numbered automatically."
+                ));
+                format!("Imported profile {}", index + 1)
             });
         let mut profile = Profile::local(name, if changed { yaml(&map)? } else { raw.to_owned() });
         profile.description = item["desc"].as_str().unwrap_or_default().into();
@@ -553,7 +583,7 @@ fn profiles(data: &VergeData, state: &mut State, report: &mut Report) -> Result<
                 if let (Some(group), Some(node)) = (text(&pair["name"]), text(&pair["now"])) {
                     profile.selected.insert(group.into(), node.into());
                 } else {
-                    report.warn("部分代理组选项不完整，已跳过。");
+                    report.warn(msgid!("Skipped some incomplete proxy group selections."));
                 }
             }
         }
@@ -578,12 +608,16 @@ fn profiles(data: &VergeData, state: &mut State, report: &mut Report) -> Result<
             !records
                 .iter()
                 .any(|i| matches!(i["type"].as_str(), Some("local" | "remote"))),
-            "未找到可用的本地配置或订阅缓存"
+            msgid!("No usable local profiles or cached subscriptions found")
         );
-        report.warn("原数据没有可用订阅，已保留默认直连配置。");
+        report.warn(msgid!(
+            "Source data had no usable profiles; kept the default direct profile."
+        ));
     } else {
         state.active = active.unwrap_or_else(|| {
-            report.warn("找不到原选中配置，已选择第一份可用配置。");
+            report.warn(msgid!(
+                "Previously active profile was not found; selected the first available profile."
+            ));
             imported[0].id
         });
         state.profiles = imported;
@@ -605,7 +639,9 @@ fn layout(v: &Value, p: &mut Preferences, report: &mut Report) {
     p.start_page = text(&v["start_page"])
         .map_or("home", |path| {
             page(path).unwrap_or_else(|| {
-                report.warn("原起始页不可用，已改为首页。");
+                report.warn(msgid!(
+                    "Original start page was unavailable and was reset to Overview."
+                ));
                 "home"
             })
         })
@@ -613,7 +649,7 @@ fn layout(v: &Value, p: &mut Preferences, report: &mut Report) {
     if let Some(order) = v["menu_order"].as_array() {
         for entry in order {
             let Some(id) = text(entry).and_then(page) else {
-                report.warn("已跳过不支持的侧栏页面。");
+                report.warn(msgid!("Skipped unsupported sidebar pages."));
                 continue;
             };
             // Settings is pinned. The shell appends missing pages in default order.
@@ -669,22 +705,24 @@ fn check_shortcuts(v: &Value, report: &mut Report) {
     let mut keys = BTreeMap::new();
     for entry in items {
         if let Some((action, chord)) = text(entry).and_then(|s| s.split_once(','))
-            && let Some(&(id, _, _)) = jetclash_desktop::HOTKEYS
+            && let Some(&(id, _)) = jetclash_desktop::HOTKEYS
                 .iter()
-                .find(|&&(id, _, _)| id == action.trim())
+                .find(|&&(id, _)| id == action.trim())
             && !chord.trim().is_empty()
             && chord.len() <= 150
         {
             keys.insert(id.to_owned(), chord.trim().to_owned());
         } else {
-            report.warn("部分原快捷键格式或操作不受支持。");
+            report.warn(msgid!(
+                "Some original shortcut formats or actions are unsupported."
+            ));
         }
     }
     if !keys.is_empty() {
         if jetclash_desktop::bindings(&keys).is_err() {
-            report.warn("原快捷键无效或重复，请在全局快捷键设置中重新配置。");
+            report.warn(msgid!("Original shortcuts were invalid or duplicated; reconfigure them in Global shortcuts."));
         } else {
-            report.warn("原快捷键可识别。为避免自动注册，请在全局快捷键设置中手动重新绑定。");
+            report.warn(msgid!("Original shortcuts were recognized. Rebind them manually in Global shortcuts to avoid automatic registration."));
         }
     }
 }
@@ -700,9 +738,9 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
     p.auto_backup_hours = 0;
     p.backup_on_change = false;
     p.auto_lite_minutes = 0;
-    report.warn("未启用开机或内核自启动、崩溃重启、静默启动、后台运行、全局快捷键及自动检查更新、测速、备份和轻量模式。");
+    report.warn(msgid!("Launch at login, core autostart, crash restart, silent launch, background mode, global shortcuts, automatic update checks, latency checks, backups, and lightweight mode were left disabled."));
     if text(&v["startup_script"]).is_some() || !v["theme_setting"]["css_injection"].is_null() {
-        report.warn("未导入启动脚本或自定义 CSS。");
+        report.warn(msgid!("Startup scripts and custom CSS were not imported."));
     }
     p.appearance = match v["theme_mode"].as_str() {
         Some("dark") => Appearance::Dark,
@@ -714,7 +752,9 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
             language.tag
         } else {
             if !matches!(lang, "system" | "auto") {
-                report.warn("原界面语言暂不支持，已跟随系统。");
+                report.warn(msgid!(
+                    "Original interface language is unsupported; set to follow system."
+                ));
             }
             "system"
         }
@@ -727,7 +767,9 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
             p.accent = color.into();
             p.custom_accent = true;
         } else {
-            report.warn("原主题色无效，已使用默认颜色。");
+            report.warn(msgid!(
+                "Original accent color was invalid; reset to default."
+            ));
         }
     }
     if let Some(font) = text(&theme["font_family"]).filter(|s| s.len() <= 256) {
@@ -757,7 +799,9 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
     match text(&v["tray_event"]) {
         Some(event @ ("main_window" | "tray_menu")) => p.tray_event = event.into(),
         None => p.tray_event = "main_window".into(),
-        _ => report.warn("未沿用可切换系统代理或虚拟网卡的托盘单击操作。"),
+        _ => report.warn(msgid!(
+            "Tray click actions that toggle system proxy or TUN were not carried over."
+        )),
     }
     p.tray_proxy_groups_display_mode = match v["tray_proxy_groups_display_mode"].as_str() {
         Some("disable" | "hidden") => "hidden",
@@ -775,7 +819,7 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
             {
                 p.tray_menu.push(id.into());
             } else {
-                report.warn("部分托盘菜单项暂不支持，已跳过。");
+                report.warn(msgid!("Skipped some unsupported tray menu items."));
             }
         }
     }
@@ -791,7 +835,7 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
         .unwrap_or(6);
     p.columns = cols.min(6) as u8;
     if cols > 6 {
-        report.warn("代理布局已调整至支持的列数。");
+        report.warn(msgid!("Adjusted proxy layout to a supported column count."));
     }
     let ms = v["default_latency_timeout"]
         .as_u64()
@@ -799,12 +843,14 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
         .unwrap_or(10_000);
     p.timeout_ms = ms.clamp(100, 32767);
     if p.timeout_ms != ms {
-        report.warn("测速超时已调整至允许范围。");
+        report.warn(msgid!("Adjusted latency timeout to the allowed range."));
     }
     if let Some(url) = address(&v["default_latency_test"]) {
         p.test_url = url.into();
     } else if !v["default_latency_test"].is_null() {
-        report.warn("原测速地址无效，已使用默认地址。");
+        report.warn(msgid!(
+            "Original latency test URL was invalid; reset to default."
+        ));
     }
     if let Some(items) = v["test_list"].as_array() {
         use crate::data::TestSite;
@@ -826,7 +872,9 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
                     url: url.into(),
                 });
             } else {
-                report.warn("已跳过无效或超过数量限制的测试站点。");
+                report.warn(msgid!(
+                    "Skipped test sites that were invalid or exceeded the count limit."
+                ));
             }
         }
     }
@@ -839,11 +887,13 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
                 if url.query().is_some() || url.fragment().is_some() {
                     url.set_query(None);
                     url.set_fragment(None);
-                    report.warn("已从面板地址中移除查询参数和片段，避免携带旧控制器信息。");
+                    report.warn(msgid!("Stripped query parameters and fragments from dashboard URLs to avoid carrying over old controller credentials."));
                 }
                 p.web_dashboards.push(url.into());
             } else {
-                report.warn("已跳过无效或超过数量限制的面板地址。");
+                report.warn(msgid!(
+                    "Skipped dashboard URLs that were invalid or exceeded the count limit."
+                ));
             }
         }
     }
@@ -858,7 +908,9 @@ fn dns(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
             .filter(|_| data.dns.is_none())
     }) else {
         if enabled || data.dns.is_some() {
-            report.warn("DNS 文件缺失或无法解析，未启用 DNS 覆盖。");
+            report.warn(msgid!(
+                "DNS file was missing or could not be parsed; DNS override was left disabled."
+            ));
         }
         return Ok(());
     };
@@ -867,7 +919,9 @@ fn dns(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
         Some(Value::Object(map)) => map,
         None => document,
         _ => {
-            report.warn("原 DNS 配置不是映射，未启用 DNS 覆盖。");
+            report.warn(msgid!(
+                "Original DNS configuration was not a mapping; DNS override was left disabled."
+            ));
             return Ok(());
         }
     };
@@ -902,10 +956,14 @@ fn dns(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
         )
     });
     if old != settings.len() {
-        report.warn("已排除 DNS 监听地址及未识别的 DNS 字段。");
+        report.warn(msgid!(
+            "Excluded DNS listen addresses and unrecognized DNS fields."
+        ));
     }
     if settings.is_empty() {
-        report.warn("未找到可用的 DNS 设置，未启用 DNS 覆盖。");
+        report.warn(msgid!(
+            "No usable DNS settings found; DNS override was left disabled."
+        ));
         return Ok(());
     }
     if settings.get("ipv6").and_then(Value::as_bool) == Some(true)
@@ -928,7 +986,9 @@ fn dns(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
     };
     n.dns_enabled = enabled && data.dns.is_some();
     if enabled && !n.dns_enabled {
-        report.warn("缺少独立 DNS 文件，已保留基础 DNS 内容但未启用覆盖。");
+        report.warn(msgid!(
+            "Standalone DNS file was missing; preserved base DNS content with override disabled."
+        ));
     }
     Ok(())
 }
@@ -936,12 +996,14 @@ fn dns(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
 fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()> {
     let v = &data.verge;
     let c = &data.clash;
-    report.warn("未启用系统代理、PAC、代理守卫、TUN、局域网访问或额外监听端口；未导入控制器和 WebDAV 凭据。");
+    report.warn(msgid!("System proxy, PAC, proxy guard, TUN, LAN access, and extra listening ports were left disabled; controller and WebDAV credentials were not imported."));
     if let Some(mode) = text(&c["mode"]) {
         if let Some(value) = Mode::parse(mode) {
             n.mode = value;
         } else {
-            report.warn("原代理模式不受支持，已改用规则模式。");
+            report.warn(msgid!(
+                "Original proxy mode was unsupported; switched to Rule mode."
+            ));
         }
     }
     if let Some(level) = text(&c["log-level"]) {
@@ -949,7 +1011,9 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
             "warn" => "warning",
             s @ ("silent" | "error" | "warning" | "info" | "debug") => s,
             _ => {
-                report.warn("原内核日志级别不受支持，已使用默认值。");
+                report.warn(msgid!(
+                    "Original core log level was unsupported; reset to default."
+                ));
                 "info"
             }
         }
@@ -964,7 +1028,9 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
             n.mixed_port = port as u16;
             break;
         }
-        report.warn("原混合端口无效，已使用备用值。");
+        report.warn(msgid!(
+            "Original mixed port was invalid; used a fallback port."
+        ));
     }
     n.ipv6 = c["ipv6"].as_bool().unwrap_or(n.ipv6);
     n.unified_delay = c["unified-delay"].as_bool().unwrap_or(n.unified_delay);
@@ -986,9 +1052,13 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
     {
         if pac.len() < 1 << 20 && pac.contains("FindProxyForURL") {
             n.pac_script = pac.into();
-            report.warn("已保留 PAC 文本，启用前请检查内容。");
+            report.warn(msgid!(
+                "Preserved PAC script; review its contents before enabling."
+            ));
         } else {
-            report.warn("PAC 文本过大或缺少入口函数，已跳过。");
+            report.warn(msgid!(
+                "Skipped PAC script that was too large or missing FindProxyForURL."
+            ));
         }
     }
     n.tun_stack = "gvisor".into();
@@ -997,7 +1067,7 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
             if let Some(stack) = stack.as_str().and_then(jetclash_tun::stack_name) {
                 n.tun_stack = stack.into();
             } else {
-                report.warn("原 TUN 协议栈不受支持，已改为 gVisor。启用前请检查网卡设置。");
+                report.warn(msgid!("Original TUN stack was unsupported and reset to gVisor. Check adapter settings before enabling."));
             }
         }
         let mut safe = tun.clone();
@@ -1046,7 +1116,7 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
             n.tun_yaml = yaml(&safe)?;
             #[cfg(any(target_os = "macos", windows))]
             if crate::runtime::config::tun_options(n).is_err() {
-                report.warn("已保留不兼容的 TUN 设置。请在虚拟网卡配置中确认替换后再开启。");
+                report.warn(msgid!("Preserved incompatible TUN settings. Confirm replacement in TUN settings before enabling."));
             }
         }
     }
@@ -1057,7 +1127,7 @@ fn network(data: &VergeData, n: &mut Network, report: &mut Report) -> Result<()>
 pub fn convert(data: VergeData) -> Result<(State, Vec<String>)> {
     ensure!(
         data.verge.is_object() && data.clash.is_object() && data.profiles.is_object(),
-        "原配置元数据格式错误"
+        msgid!("Invalid source profile metadata format")
     );
     let mut state = State::default();
     let mut report = Report::default();
@@ -1066,11 +1136,13 @@ pub fn convert(data: VergeData) -> Result<(State, Vec<String>)> {
     profiles(&data, &mut state, &mut report)?;
     if state.review_dns() {
         report
-            .warn("部分订阅含独立的 DNS 解析策略，已暂停覆写。请逐个切换订阅并在网络设置中确认。");
+            .warn(msgid!("Some profiles include their own DNS policies; DNS override was paused. Switch through each profile and confirm in Network settings."));
     }
-    state
-        .encode()
-        .map_err(|_| anyhow::anyhow!("转换后的状态超出限制或未通过校验"))?;
+    state.encode().map_err(|_| {
+        anyhow::anyhow!(msgid!(
+            "Converted state exceeded limits or failed validation"
+        ))
+    })?;
     Ok((state, report.0))
 }
 
@@ -1322,7 +1394,7 @@ mod tests {
                 assert!(
                     !warnings
                         .iter()
-                        .any(|s| s.contains("不兼容的 TUN") || s.contains("TUN 协议栈"))
+                        .any(|s| s.contains("incompatible TUN") || s.contains("TUN stack"))
                 );
             }
         }
@@ -1331,11 +1403,11 @@ mod tests {
         let (state, warnings) = convert(input)?;
         assert!(!state.network.tun);
         assert_eq!(state.network.tun_stack, "gvisor");
-        assert!(warnings.iter().any(|s| s.contains("TUN 协议栈")));
+        assert!(warnings.iter().any(|s| s.contains("TUN stack")));
         assert!(!warnings.iter().any(|s| s.contains("private-")));
         #[cfg(any(target_os = "macos", windows))]
         {
-            assert!(warnings.iter().any(|s| s.contains("不兼容的 TUN")));
+            assert!(warnings.iter().any(|s| s.contains("incompatible TUN")));
             assert!(crate::runtime::config::tun_options(&state.network).is_err());
         }
         Ok(())
@@ -1424,14 +1496,17 @@ mod tests {
         let (state, notes) = convert(input)?;
         assert!(state.preferences.hotkeys.is_empty());
         let notes = notes.join("");
-        assert!(notes.contains("可识别") && notes.contains("操作不受支持"));
+        assert!(
+            notes.contains("shortcuts were recognized")
+                && notes.contains("actions are unsupported")
+        );
         assert!(!notes.contains("PRIVATE") && !notes.contains("Alt+T"));
         let mut input = fixture();
         input.verge = json!({"enable_global_hotkey":false,
             "hotkeys":["clash_mode_rule,Alt+R","clash_mode_direct,Alt+R"]});
         let (state, notes) = convert(input)?;
         assert!(state.preferences.hotkeys.is_empty());
-        assert!(notes.join("").contains("无效或重复"));
+        assert!(notes.join("").contains("invalid or duplicated"));
         Ok(())
     }
 
@@ -1491,7 +1566,7 @@ mod tests {
         assert_eq!(source.paused_interval, None);
         assert_eq!((source.interval, source.timeout_secs), (0, 300));
         assert!(!notes.join("").contains("PRIVATE"));
-        assert!(!notes.join("").contains("改为手动更新"));
+        assert!(!notes.join("").contains("manual updates"));
         Ok(())
     }
 
@@ -1545,7 +1620,11 @@ mod tests {
         input.files.remove("R1.yaml");
         let (state, notes) = convert(input)?;
         assert_eq!(state.active().name, "第一份");
-        assert!(notes.iter().any(|s| s.contains("第一份")));
+        assert!(
+            notes
+                .iter()
+                .any(|s| s.contains("selected the first available profile"))
+        );
         let mut input = fixture();
         input.profiles["items"][1]["uid"] = json!("R1");
         assert!(convert(input).is_err());

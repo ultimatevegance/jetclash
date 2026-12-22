@@ -21,10 +21,12 @@ use std::{
 };
 
 pub(super) const BUNDLED_ONLY: &str =
-    "使用 TUN 前请切换到内置稳定版内核。 · Switch to the bundled stable core before enabling TUN.";
-pub(super) const STOP_FIRST: &str = "请先关闭 TUN 再更改网卡配置或重启内核。 · Turn off TUN before changing the adapter or restarting the core.";
-const UNVERIFIED: &str = "无法确认 TUN 网卡、出口或服务状态。 · Could not verify the TUN device, outbound interface or service.";
-const ENDED: &str = "TUN 连接已中断，已请求清理临时网络设置。 · TUN disconnected. Cleanup of temporary network settings was requested.";
+    msgid!("Switch to the bundled stable core before enabling TUN.");
+pub(super) const STOP_FIRST: &str =
+    msgid!("Turn off TUN before changing the adapter or restarting the core.");
+const UNVERIFIED: &str = msgid!("Could not verify the TUN device, outbound interface or service.");
+const ENDED: &str =
+    msgid!("TUN disconnected. Cleanup of temporary network settings was requested.");
 
 pub(super) fn same_adapter(a: &Network, b: &Network) -> bool {
     a.tun
@@ -239,9 +241,9 @@ impl Lease {
 impl Lease {
     fn prepare(net: &Network) -> Result<Self> {
         let options = config::tun_options(net)?;
-        let session = Session::prepare(options).context(
-            "无法准备 TUN。请检查服务授权、默认出口和 IPv6 设置。 · Check TUN service authorization, the default interface and IPv6 settings.",
-        )?;
+        let session = Session::prepare(options).context(msgid!(
+            "Check TUN service authorization, the default interface and IPv6 settings."
+        ))?;
         let binding = Binding {
             device: session.device().to_owned(),
             uplink: session.uplink().to_owned(),
@@ -467,7 +469,7 @@ impl Mihomo {
                 if error.is::<UnconfirmedTun>() {
                     return error;
                 }
-                error.context("TUN 已关闭，本地内核已停止。 · TUN is off. The local core stopped.")
+                error.context(msgid!("TUN is off. The local core stopped."))
             });
         }
 
@@ -536,7 +538,7 @@ impl Mihomo {
                 return Err(self.recovery_failure(error, recovery));
             }
             self.live.as_mut().context(UNVERIFIED)?.activate();
-            return Err(error.context("已恢复本地代理。 · Local proxy restored."));
+            return Err(error.context(msgid!("Local proxy restored.")));
         }
         self.live.as_mut().context(UNVERIFIED)?.activate();
         Ok(())

@@ -11,9 +11,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const CONFIG: &str = "配置含特权内核不支持的设置。请检查高级配置、提供器和入站监听。 · Check advanced settings, providers and listeners before using the service core.";
-const PROVIDER: &str = "TUN 仅接受内联节点和内联或 HTTPS 规则集。 · TUN requires inline proxies and inline or HTTPS rule sets.";
-const PORT: &str = "TUN 服务只接受 1024 以上的本地端口。 · Use local ports above 1023 for TUN.";
+const CONFIG: &str =
+    msgid!("Check advanced settings, providers and listeners before using the service core.");
+const PROVIDER: &str = msgid!("TUN requires inline proxies and inline or HTTPS rule sets.");
+const PORT: &str = msgid!("Use local ports above 1023 for TUN.");
 
 // No keys that name a controller, file, UI, executable, hook, additional
 // tunnel, clock updater, trust store, or system network setting outside tun.
@@ -477,7 +478,7 @@ impl Policy {
             dns,
         };
         let listeners = Listeners::new(&policy, forwards.into_iter())
-            .context("端口无效或重复。 · Invalid or duplicate port.")?;
+            .context(msgid!("Invalid or duplicate port."))?;
         Ok((policy, listeners))
     }
 

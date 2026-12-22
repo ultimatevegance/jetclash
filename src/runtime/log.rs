@@ -53,7 +53,7 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(authorization|bearer|token|api[_-]?key|password|secret|uuid|private[-_]?key|passwd|psk|cookie)\b["']?\s*[:=\s]"#).expect("static credential regex")
 });
 
-const REDACTED: &str = "已隐藏含敏感字段的日志 · Credential fields redacted";
+const REDACTED: &str = msgid!("Credential fields redacted");
 static PEM: LazyLock<Regex> = LazyLock::new(|| {
     // Accept clipped delimiters, including a partial PRIVATE label.
     Regex::new(concat!(
@@ -239,7 +239,7 @@ struct Limits {
 }
 
 fn unsafe_log() -> io::Error {
-    io::Error::other("日志路径不安全 · Unsafe log path")
+    io::Error::other(msgid!("Unsafe log path"))
 }
 
 fn plain(meta: &fs::Metadata) -> bool {

@@ -23,24 +23,18 @@ pub(super) fn refresh(
             .rounded(px(p.radius.pill))
             .bg(p.soft)
             .child(icon(Icon::Clock, 16., p.dim))
-            .child(text(t("刷新中…", "Refreshing…"), 13., p.dim).whitespace_nowrap())
+            .child(text(t("Refreshing…"), 13., p.dim).whitespace_nowrap())
             .into_any_element();
     }
     let Some((index, id)) = target else {
-        return action(
-            "update-all",
-            t("全部刷新", "Refresh all"),
-            Some(Icon::Refresh),
-            true,
-            p,
-        )
-        .on_click(cx.listener(|app, _, _, cx| app.refresh_profiles(None, cx)))
-        .into_any_element();
+        return action("update-all", t("Refresh all"), Some(Icon::Refresh), true, p)
+            .on_click(cx.listener(|app, _, _, cx| app.refresh_profiles(None, cx)))
+            .into_any_element();
     };
     let (label, color) = if failed {
-        (t("重试", "Retry"), p.red)
+        (t("Retry"), p.red)
     } else {
-        (t("刷新", "Refresh"), p.blue)
+        (t("Refresh"), p.blue)
     };
     motion::feedback(
         p.hit(("update", index), label),
@@ -66,17 +60,13 @@ pub(super) fn refresh(
 
 fn traffic(quota: Quota, p: Palette) -> Div {
     let (used, total) = match quota {
-        Quota::Unknown => return text(t("流量信息未知", "Usage unavailable"), 13., p.dim),
+        Quota::Unknown => return text(t("Usage unavailable"), 13., p.dim),
         Quota::Used(used) => {
             return flow()
                 .flex_wrap()
                 .gap(px(7.))
-                .child(strong(
-                    format!("{} {}", t("已用", "Used"), bytes(used)),
-                    13.,
-                    p.ink,
-                ))
-                .child(text(t("总额未知", "Limit unknown"), 13., p.dim));
+                .child(strong(format!("{} {}", t("Used"), bytes(used)), 13., p.ink))
+                .child(text(t("Limit unknown"), 13., p.dim));
         }
         Quota::Metered { used, total } => (used, total),
     };
@@ -95,13 +85,11 @@ fn traffic(quota: Quota, p: Palette) -> Div {
             flow()
                 .flex_wrap()
                 .gap(px(6.))
-                .child(text(t("已用", "Used"), 13., p.dim))
+                .child(text(t("Used"), 13., p.dim))
                 .child(strong(usage, 13., p.ink))
                 .child(text(format!("/ {}", bytes(total)), 13., p.dim))
                 .child(spacer())
-                .when(used > total, |s| {
-                    s.child(text(t("已超额", "Over limit"), 12., p.red))
-                })
+                .when(used > total, |s| s.child(text(t("Over limit"), 12., p.red)))
                 .child(strong(percent(used, total), 13., accent)),
         )
         .child(usage_bar(used, total, p))
@@ -119,17 +107,17 @@ pub(super) fn details(
     let quota = usage.map_or(Quota::Unknown, |u| {
         Quota::new(u.upload, u.download, u.total)
     });
-    let unknown = || t("未知", "Unknown").to_owned();
+    let unknown = || t("Unknown").to_owned();
     let expiry = usage.and_then(|u| u.expire);
     let expired = expiry.is_some_and(|at| at > 0 && at <= time);
     let last = match profile.last_refresh() {
-        None | Some(0) => t("尚未刷新", "Never refreshed").to_owned(),
+        None | Some(0) => t("Never refreshed").to_owned(),
         Some(at) => date(at).unwrap_or_else(unknown),
     };
     let next = match schedule(source.interval, profile.next_refresh(), failed, time) {
-        Schedule::Manual if source.paused_interval.is_some() => t("已暂停", "Paused").into(),
-        Schedule::Manual => t("手动", "Manual").into(),
-        Schedule::Due => t("待刷新", "Due").into(),
+        Schedule::Manual if source.paused_interval.is_some() => t("Paused").into(),
+        Schedule::Manual => t("Manual").into(),
+        Schedule::Due => t("Due").into(),
         Schedule::At(at) => date(at).unwrap_or_else(unknown),
     };
     let field = |glyph, label: Label, value: String, color| {
@@ -157,23 +145,14 @@ pub(super) fn details(
         times
             .child(field(
                 Icon::History,
-                t("最近成功刷新", "Last successful refresh"),
+                t("Last successful refresh"),
                 last,
                 p.dim,
             ))
-            .child(field(
-                Icon::Refresh,
-                t("下次自动刷新", "Next auto-refresh"),
-                next,
-                p.dim,
-            ))
+            .child(field(Icon::Refresh, t("Next auto-refresh"), next, p.dim))
             .child(field(
                 if expired { Icon::Warning } else { Icon::Clock },
-                if expired {
-                    t("已到期", "Expired")
-                } else {
-                    t("到期", "Expires")
-                },
+                if expired { t("Expired") } else { t("Expires") },
                 expiry.and_then(date).unwrap_or_else(unknown),
                 if expired { p.red } else { p.dim },
             )),

@@ -35,12 +35,12 @@ impl Category {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => t("全部", "All"),
-            Self::Added => t("已添加", "Added"),
-            Self::Privacy => t("安全与隐私", "Security & privacy"),
-            Self::Services => t("应用与服务", "Apps & services"),
-            Self::Media => t("流媒体", "Streaming"),
-            Self::Network => t("网络与地区", "Networks & regions"),
+            Self::All => t("All"),
+            Self::Added => t("Added"),
+            Self::Privacy => t("Security & privacy"),
+            Self::Services => t("Apps & services"),
+            Self::Media => t("Streaming"),
+            Self::Network => t("Networks & regions"),
         }
     }
 
@@ -58,14 +58,11 @@ impl Category {
 fn info(source: &Source) -> (Category, &'static str) {
     use Category::*;
     match source.id {
-        "ads" => (Privacy, t("广告域名", "Advertising domains")),
-        "reject" => (Privacy, t("广告与跟踪器", "Ads & trackers")),
-        "threats" => (
-            Privacy,
-            t("恶意域名 · TIF Mini", "Threat domains · TIF Mini"),
-        ),
-        "private" => (Network, t("本地域名", "Local domains")),
-        "lan" => (Network, t("局域网与保留地址", "LAN & reserved addresses")),
+        "ads" => (Privacy, t("Advertising domains")),
+        "reject" => (Privacy, t("Ads & trackers")),
+        "threats" => (Privacy, t("Threat domains · TIF Mini")),
+        "private" => (Network, t("Local domains")),
+        "lan" => (Network, t("LAN & reserved addresses")),
         "github" => (Services, "GitHub"),
         "gitlab" => (Services, "GitLab"),
         "docker" => (Services, "Docker"),
@@ -78,11 +75,11 @@ fn info(source: &Source) -> (Category, &'static str) {
         "telegram-ip" => (Services, "Telegram · IP"),
         "apple" => (Services, "Apple"),
         "google" => (Services, "Google"),
-        "applications" => (Services, t("常用工具进程", "Utility processes")),
-        "direct" => (Network, t("常用直连域名", "Direct domains")),
-        "proxy" => (Network, t("常用代理域名", "Proxy domains")),
+        "applications" => (Services, t("Utility processes")),
+        "direct" => (Network, t("Direct domains")),
+        "proxy" => (Network, t("Proxy domains")),
         "gfw" => (Network, "GFWList"),
-        "cn-ip" => (Network, t("中国大陆 IP", "Mainland China IPs")),
+        "cn-ip" => (Network, t("Mainland China IPs")),
         _ => (Network, source.file),
     }
 }
@@ -379,7 +376,7 @@ impl JetClash {
                 .instance
                 .filter(|_| self.core.usable_port().is_some())
             else {
-                return self.notify(t("请先启动 Mihomo", "Start Mihomo first").into(), true, cx);
+                return self.notify(t("mihomo::Start Mihomo first").into(), true, cx);
             };
             Some((instance, self.core.mixed))
         } else {
@@ -413,20 +410,12 @@ impl JetClash {
         let mut approval = None;
         let (title, detail) = match change {
             Change::Remove => (
-                t("移除规则集？", "Remove rule set?"),
-                t(
-                    "这会移除此配置中的规则和本地副本。",
-                    "This removes the rules and their local copy from this profile.",
-                )
-                .to_string(),
+                t("Remove rule set?"),
+                t("This removes the rules and their local copy from this profile.").to_string(),
             ),
             Change::Disable => (
-                t("停用规则集？", "Disable rule set?"),
-                t(
-                    "保留本地副本，稍后可重新启用。",
-                    "Keep the local copy so you can enable it again.",
-                )
-                .to_string(),
+                t("Disable rule set?"),
+                t("Keep the local copy so you can enable it again.").to_string(),
             ),
             Change::Apply => {
                 let Some(candidate) = rows.iter().find(|b| b.source().id == edit.source.id) else {
@@ -439,27 +428,21 @@ impl JetClash {
                 let mut detail = format!(
                     "{} {} · SHA-256 {}…\n#{}  {}\n{}",
                     candidate.snapshot.count(),
-                    t("条规则", "rules"),
+                    t("rules"),
                     &candidate.snapshot.sha256()[..12],
                     line,
                     candidate.rule(),
-                    t("按顺序匹配，首条命中生效", "The first matching rule wins")
+                    t("The first matching rule wins")
                 );
                 if candidate.placement == Placement::First {
                     detail.push('\n');
-                    detail.push_str(t(
-                        "置顶会优先于原配置的例外规则。",
-                        "Top priority takes precedence over existing exceptions.",
-                    ));
+                    detail.push_str(t("Top priority takes precedence over existing exceptions."));
                 }
                 if self.state.network.mode != Mode::Rule {
                     detail.push('\n');
-                    detail.push_str(t(
-                        "切换到规则模式后生效。",
-                        "Switch to Rule mode for these rules to take effect.",
-                    ));
+                    detail.push_str(t("Switch to Rule mode for these rules to take effect."));
                 }
-                (t("应用规则集？", "Apply rule set?"), detail)
+                (t("Apply rule set?"), detail)
             }
         };
         let command = if self.inspect.library.impact.is_some() {

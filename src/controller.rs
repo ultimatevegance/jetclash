@@ -244,6 +244,17 @@ impl Controller {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<Response<ureq::Body>> {
+        self.send_inner(method, path, body, timeout, false)
+    }
+
+    fn send_inner(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Duration,
+        allow_no_content: bool,
+    ) -> Result<Response<ureq::Body>> {
         #[cfg(any(target_os = "macos", windows))]
         if let Some(service) = &self.service {
             return service
@@ -279,11 +290,13 @@ impl Controller {
             _ => anyhow!("Controller unavailable"),
         })?;
         // A partial representation can itself be valid JSON. Preserve the
-        // usual status diagnostics for errors and allow 204 for mutations.
+        // usual status diagnostics for errors and allow 204 for mutations
+        // and no-content healthcheck endpoints.
         if is_get && response.status().is_success() {
+            let valid_status = response.status() == StatusCode::OK
+                || (allow_no_content && response.status() == StatusCode::NO_CONTENT);
             ensure!(
-                response.status() == StatusCode::OK
-                    && !response.headers().contains_key(header::CONTENT_RANGE),
+                valid_status && !response.headers().contains_key(header::CONTENT_RANGE),
                 "Incomplete controller response"
             );
         }
@@ -368,7 +381,7 @@ impl Controller {
         #[cfg(any(target_os = "macos", windows))]
         ensure!(
             self.service.is_none(),
-            "请先关闭 TUN 再更新 GeoData。 · Turn off TUN before updating GeoData."
+            msgid!("Turn off TUN before updating GeoData.")
         );
         let mut response = self.send(Method::POST, "/configs/geo", None, UPDATE_TIMEOUT)?;
         if matches!(
@@ -514,6 +527,47 @@ impl Controller {
     pub fn update_provider(&self, name: &str, rules: bool) -> Result<()> {
         let path = format!("{}/{}", provider_path(rules), segment(name)?);
         read_response(self.send(Method::PUT, &path, None, UPDATE_TIMEOUT)?)?;
+        Ok(())
+    }
+
+    pub fn healthcheck_proxy_provider(&self, name: &str) -> Result<()> {
+        self.healthcheck_proxy_provider_with_options(name, None, None)
+    }
+
+    pub fn healthcheck_proxy_provider_with_options(
+        &self,
+        name: &str,
+        url: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Result<()> {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        if let Some(url) = url {
+            crate::data::validate_test_url(url)?;
+            query.append_pair("url", url);
+        }
+        let timeout = match timeout_ms {
+            Some(ms) => {
+                // Mihomo parses timeout as a signed 16-bit millisecond count.
+                ensure!(
+                    (1..=32767).contains(&ms),
+                    "Delay timeout must be 1–32767 ms"
+                );
+                query.append_pair("timeout", &ms.to_string());
+                Duration::from_millis(ms.saturating_add(2000)).min(UPDATE_TIMEOUT)
+            }
+            None => UPDATE_TIMEOUT,
+        };
+        let query = query.finish();
+        let path = if query.is_empty() {
+            format!("{}/{}/healthcheck", provider_path(false), segment(name)?)
+        } else {
+            format!(
+                "{}/{}/healthcheck?{query}",
+                provider_path(false),
+                segment(name)?
+            )
+        };
+        read_response(self.send_inner(Method::GET, &path, None, timeout, true)?)?;
         Ok(())
     }
 }
@@ -1443,5 +1497,94 @@ mod tests {
         }))
         .unwrap();
         assert!(empty.items.is_empty());
+    }
+
+    #[test]
+    fn healthcheck_proxy_provider_encodes_path_and_query_and_handles_204_and_errors() -> Result<()>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = Controller::new(listener.local_addr()?.port(), "test-secret");
+        for bad in ["", ".", ".."] {
+            assert!(
+                client.healthcheck_proxy_provider(bad).is_err(),
+                "name: {bad}"
+            );
+        }
+        assert!(
+            client
+                .healthcheck_proxy_provider_with_options("sub", Some("ftp://bad.invalid"), None)
+                .is_err()
+        );
+        for bad_timeout in [0, 32768] {
+            assert!(
+                client
+                    .healthcheck_proxy_provider_with_options("sub", None, Some(bad_timeout))
+                    .is_err(),
+                "timeout: {bad_timeout}"
+            );
+        }
+
+        let cases = [
+            (
+                "GET /providers/proxies/A%2FB%20%E4%B8%BB/healthcheck HTTP/1.1",
+                "204 No Content",
+                "",
+            ),
+            (
+                "GET /providers/proxies/A%2FB/healthcheck?url=http%3A%2F%2F127.0.0.1%2F%3Fa%3D1%26b%3D2&timeout=3000 HTTP/1.1",
+                "200 OK",
+                "",
+            ),
+            (
+                "GET /providers/proxies/missing/healthcheck HTTP/1.1",
+                "404 Not Found",
+                "secret-body",
+            ),
+            (
+                "GET /providers/proxies/broken/healthcheck HTTP/1.1",
+                "500 Internal Server Error",
+                "secret-body",
+            ),
+        ];
+        let server = thread::spawn(move || -> Result<()> {
+            for (expected_line, status, body) in cases {
+                let (mut stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut input = BufReader::new(&stream).lines();
+                assert_eq!(input.next().unwrap()?, expected_line);
+                let mut has_auth = false;
+                for line in input {
+                    let line = line?;
+                    if line.is_empty() {
+                        break;
+                    }
+                    if line.eq_ignore_ascii_case("Authorization: Bearer test-secret") {
+                        has_auth = true;
+                    }
+                }
+                assert!(has_auth);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(())
+        });
+
+        client.healthcheck_proxy_provider("A/B 主")?;
+        client.healthcheck_proxy_provider_with_options(
+            "A/B",
+            Some("http://127.0.0.1/?a=1&b=2"),
+            Some(3000),
+        )?;
+        for (name, expected_code) in [("missing", "404"), ("broken", "500")] {
+            let err = client.healthcheck_proxy_provider(name).unwrap_err();
+            let text = format!("{err:#}");
+            assert!(text.contains(expected_code), "{name}: {text}");
+            assert!(!text.contains("secret-body"), "{name}: {text}");
+        }
+        server.join().unwrap()?;
+        Ok(())
     }
 }

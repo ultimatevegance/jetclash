@@ -167,26 +167,20 @@ impl JetClash {
                     .items_center()
                     .gap(px(12.))
                     .child(icon(Icon::EyeOff, 32., p.muted))
-                    .child(strong(t("二维码已隐藏", "QR code hidden"), 14., p.dim))
+                    .child(strong(t("QR code hidden"), 14., p.dim))
                     .child(
-                        action(
-                            "share-reveal",
-                            t("显示二维码", "Show QR code"),
-                            Some(Icon::Eye),
-                            true,
-                            p,
-                        )
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            if let Some(s) = &mut app.share
-                                && s.session == session
-                            {
-                                s.reveal(&app.state, session);
-                                // The focused button is removed in the next frame.
-                                // Keep Escape and Tab inside the share dialog.
-                                app.modal_focus.focus(w, cx);
-                                cx.notify();
-                            }
-                        })),
+                        action("share-reveal", t("Show QR code"), Some(Icon::Eye), true, p)
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                if let Some(s) = &mut app.share
+                                    && s.session == session
+                                {
+                                    s.reveal(&app.state, session);
+                                    // The focused button is removed in the next frame.
+                                    // Keep Escape and Tab inside the share dialog.
+                                    app.modal_focus.focus(w, cx);
+                                    cx.notify();
+                                }
+                            })),
                     ),
             ),
             View::Visible(code) => square
@@ -194,10 +188,7 @@ impl JetClash {
                 .child(qr_canvas(Arc::downgrade(code))),
             View::TooLong => square.bg(p.surface_alt).p(px(16.)).child(
                 text(
-                    t(
-                        "地址过长，无法生成二维码。可复制地址。",
-                        "URL too long for a QR code. Copy the URL instead.",
-                    ),
+                    t("URL too long for a QR code. Copy the URL instead."),
                     14.,
                     p.dim,
                 )
@@ -211,55 +202,40 @@ impl JetClash {
             .min_h(px(36.))
             .when(matches!(share.view, View::Masked), |s| {
                 s.child(
-                    text(
-                        t("二维码仅在本机生成", "QR code generated on this device"),
-                        12.,
-                        p.dim,
-                    )
-                    .line_height(px(16.))
-                    .whitespace_normal(),
+                    text(t("QR code generated on this device"), 12., p.dim)
+                        .line_height(px(16.))
+                        .whitespace_normal(),
                 )
             })
             .when(!matches!(share.view, View::Masked), |s| {
                 s.child(
-                    action(
-                        "share-hide",
-                        t("隐藏", "Hide"),
-                        Some(Icon::EyeOff),
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if let Some(s) = &mut app.share
-                            && s.session == session
-                        {
-                            s.hide();
-                            app.modal_focus.focus(w, cx);
-                            cx.notify();
-                        }
-                    })),
+                    action("share-hide", t("Hide"), Some(Icon::EyeOff), false, p).on_click(
+                        cx.listener(move |app, _, w, cx| {
+                            if let Some(s) = &mut app.share
+                                && s.session == session
+                            {
+                                s.hide();
+                                app.modal_focus.focus(w, cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
                 )
                 .child(
-                    action(
-                        "share-copy",
-                        t("复制地址", "Copy URL"),
-                        Some(Icon::Copy),
-                        true,
-                        p,
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(url) = app
-                            .share
-                            .as_ref()
-                            .and_then(|s| s.copy_address(&app.state, session))
-                        {
-                            app.copy(url.to_owned(), cx);
-                        }
-                    })),
+                    action("share-copy", t("Copy URL"), Some(Icon::Copy), true, p).on_click(
+                        cx.listener(move |app, _, _, cx| {
+                            if let Some(url) = app
+                                .share
+                                .as_ref()
+                                .and_then(|s| s.copy_address(&app.state, session))
+                            {
+                                app.copy(url.to_owned(), cx);
+                            }
+                        }),
+                    ),
                 )
             });
         let warning = t(
-            "任何人都可通过二维码或地址使用你的订阅。请勿公开截图，注意剪贴板泄露。",
             "Anyone with the code or URL can use your subscription. Keep screenshots and clipboard history private.",
         );
         let body = col()
@@ -288,10 +264,10 @@ impl JetClash {
             .frame()
             .child(
                 modal
-                    .header(Icon::Link, t("分享订阅", "Share subscription"), false)
+                    .header(Icon::Link, t("Share subscription"), false)
                     .child(spacer())
                     .child(
-                        tool("share-close", t("关闭", "Close"), Icon::X, p)
+                        tool("share-close", t("Close"), Icon::X, p)
                             .on_click(cx.listener(|app, _, w, cx| app.close_share(w, cx))),
                     ),
             )

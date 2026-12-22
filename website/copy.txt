@@ -7,7 +7,7 @@ Overview|Profiles|Proxies|Connections|Rule changes|Enlarge screenshot|Close
 What changes when a rule list updates?|Before updating a GitHub rule list, see which active destinations enter or leave the list. Earlier rules can still take priority.|Open a new connection after applying the update. Compare the matched rule and every proxy hop, undo the change or share just the counts.|Rule library guide
 Downloads|Intel Macs and the Windows and Linux builds require an x86-64-v2 CPU.|The macOS app is ad-hoc signed and has not been notarized by Apple.
 Requires the Visual C++ v14 runtime (x64)|Requires glibc 2.38 or later
-How do I get started?|Import a trusted profile or subscription, start the core if needed, then select a proxy. Copy the address at the bottom of Overview into your app’s HTTP or SOCKS5 proxy settings, or enable the system proxy for supported apps. On Linux, system proxy integration requires GNOME, a D-Bus session, dconf and system Python with GIO.
+How do I get started?|Import a trusted profile or subscription, start the core if needed, then select a proxy. Copy the address at the bottom of Overview into your app’s HTTP or SOCKS5 proxy settings, or enable the system proxy for supported apps. On Linux, system proxy integration supports GNOME (D-Bus session, dconf and system Python with GIO) and KDE Plasma (D-Bus session and kreadconfig/kwriteconfig).
 Are subscriptions included?|JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.
 How does the system proxy differ from TUN?|Only apps that respect system proxy settings use that proxy. TUN routes traffic through a virtual network interface and requires administrator approval. If you have an earlier build, keep TUN off and use the local proxy.
 What can I set per profile?|Keep proxy selections and DNS overrides separate for each profile. In Overview, follow the selected group to its nested choices.
@@ -22,7 +22,7 @@ zh-CN 简体中文
 更新规则列表会有哪些变化？|更新 GitHub 上的规则列表前，先看看当前连接的哪些目标地址会被加入或移出列表。排在前面的规则仍可能优先生效。|应用更新后，新建一条连接。对比命中的规则和途经的每个节点，也可以撤销更改，或只分享变更数量。|规则库指南
 下载客户端|Intel Mac、Windows 和 Linux 版本需要支持 x86-64-v2 的处理器。|macOS 应用仅使用临时签名（ad-hoc），未经 Apple 公证。
 需要 Visual C++ v14 运行库（x64）|需要 glibc 2.38 或更高版本
-如何开始使用？|导入可信的配置文件或订阅。如果内核尚未运行，先启动内核，再选择节点。复制“概览”底部的地址，在应用中设置 HTTP 或 SOCKS5 代理。如果应用遵循系统代理设置，也可以开启系统代理。Linux 上的系统代理功能需要 GNOME、D-Bus 会话总线、dconf 和支持 GIO 的系统 Python。
+如何开始使用？|导入可信的配置文件或订阅。如果内核尚未运行，先启动内核，再选择节点。复制“概览”底部的地址，在应用中设置 HTTP 或 SOCKS5 代理。如果应用遵循系统代理设置，也可以开启系统代理。Linux 上的系统代理支持 GNOME（D-Bus 会话总线、dconf 和支持 GIO 的系统 Python）与 KDE Plasma（D-Bus 会话总线及 kreadconfig/kwriteconfig）。
 包含订阅吗？|JetClash 管理你自己的配置，不提供订阅或代理节点。
 系统代理和 TUN 有什么区别？|系统代理只影响遵循该设置的应用。TUN 通过虚拟网卡路由流量，需要管理员授权。如果你已下载旧版，请保持 TUN 关闭，使用本地代理。
 每份配置可以单独设置什么？|每份配置都能单独保存节点选择和 DNS 覆写设置。在“概览”中，沿着选中的策略组逐层查看子组的选择。
@@ -37,7 +37,7 @@ zh-TW 繁體中文
 更新規則清單會有哪些變化？|更新 GitHub 上的規則清單前，先看看目前連線的哪些目的位址會加入或移出清單。排在前面的規則仍可能優先套用。|套用更新後，建立新連線。比對符合的規則和途經的每個節點，也可以復原變更，或只分享變更筆數。|規則庫指南
 下載用戶端|Intel Mac、Windows 和 Linux 版本需要支援 x86-64-v2 的處理器。|macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。
 需要 Visual C++ v14 執行階段（x64）|需要 glibc 2.38 或更新版本
-如何開始使用？|匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。複製「概覽」底部的位址，在應用程式中設定 HTTP 或 SOCKS5 代理。若應用程式支援，也可以開啟系統代理。Linux 的系統代理功能需要 GNOME、D-Bus 工作階段匯流排、dconf 和支援 GIO 的系統 Python。
+如何開始使用？|匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。複製「概覽」底部的位址，在應用程式中設定 HTTP 或 SOCKS5 代理。若應用程式支援，也可以開啟系統代理。Linux 的系統代理支援 GNOME（D-Bus 工作階段匯流排、dconf 和支援 GIO 的系統 Python）與 KDE Plasma（D-Bus 工作階段匯流排及 kreadconfig/kwriteconfig）。
 包含訂閱嗎？|JetClash 管理你自己的設定檔，不提供訂閱或代理節點。
 系統代理與 TUN 有何不同？|系統代理只影響遵循該設定的應用程式。TUN 透過虛擬網路介面傳送流量，需要管理員授權。若你已下載舊版，請保持 TUN 關閉並使用本機代理。
 每個設定檔可以分別設定哪些項目？|每個設定檔都能分別儲存節點選擇和 DNS 覆寫設定。在「概覽」中，從選取的群組逐層查看子群組的選擇。
@@ -52,7 +52,7 @@ macOS 版をダウンロード|すべてのダウンロード
 ルールリストを更新すると何が変わりますか？|GitHub のルールリストを更新する前に、現在の接続先のうち、リストに追加されるものと除外されるものを確認できます。上位のルールが優先される場合もあります。|更新を適用したら、新しい接続を開始します。適用されたルールと経由した各プロキシを比較し、変更を元に戻したり、件数だけを共有したりできます。|ルールライブラリガイド
 ダウンロード|Intel Mac、Windows、Linux 版には x86-64-v2 対応の CPU が必要です。|macOS アプリはアドホック署名のみで、Apple の公証を受けていません。
 Visual C++ v14 ランタイム（x64）が必要です|glibc 2.38 以降が必要です
-最初に何をすればいいですか？|信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。「概要」下部のアドレスをアプリの HTTP または SOCKS5 プロキシに設定します。対応アプリではシステムプロキシも使えます。Linux でのシステムプロキシ連携には GNOME、D-Bus セッション、dconf、GIO が使えるシステム Python が必要です。
+最初に何をすればいいですか？|信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。「概要」下部のアドレスをアプリの HTTP または SOCKS5 プロキシに設定します。対応アプリではシステムプロキシも使えます。Linux でのシステムプロキシ連携は GNOME（D-Bus セッション、dconf、GIO 対応のシステム Python）および KDE Plasma（D-Bus セッションと kreadconfig/kwriteconfig）に対応しています。
 サブスクリプションは付属しますか？|JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。
 システムプロキシと TUN の違いは？|システムプロキシはその設定に従うアプリにのみ適用されます。TUN は仮想ネットワークインターフェイス経由で通信を転送するため、管理者の承認が必要です。旧バージョンでは TUN をオフにしたままローカルプロキシをご利用ください。
 プロファイルごとに何を設定できますか？|プロキシの選択と DNS の上書き設定をプロファイルごとに保存できます。「概要」では、選択中のグループから下位グループをたどり、各階層の選択内容を確認できます。
@@ -67,7 +67,7 @@ macOS용 다운로드|전체 다운로드
 규칙 목록을 업데이트하면 무엇이 바뀌나요?|GitHub의 규칙 목록을 업데이트하기 전에 현재 연결된 대상 중 어떤 대상이 목록에 추가되거나 목록에서 빠지는지 확인하세요. 앞에 있는 규칙이 여전히 우선할 수 있습니다.|업데이트를 적용한 후 새로 연결하세요. 적용된 규칙과 경유한 각 프록시를 비교하고, 변경을 취소하거나 건수만 공유할 수 있습니다.|규칙 라이브러리 가이드
 다운로드|Intel Mac, Windows 및 Linux 버전에는 x86-64-v2를 지원하는 CPU가 필요합니다.|macOS 앱은 임시 서명(ad-hoc)만 적용되었으며 Apple의 공증을 받지 않았습니다.
 Visual C++ v14 런타임(x64) 필요|glibc 2.38 이상 필요
-어떻게 시작하나요?|신뢰할 수 있는 프로필이나 구독을 가져오고 필요하면 코어를 시작한 다음 프록시를 선택하세요. 개요 하단 주소를 앱의 HTTP 또는 SOCKS5 프록시 설정에 복사하거나 지원되는 앱에서 시스템 프록시를 켜세요. Linux에서 시스템 프록시를 사용하려면 GNOME, D-Bus 세션, dconf 및 GIO를 지원하는 시스템 Python이 필요합니다.
+어떻게 시작하나요?|신뢰할 수 있는 프로필이나 구독을 가져오고 필요하면 코어를 시작한 다음 프록시를 선택하세요. 개요 하단 주소를 앱의 HTTP 또는 SOCKS5 프록시 설정에 복사하거나 지원되는 앱에서 시스템 프록시를 켜세요. Linux에서 시스템 프록시는 GNOME(D-Bus 세션, dconf 및 GIO 지원 시스템 Python)과 KDE Plasma(D-Bus 세션 및 kreadconfig/kwriteconfig)를 지원합니다.
 구독이 포함되나요?|JetClash는 사용자의 설정을 관리합니다. 구독이나 프록시 서버는 제공하지 않습니다.
 시스템 프록시와 TUN은 어떻게 다른가요?|시스템 프록시는 해당 설정을 따르는 앱에만 적용됩니다. TUN은 가상 네트워크 인터페이스로 트래픽을 보내며 관리자 승인이 필요합니다. 이전 버전에서는 TUN을 끈 상태로 로컬 프록시를 사용하세요.
 프로필별로 무엇을 설정할 수 있나요?|프록시 선택과 DNS 재정의 설정을 프로필마다 따로 저장할 수 있습니다. 개요에서 선택한 그룹을 따라가며 각 하위 그룹에서 선택한 항목을 확인하세요.
@@ -82,7 +82,7 @@ Für macOS laden|Alle Downloads
 Was ändert sich beim Aktualisieren einer Regelliste?|Prüfe vor dem Update einer Regelliste auf GitHub, welche Ziele aktiver Verbindungen zur Liste hinzukommen oder wegfallen. Weiter oben stehende Regeln können weiterhin Vorrang haben.|Öffne nach dem Update eine neue Verbindung. Vergleiche die angewandte Regel und alle Proxys auf der Route, mache die Änderung rückgängig oder teile nur die Zahlen.|Leitfaden zur Regelbibliothek
 Downloads|Die Versionen für Intel-Macs, Windows und Linux erfordern eine CPU mit x86-64-v2.|Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert.
 Erfordert die Visual C++ v14-Laufzeit (x64)|Erfordert glibc 2.38 oder neuer
-Wie fange ich an?|Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle einen Proxy. Kopiere die Adresse unten in der Übersicht in die HTTP- oder SOCKS5-Proxy-Einstellungen deiner App. Unterstützt sie den Systemproxy, kannst du auch diesen aktivieren. Unter Linux erfordert das GNOME, eine D-Bus-Sitzung, dconf und das System-Python mit GIO.
+Wie fange ich an?|Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle einen Proxy. Kopiere die Adresse unten in der Übersicht in die HTTP- oder SOCKS5-Proxy-Einstellungen deiner App. Unterstützt sie den Systemproxy, kannst du auch diesen aktivieren. Unter Linux werden GNOME (D-Bus-Sitzung, dconf und System-Python mit GIO) sowie KDE Plasma (D-Bus-Sitzung und kreadconfig/kwriteconfig) unterstützt.
 Ist ein Abo enthalten?|JetClash verwaltet deine eigenen Profile. Abos und Proxyserver musst du selbst mitbringen.
 Was unterscheidet den Systemproxy von TUN?|Nur Apps, die die Systemeinstellungen beachten, nutzen den Systemproxy. TUN leitet Daten über eine virtuelle Netzwerkschnittstelle und benötigt eine Administratorfreigabe. Lass TUN in früheren Versionen ausgeschaltet und verwende den lokalen Proxy.
 Was kann ich pro Profil einstellen?|Speichere deine Proxy-Auswahl und DNS-Überschreibungen für jedes Profil getrennt. In der Übersicht kannst du von der ausgewählten Gruppe aus die Auswahl in jeder Untergruppe nachverfolgen.
@@ -97,7 +97,7 @@ Resumen|Perfiles|Proxies|Conexiones|Cambios de reglas|Ampliar captura|Cerrar
 ¿Qué cambia al actualizar una lista de reglas?|Antes de actualizar una lista de reglas de GitHub, consulta qué destinos de las conexiones activas entran o salen de la lista. Las reglas anteriores pueden seguir teniendo prioridad.|Abre una conexión nueva tras aplicar la actualización. Compara la regla aplicada y cada proxy de la ruta, deshaz el cambio o comparte solo las cifras.|Guía de la biblioteca de reglas
 Descargas|Las versiones para Mac con Intel, Windows y Linux requieren un procesador compatible con x86-64-v2.|La aplicación para macOS tiene una firma ad hoc y no ha sido notarizada por Apple.
 Requiere el entorno de ejecución de Visual C++ v14 (x64)|Requiere glibc 2.38 o posterior
-¿Cómo empiezo?|Importa un perfil o una suscripción de confianza, inicia el núcleo si es necesario y elige un proxy. Copia la dirección que aparece al pie de Resumen en los ajustes del proxy HTTP o SOCKS5 de tu aplicación, o activa el proxy del sistema si la aplicación lo admite. En Linux, esta integración requiere GNOME, una sesión de D-Bus, dconf y el Python del sistema con GIO.
+¿Cómo empiezo?|Importa un perfil o una suscripción de confianza, inicia el núcleo si es necesario y elige un proxy. Copia la dirección que aparece al pie de Resumen en los ajustes del proxy HTTP o SOCKS5 de tu aplicación, o activa el proxy del sistema si la aplicación lo admite. En Linux, esta integración admite GNOME (sesión de D-Bus, dconf y Python del sistema con GIO) y KDE Plasma (sesión de D-Bus y kreadconfig/kwriteconfig).
 ¿Incluye suscripciones?|JetClash gestiona tus propios perfiles. No ofrece suscripciones ni servidores proxy.
 ¿Qué diferencia hay entre el proxy del sistema y TUN?|Solo las aplicaciones que respetan la configuración del sistema usan ese proxy. TUN dirige el tráfico por una interfaz de red virtual y requiere autorización del administrador. Si tienes una versión anterior, deja TUN desactivado y usa el proxy local.
 ¿Qué puedo configurar en cada perfil?|Guarda por separado los proxies elegidos y los ajustes de DNS que sustituyen a los predeterminados en cada perfil. En Resumen, sigue el grupo seleccionado para ver las opciones elegidas en cada subgrupo.
@@ -112,7 +112,7 @@ ru Русский
 Что изменится при обновлении списка правил?|Перед обновлением списка правил с GitHub проверьте, какие адреса назначения активных соединений добавятся в список или исчезнут из него. Правила выше по списку по-прежнему могут иметь приоритет.|После обновления откройте новое соединение. Сравните сработавшее правило и все прокси на маршруте, отмените изменение или поделитесь только числом добавленных и удалённых адресов.|Руководство по библиотеке правил
 Загрузки|Версиям для Mac с Intel, Windows и Linux нужен процессор с поддержкой x86-64-v2.|У приложения для macOS подпись ad hoc. Оно не проходило нотариальную проверку Apple.
 Нужна среда выполнения Visual C++ v14 (x64)|Нужна glibc 2.38 или новее
-С чего начать?|Импортируйте профиль или подписку из надёжного источника, при необходимости запустите ядро и выберите прокси. Скопируйте адрес внизу раздела «Обзор» в настройки HTTP- или SOCKS5-прокси приложения. Если приложение поддерживает системный прокси, можно включить его. В Linux для этого нужны GNOME, сеанс D-Bus, dconf и системный Python с GIO.
+С чего начать?|Импортируйте профиль или подписку из надёжного источника, при необходимости запустите ядро и выберите прокси. Скопируйте адрес внизу раздела «Обзор» в настройки HTTP- или SOCKS5-прокси приложения. Если приложение поддерживает системный прокси, можно включить его. В Linux поддерживаются GNOME (сеанс D-Bus, dconf и системный Python с GIO) и KDE Plasma (сеанс D-Bus и kreadconfig/kwriteconfig).
 Подписки входят в комплект?|JetClash управляет вашими профилями и не предоставляет подписки или прокси-серверы.
 Чем системный прокси отличается от TUN?|Системный прокси используют лишь приложения, учитывающие настройки системы. TUN направляет трафик через виртуальный сетевой интерфейс и требует разрешения администратора. В предыдущих версиях оставьте TUN выключенным и используйте локальный прокси.
 Что можно настроить для каждого профиля?|Для каждого профиля можно отдельно выбрать прокси и переопределить настройки DNS. В разделе «Обзор» пройдите от выбранной группы к вложенным, чтобы увидеть выбор на каждом уровне.
@@ -127,7 +127,7 @@ Ringkasan|Profil|Proksi|Koneksi|Perubahan aturan|Perbesar tangkapan layar|Tutup
 Apa yang berubah saat daftar aturan diperbarui?|Sebelum memperbarui daftar aturan dari GitHub, lihat tujuan koneksi aktif yang akan masuk atau keluar dari daftar. Aturan di urutan sebelumnya masih bisa diprioritaskan.|Buka koneksi baru setelah menerapkan pembaruan. Bandingkan aturan yang cocok dan setiap proksi yang dilalui, batalkan perubahan, atau bagikan jumlahnya saja.|Panduan pustaka aturan
 Unduhan|Versi untuk Mac Intel, Windows, dan Linux memerlukan prosesor yang mendukung x86-64-v2.|Aplikasi macOS menggunakan tanda tangan ad hoc dan belum melalui notarisasi Apple.
 Memerlukan runtime Visual C++ v14 (x64)|Memerlukan glibc 2.38 atau yang lebih baru
-Bagaimana cara memulai?|Impor profil atau langganan tepercaya, jalankan inti jika perlu, lalu pilih proksi. Salin alamat di bagian bawah Ringkasan ke setelan proksi HTTP atau SOCKS5 aplikasi Anda, atau aktifkan proksi sistem jika didukung aplikasi. Di Linux, integrasi proksi sistem memerlukan GNOME, sesi D-Bus, dconf dan Python sistem dengan GIO.
+Bagaimana cara memulai?|Impor profil atau langganan tepercaya, jalankan inti jika perlu, lalu pilih proksi. Salin alamat di bagian bawah Ringkasan ke setelan proksi HTTP atau SOCKS5 aplikasi Anda, atau aktifkan proksi sistem jika didukung aplikasi. Di Linux, integrasi proksi sistem mendukung GNOME (sesi D-Bus, dconf, dan Python sistem dengan GIO) serta KDE Plasma (sesi D-Bus dan kreadconfig/kwriteconfig).
 Apakah sudah termasuk langganan?|JetClash mengelola profil milik Anda. JetClash tidak menyediakan langganan atau server proksi.
 Apa perbedaan proksi sistem dan TUN?|Proksi sistem hanya berlaku untuk aplikasi yang mengikuti pengaturannya. TUN mengarahkan lalu lintas melalui antarmuka jaringan virtual dan memerlukan persetujuan administrator. Jika Anda menggunakan versi lama, biarkan TUN nonaktif dan gunakan proksi lokal.
 Apa yang bisa saya atur untuk tiap profil?|Simpan pilihan proksi dan pengaturan pengganti DNS secara terpisah untuk tiap profil. Di Ringkasan, telusuri grup yang dipilih untuk melihat pilihan di setiap subgrup.
@@ -142,7 +142,7 @@ Genel bakış|Profiller|Proxy’ler|Bağlantılar|Kural değişiklikleri|Ekran g
 Kural listesi güncellendiğinde ne değişir?|GitHub’daki bir kural listesini güncellemeden önce etkin bağlantıların hedeflerinden hangilerinin listeye ekleneceğini veya listeden çıkarılacağını görün. Önceki kurallar hâlâ öncelikli olabilir.|Güncellemeyi uyguladıktan sonra yeni bir bağlantı açın. Eşleşen kuralı ve rotadaki her proxy’yi karşılaştırın, değişikliği geri alın veya yalnızca sayıları paylaşın.|Kural kitaplığı kılavuzu
 İndirmeler|Intel işlemcili Mac, Windows ve Linux sürümleri için x86-64-v2 destekli işlemci gerekir.|macOS uygulaması ad hoc imzalıdır ve Apple’ın noter onayından geçmemiştir.
 Visual C++ v14 (x64) çalışma zamanı gerekir|glibc 2.38 veya üzeri gerekir
-Nasıl başlarım?|Güvenilir bir profil veya abonelik içe aktarın, gerekirse çekirdeği başlatın ve bir proxy seçin. Genel bakış’ın altındaki adresi uygulamanızın HTTP veya SOCKS5 proxy ayarlarına kopyalayın ya da uygulama destekliyorsa sistem proxy’sini açın. Linux’ta sistem proxy’si için GNOME, D-Bus oturumu, dconf ve GIO destekli sistem Python’u gerekir.
+Nasıl başlarım?|Güvenilir bir profil veya abonelik içe aktarın, gerekirse çekirdeği başlatın ve bir proxy seçin. Genel bakış’ın altındaki adresi uygulamanızın HTTP veya SOCKS5 proxy ayarlarına kopyalayın ya da uygulama destekliyorsa sistem proxy’sini açın. Linux’ta sistem proxy’si GNOME (D-Bus oturumu, dconf ve GIO destekli sistem Python’u) ile KDE Plasma’yı (D-Bus oturumu ve kreadconfig/kwriteconfig) destekler.
 Abonelik dahil mi?|JetClash kendi profillerinizi yönetir. Abonelik veya proxy sunucusu sağlamaz.
 Sistem proxy’si ile TUN arasındaki fark nedir?|Sistem proxy’sini yalnızca sistem ayarlarına uyan uygulamalar kullanır. TUN, trafiği sanal bir ağ arayüzünden geçirir ve yönetici onayı gerektirir. Önceki bir sürümü kullanıyorsanız TUN’u kapalı tutun ve yerel proxy’yi kullanın.
 Her profil için neleri ayarlayabilirim?|Her profil için proxy seçimlerinizi ayrı kaydedebilir ve varsayılan DNS ayarlarını değiştirebilirsiniz. Genel bakış’ta seçili gruptan başlayarak alt gruplardaki seçimleri takip edin.
@@ -157,7 +157,7 @@ ar العربية
 ما الذي يتغيّر عند تحديث قائمة القواعد؟|قبل تحديث قائمة قواعد من GitHub، راجع وجهات الاتصالات النشطة التي ستُضاف إلى القائمة أو تُحذف منها. قد تظل الأولوية للقواعد السابقة.|افتح اتصالًا جديدًا بعد تطبيق التحديث. قارن القاعدة المطابقة وكل وكيل مرّ به الاتصال، أو تراجع عن التغيير، أو شارك الأعداد فقط.|دليل مكتبة القواعد
 التنزيلات|تتطلب إصدارات أجهزة Mac بمعالجات Intel وإصدارات Windows وLinux معالجًا يدعم x86-64-v2.|يحمل تطبيق macOS توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
 يتطلب بيئة تشغيل Visual C++ v14 (x64)|يتطلب glibc 2.38 أو أحدث
-كيف أبدأ؟|استورد ملف إعداد أو اشتراكًا موثوقًا، وشغّل النواة عند الحاجة، ثم اختر وكيلًا. انسخ العنوان أسفل «نظرة عامة» إلى إعدادات وكيل HTTP أو SOCKS5 في تطبيقك، أو فعّل وكيل النظام إذا كان التطبيق يدعمه. يتطلب تكامل وكيل النظام على Linux بيئة GNOME وجلسة D-Bus وdconf ونسخة Python الخاصة بالنظام مع دعم GIO.
+كيف أبدأ؟|استورد ملف إعداد أو اشتراكًا موثوقًا، وشغّل النواة عند الحاجة، ثم اختر وكيلًا. انسخ العنوان أسفل «نظرة عامة» إلى إعدادات وكيل HTTP أو SOCKS5 في تطبيقك، أو فعّل وكيل النظام إذا كان التطبيق يدعمه. يدعم تكامل وكيل النظام على Linux بيئة GNOME (جلسة D-Bus وdconf وPython النظام مع GIO) وKDE Plasma (جلسة D-Bus وkreadconfig/kwriteconfig).
 هل يتضمن التطبيق اشتراكات؟|يدير JetClash ملفات الإعداد الخاصة بك ولا يوفّر اشتراكات أو خوادم وكيلة.
 ما الفرق بين وكيل النظام وTUN؟|يقتصر تأثير وكيل النظام على التطبيقات التي تتبع إعداداته. يوجّه TUN البيانات عبر واجهة شبكة افتراضية ويتطلب موافقة المسؤول. إذا كان لديك إصدار سابق، فاترك TUN معطّلًا واستخدم الوكيل المحلي.
 ما الذي يمكنني ضبطه لكل ملف إعداد؟|احفظ اختيارات الوكلاء وإعدادات DNS البديلة لكل ملف على حدة. في «نظرة عامة»، تتبّع المجموعة المحددة لمعرفة الخيارات المحددة في كل مجموعة فرعية.
@@ -172,7 +172,7 @@ fa فارسی
 با به‌روزرسانی فهرست قوانین چه چیزی تغییر می‌کند؟|پیش از به‌روزرسانی فهرست قوانین از GitHub، ببینید کدام مقصدهای اتصال‌های فعال به فهرست اضافه یا از آن حذف می‌شوند. قوانین قبلی ممکن است همچنان اولویت داشته باشند.|پس از اعمال به‌روزرسانی، اتصال جدیدی برقرار کنید. قانون اعمال‌شده و تک‌تک پراکسی‌های مسیر را مقایسه کنید، تغییر را لغو کنید یا فقط تعداد موارد را به اشتراک بگذارید.|راهنمای کتابخانهٔ قوانین
 دانلودها|نسخه‌های مخصوص مک با پردازندهٔ Intel و نسخه‌های Windows و Linux به پردازنده‌ای با پشتیبانی از x86-64-v2 نیاز دارند.|برنامهٔ macOS امضای محلی (ad hoc) دارد و فرایند تأیید رسمی اپل را طی نکرده است.
 به محیط اجرای Visual C++ v14 (x64) نیاز دارد|به glibc 2.38 یا جدیدتر نیاز دارد
-چطور شروع کنم؟|یک پروفایل یا اشتراک معتبر وارد کنید، در صورت نیاز هسته را اجرا کنید و یک پروکسی انتخاب کنید. نشانی پایین «نمای کلی» را در تنظیمات پروکسی HTTP یا SOCKS5 برنامه کپی کنید یا اگر برنامه پشتیبانی می‌کند، پروکسی سیستم را روشن کنید. در Linux برای تنظیم پروکسی سیستم به GNOME، نشست D-Bus، ‏dconf و پایتون سیستم با پشتیبانی از GIO نیاز دارید.
+چطور شروع کنم؟|یک پروفایل یا اشتراک معتبر وارد کنید، در صورت نیاز هسته را اجرا کنید و یک پروکسی انتخاب کنید. نشانی پایین «نمای کلی» را در تنظیمات پروکسی HTTP یا SOCKS5 برنامه کپی کنید یا اگر برنامه پشتیبانی می‌کند، پروکسی سیستم را روشن کنید. در Linux تنظیم پروکسی سیستم از GNOME (نشست D-Bus، ‏dconf و پایتون سیستم با GIO) و KDE Plasma (نشست D-Bus و kreadconfig/kwriteconfig) پشتیبانی می‌کند.
 آیا اشتراک هم ارائه می‌شود؟|JetClash پروفایل‌های خودتان را مدیریت می‌کند و اشتراک یا سرور پراکسی ارائه نمی‌دهد.
 تفاوت پراکسی سیستم با TUN چیست؟|پراکسی سیستم فقط روی برنامه‌هایی اثر می‌گذارد که از تنظیمات آن پیروی می‌کنند. TUN ترافیک را از یک رابط شبکهٔ مجازی عبور می‌دهد و به تأیید مدیر سیستم نیاز دارد. اگر نسخهٔ قبلی را دارید، TUN را خاموش نگه دارید و از پراکسی محلی استفاده کنید.
 برای هر پروفایل چه تنظیماتی در دسترس است؟|پراکسی‌های انتخابی و تنظیمات جایگزین DNS را برای هر پروفایل جداگانه ذخیره کنید. در «نمای کلی»، از گروه انتخاب‌شده شروع کنید و انتخاب‌های هر زیرگروه را دنبال کنید.
@@ -187,7 +187,7 @@ macOS өчен йөкләү|Барлык йөкләүләр
 Кагыйдәләр исемлеген яңарткач нәрсә үзгәрә?|GitHub’тагы кагыйдәләр исемлеген яңартканчы, хәзерге тоташуларның кайсы адреслары исемлеккә өстәләчәген яки аннан төшереп калдырылачагын карагыз. Алдарак торган кагыйдәләр һаман да өстенлекле булырга мөмкин.|Яңартуны куллангач, яңа тоташу ачыгыз. Кулланылган кагыйдәне һәм тоташу юлындагы һәр проксины чагыштырыгыз, үзгәрешне кире кагыгыз яки саннарны гына уртаклашыгыз.|Кагыйдәләр китапханәсе буенча кулланма
 Йөкләүләр|Intel процессорлы Mac, Windows һәм Linux өчен чыгарылышларга x86-64-v2 технологиясен хуплый торган процессор кирәк.|macOS кушымтасына ad hoc имзасы куелган. Ул Apple тарафыннан нотариаль тикшерү узмаган.
 Visual C++ v14 (x64) башкару мохите кирәк|glibc 2.38 яки яңарак версия кирәк
-Ничек башларга?|Ышанычлы профиль яки язылу өстәгез, кирәк булса, төшне эшләтеп җибәрегез, аннары прокси сайлагыз. «Күзәтү» битенең астындагы адресны кушымтадагы HTTP яки SOCKS5 прокси көйләүләренә күчерегез яки, кушымта хупласа, система проксиен кабызыгыз. Linux системасында моның өчен GNOME, D-Bus сеансы, dconf һәм GIO белән эшли торган система Python’ы кирәк.
+Ничек башларга?|Ышанычлы профиль яки язылу өстәгез, кирәк булса, төшне эшләтеп җибәрегез, аннары прокси сайлагыз. «Күзәтү» битенең астындагы адресны кушымтадагы HTTP яки SOCKS5 прокси көйләүләренә күчерегез яки, кушымта хупласа, система проксиен кабызыгыз. Linux системасында GNOME (D-Bus сеансы, dconf һәм GIO белән система Python’ы) һәм KDE Plasma (D-Bus сеансы һәм kreadconfig/kwriteconfig) хуплана.
 Язылу да биреләме?|JetClash үз профильләрегез белән идарә итә. Ул язылулар яки прокси-серверлар бирми.
 Система проксие TUN режимыннан ничек аерыла?|Система проксиен аның көйләүләрен исәпкә алган кушымталар гына куллана. TUN трафикны виртуаль челтәр интерфейсы аша юнәлтә һәм администратор рөхсәтен таләп итә. Элекке версиядә TUN режимын сүндерелгән килеш калдырыгыз һәм җирле проксины кулланыгыз.
 Һәр профиль өчен нәрсә көйләп була?|Һәр профиль өчен сайланган проксиларны һәм стандарт DNS көйләүләрен алыштыра торган көйләүләрне аерым саклагыз. «Күзәтү» бүлегендә сайланган төркемнән башлап, һәр эчке төркемдә нәрсә сайланганын карагыз.

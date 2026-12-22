@@ -225,11 +225,7 @@ impl JetClash {
         }) {
             self.close_impact(w, cx);
             if !self.modal() {
-                self.notify(
-                    t("路由已更改，请重新比较", "Routing changed. Compare again.").into(),
-                    true,
-                    cx,
-                );
+                self.notify(t("Routing changed. Compare again.").into(), true, cx);
             }
         }
     }
@@ -264,18 +260,11 @@ impl JetClash {
             // must never appear as a successful comparison with zero rows.
             self.close_impact(w, cx);
             if reading {
-                self.notify(
-                    t("路由已更改，请重新比较", "Routing changed. Compare again.").into(),
-                    true,
-                    cx,
-                );
+                self.notify(t("Routing changed. Compare again.").into(), true, cx);
             } else if matches!(operation, Operation::Apply(_)) {
                 self.notify(
-                    t(
-                        "变更已保存。路由随后发生变化，本次对比和撤销已失效。",
-                        "Change saved. Routing changed again, so comparison and undo have expired.",
-                    )
-                    .into(),
+                    t("Change saved. Routing changed again, so comparison and undo have expired.")
+                        .into(),
                     false,
                     cx,
                 );
@@ -304,24 +293,20 @@ impl JetClash {
         let change = result.change();
         let name = info(change.candidate().source()).1;
         let restore = match change.previous() {
-            None => t(
-                "移除此配置中的本次新增规则集。",
-                "Remove the list just added to this profile.",
-            )
-            .to_owned(),
+            None => t("Remove the list just added to this profile.").to_owned(),
             Some(old) => format!(
                 "{} · SHA-256 {}…\n{}",
                 if old.enabled {
-                    t("已启用", "Enabled")
+                    t("Enabled")
                 } else {
-                    t("已停用", "Disabled")
+                    t("library::Disabled")
                 },
                 &old.snapshot.sha256()[..12],
                 old.rule()
             ),
         };
         self.confirm(
-            t("撤销本次变更", "Undo this change").into(),
+            t("Undo this change").into(),
             format!(
                 "{} · {name}\n{restore}",
                 profiles::display_name(self.state.active())

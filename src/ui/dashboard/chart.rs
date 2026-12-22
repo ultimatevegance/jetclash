@@ -226,10 +226,10 @@ impl JetClash {
                 .position(|sec| *sec == seconds),
         );
         for (sec, abbrev, label) in [
-            (60, "1m", t("1 分钟", "1 min")),
-            (300, "5m", t("5 分钟", "5 min")),
-            (3600, "1h", t("1 小时", "1 hr")),
-            (86400, "24h", t("24 小时", "24 hr")),
+            (60, "1m", t("1 min")),
+            (300, "5m", t("5 min")),
+            (3600, "1h", t("1 hr")),
+            (86400, "24h", t("24 hr")),
         ] {
             let text = if narrow || label.chars().count() > 7 {
                 abbrev
@@ -277,9 +277,9 @@ impl JetClash {
         let down = selected.map_or(self.metrics.down, |(s, _)| s.down);
         let up = selected.map_or(self.metrics.up, |(s, _)| s.up);
         let offline = if tun::unknown(&self.core) {
-            t("不可用", "Unavailable")
+            t("Unavailable")
         } else {
-            t("内核已停止", "Core stopped")
+            t("Core stopped")
         };
         let label = if !self.core.running && selected.is_none() {
             offline.to_owned()
@@ -287,12 +287,12 @@ impl JetClash {
             format!(
                 "{} · {} {} · {} {}",
                 selected.map_or_else(
-                    || t("现在", "Now").to_owned(),
+                    || t("Now").to_owned(),
                     |(s, _)| timestamp(s.timestamp_ms / 1000, "%T")
                 ),
-                t("下载", "Down"),
+                t("Down"),
                 rate(down),
-                t("上传", "Up"),
+                t("Up"),
                 rate(up)
             )
         };
@@ -312,7 +312,7 @@ impl JetClash {
                     center().absolute().inset_0().child(
                         text(
                             if self.core.running {
-                                t("等待流量", "Waiting for traffic")
+                                t("Waiting for traffic")
                             } else {
                                 offline
                             },
@@ -387,7 +387,7 @@ impl JetClash {
                         s.child(icon(Icon::Trend, 18., p.traffic.accent))
                     })
                     .child(
-                        headline(t("实时流量", "Live traffic"), p)
+                        headline(t("Live traffic"), p)
                             .text_color(p.traffic.accent)
                             .min_w_0()
                             .truncate(),
@@ -399,8 +399,8 @@ impl JetClash {
                 row()
                     .gap(px(if narrow { 12. } else { 20. }))
                     .my(px(if short { 8. } else { 15. }))
-                    .child(reading(t("下载", "Down"), down, Signal::Download))
-                    .child(reading(t("上传", "Up"), up, Signal::Upload))
+                    .child(reading(t("Down"), down, Signal::Download))
+                    .child(reading(t("Up"), up, Signal::Upload))
                     .when_some(selected, |s, (sample, _)| {
                         s.child(spacer()).child(text(
                             timestamp(sample.timestamp_ms / 1000, "%T"),
@@ -426,7 +426,7 @@ impl JetClash {
                     .mt(px(6.))
                     .justify_between()
                     .children(marks.into_iter().map(|m| text(m, 11., p.muted)))
-                    .child(text(t("现在", "Now"), 11., p.muted)),
+                    .child(text(t("Now"), 11., p.muted)),
             )
     }
 }

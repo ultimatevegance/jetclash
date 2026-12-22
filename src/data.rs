@@ -217,17 +217,17 @@ impl Network {
         for p in self.ports() {
             ensure!(
                 p > 0 && ports.insert(p),
-                "端口无效或重复。 · Invalid or duplicate port."
+                msgid!("Invalid or duplicate port.")
             );
         }
         ensure!(
             jetclash_tun::stack_name(&self.tun_stack).is_some(),
-            "无效的 TUN 协议栈"
+            msgid!("Invalid TUN stack")
         );
         ensure!(
             matches!(
                 self.log_level.as_str(),
-                "silent" | "error" | "warning" | "info" | "debug"
+                "silent" | "error" | "warning" | "info" | "debug" | "trace"
             ),
             "Invalid log level"
         );
@@ -235,15 +235,15 @@ impl Network {
             self.controller_secret.is_empty()
                 || (self.controller_secret.len() >= 12
                     && self.controller_secret.bytes().all(|c| c.is_ascii_graphic())),
-            "控制密钥请使用至少 12 位可见 ASCII 字符 · Use at least 12 visible ASCII characters"
+            msgid!("Use at least 12 visible ASCII characters")
         );
         ensure!(
             self.guard_seconds == 0 || (5..=86400).contains(&self.guard_seconds),
-            "守卫间隔为 0（关闭）或 5–86400 秒"
+            msgid!("Guard interval must be 0 (disabled) or 5–86400 seconds")
         );
         ensure!(
             !self.pac || self.pac_script.contains("FindProxyForURL"),
-            "PAC 缺少 FindProxyForURL"
+            msgid!("PAC script is missing FindProxyForURL")
         );
         ensure!(self.pac_script.len() < 1024 * 1024, "PAC exceeds 1 MiB");
         Ok(())
@@ -354,6 +354,8 @@ pub struct Preferences {
     pub connection_columns: Vec<String>,
     pub connection_compact: bool,
     pub connection_secondary: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connection_widths: BTreeMap<String, u16>,
 }
 
 fn legacy_accent() -> String {
@@ -445,6 +447,7 @@ impl Default for Preferences {
             connection_columns: vec![],
             connection_compact: false,
             connection_secondary: "process".into(),
+            connection_widths: BTreeMap::new(),
         }
     }
 }
@@ -456,7 +459,7 @@ pub fn web_url(s: &str) -> Result<url::Url> {
             && u.username().is_empty()
             && u.password().is_none()
     });
-    parsed.context("请输入有效的 HTTP(S) 地址 · Enter a valid HTTP(S) URL")
+    parsed.context(msgid!("Enter a valid HTTP(S) URL"))
 }
 
 pub fn validate_test_url(value: &str) -> Result<()> {
@@ -474,7 +477,7 @@ pub fn validate_test_url(value: &str) -> Result<()> {
                         .unwrap_or("")
                         .contains('@')
             }),
-        "请输入有效的 HTTP(S) 地址 · Enter a valid HTTP(S) URL"
+        msgid!("Enter a valid HTTP(S) URL")
     );
     web_url(value)?;
     Ok(())
@@ -500,28 +503,34 @@ impl Preferences {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!((1..=6).contains(&self.columns), "代理布局为 1–6 列");
+        ensure!(
+            (1..=6).contains(&self.columns),
+            msgid!("Proxy layout must use 1–6 columns")
+        );
         ensure!(
             self.accent.len() == 6 && self.accent.bytes().all(|b| b.is_ascii_hexdigit()),
-            "无效的颜色值 · Invalid color"
+            msgid!("Invalid color")
         );
-        ensure!(self.glass <= 80, "透明度范围 0–80");
+        ensure!(self.glass <= 80, msgid!("Transparency must be 0–80"));
         ensure!(
             (250..=10_000).contains(&self.live_interval_ms),
-            "刷新间隔范围 250–10000 ms"
+            msgid!("Refresh interval must be 250–10000 ms")
         );
-        ensure!(self.hover_delay <= 10_000, "悬停延迟不能超过 10 秒");
+        ensure!(
+            self.hover_delay <= 10_000,
+            msgid!("Hover delay cannot exceed 10 seconds")
+        );
         ensure!(
             self.log_retention <= 365,
-            "日志保留天数范围 0–365 · Log retention must be 0–365 days"
+            msgid!("Log retention must be 0–365 days")
         );
         ensure!(
             (1..=64).contains(&self.log_max_mib),
-            "单个日志文件大小范围 1–64 MiB · Log file size must be 1–64 MiB"
+            msgid!("Log file size must be 1–64 MiB")
         );
         ensure!(
             (1..=100).contains(&self.log_max_files),
-            "日志文件总数范围 1–100 · Log file count must be 1–100"
+            msgid!("Log file count must be 1–100")
         );
         ensure!(
             self.connection_columns.len() <= 32
@@ -530,18 +539,26 @@ impl Preferences {
             "Invalid connection columns"
         );
         ensure!(
+            self.connection_widths.len() <= 32
+                && self
+                    .connection_widths
+                    .iter()
+                    .all(|(name, &w)| name.len() <= 48 && (60..=800).contains(&w)),
+            "Invalid connection column widths"
+        );
+        ensure!(
             self.hotkeys.len() <= 64 && self.hotkeys.values().all(|s| s.len() <= 150),
             "Invalid shortcut settings"
         );
         ensure!(
             (100..=32_767).contains(&self.timeout_ms),
-            "测速超时范围 100–32767 ms"
+            msgid!("Latency timeout must be 100–32767 ms")
         );
         ensure!(
             self.auto_backup_hours <= 8760
                 && self.auto_delay_minutes <= 43200
                 && self.auto_lite_minutes <= 43200,
-            "无效的计划间隔"
+            msgid!("Invalid schedule interval")
         );
         web_url(&self.test_url)?;
         sites::validate(&self.test_sites)?;
@@ -578,10 +595,7 @@ impl Source {
         if let Some(paused) = self.paused_interval {
             let minutes = minutes.unwrap_or(paused);
             if resume {
-                ensure!(
-                    minutes > 0,
-                    "请输入更新间隔 · Enter a positive update interval"
-                );
+                ensure!(minutes > 0, msgid!("Enter a positive update interval"));
                 self.interval = minutes;
                 self.paused_interval = None;
             } else {
@@ -605,7 +619,7 @@ impl Source {
                     .trusted_redirect_hosts
                     .iter()
                     .all(|host| jetclash_subscription::valid_redirect_host(host)),
-            "最多可填写 16 个完整域名，不含协议、端口或通配符 · Enter up to 16 exact hostnames without schemes, ports or wildcards"
+            msgid!("Enter up to 16 exact hostnames without schemes, ports or wildcards")
         );
         ensure!(
             self.web_page
@@ -623,7 +637,7 @@ impl Source {
                 && self
                     .paused_interval
                     .is_none_or(|n| self.interval == 0 && (1..=525_600).contains(&n)),
-            "无效的订阅更新间隔或超时 · Invalid subscription interval or timeout"
+            msgid!("Invalid subscription interval or timeout")
         );
         Ok(())
     }
@@ -782,11 +796,11 @@ impl Profile {
             !self.name.trim().is_empty()
                 && self.name.chars().count() <= 160
                 && !self.name.contains(char::is_control),
-            "配置名称长度为 1–160 个字符 · Invalid profile name"
+            msgid!("Invalid profile name")
         );
         ensure!(
             !self.yaml.is_empty() && self.yaml.len() as u64 <= MAX_PROFILE,
-            "配置为空或超过 16 MiB · Empty or oversized profile"
+            msgid!("Empty or oversized profile")
         );
         if let Some(s) = &self.source {
             s.validate()?;
@@ -854,46 +868,38 @@ impl State {
         self.profiles
             .iter_mut()
             .find(|p| p.id == id)
-            .context("配置已移除 · Profile no longer exists")
+            .context(msgid!("Profile no longer exists"))
     }
     pub fn profile(&self, id: Uuid) -> Result<&Profile> {
         self.profiles
             .iter()
             .find(|p| p.id == id)
-            .context("配置已移除 · Profile no longer exists")
+            .context(msgid!("Profile no longer exists"))
     }
     pub fn decode(input: &[u8]) -> Result<Self> {
         ensure!(
             input.len() as u64 <= MAX_STATE,
             "Application state exceeds 64 MiB"
         );
-        let mut state: Self = serde_json::from_slice(input).map_err(|e| {
-            anyhow::anyhow!(
-                "状态文件格式错误 · Invalid state file ({}:{})",
-                e.line(),
-                e.column()
-            )
-        })?;
+        let mut state: Self = serde_json::from_slice(input)
+            .map_err(|e| anyhow::anyhow!("Invalid state file ({}:{})", e.line(), e.column()))?;
         state.network.tun_stack.make_ascii_lowercase();
         state.validate()?;
         state.review_dns();
         Ok(state)
     }
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.format == 1,
-            "不支持此版本的状态文件 · Unsupported state version"
-        );
+        ensure!(self.format == 1, msgid!("Unsupported state version"));
         self.network.validate()?;
         self.preferences.validate()?;
         let mut seen = HashSet::new();
         for p in &self.profiles {
-            ensure!(seen.insert(p.id), "重复的配置标识 · Duplicate profile ID");
+            ensure!(seen.insert(p.id), msgid!("Duplicate profile ID"));
             p.validate()?;
         }
         ensure!(
             seen.contains(&self.active),
-            "找不到已选配置 · Missing active profile"
+            msgid!("Missing active profile")
         );
         Ok(())
     }
@@ -902,7 +908,7 @@ impl State {
         let data = serde_json::to_vec(self)?;
         ensure!(
             data.len() as u64 <= MAX_STATE,
-            "配置总大小超过 64 MiB · State exceeds 64 MiB"
+            msgid!("State exceeds 64 MiB")
         );
         Ok(data)
     }
@@ -929,13 +935,10 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 
 pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
     let file = File::open(path)?;
-    ensure!(
-        file.metadata()?.is_file(),
-        "请选择普通文件 · Select a regular file"
-    );
+    ensure!(file.metadata()?.is_file(), msgid!("Select a regular file"));
     let mut bytes = vec![];
     file.take(max + 1).read_to_end(&mut bytes)?;
-    ensure!((bytes.len() as u64) <= max, "文件过大 · File too large");
+    ensure!((bytes.len() as u64) <= max, msgid!("File too large"));
     Ok(bytes)
 }
 
@@ -1032,8 +1035,7 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(root.join("app.lock"))?;
-        lock.try_lock()
-            .context("JetClash 已在运行 · Already running")?;
+        lock.try_lock().context(msgid!("Already running"))?;
         let store = Self {
             root,
             _lock: lock,
@@ -1316,5 +1318,45 @@ mod tests {
         state.active = id;
         assert_eq!(state.active().name, "Local · DIRECT");
         assert_eq!(state.network.http_port, Some(7890));
+    }
+
+    #[test]
+    fn network_validate_accepts_trace_and_rejects_unknown_log_levels() {
+        for level in ["silent", "error", "warning", "info", "debug", "trace"] {
+            let n = Network {
+                log_level: level.into(),
+                ..Default::default()
+            };
+            assert!(n.validate().is_ok(), "level: {level}");
+        }
+        for invalid in ["", "verbose", "warn", "TRACE"] {
+            let n = Network {
+                log_level: invalid.into(),
+                ..Default::default()
+            };
+            assert!(n.validate().is_err(), "level: {invalid}");
+        }
+    }
+
+    #[test]
+    fn connection_widths_default_omit_roundtrip_and_validate_bounds() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.connection_widths.is_empty());
+        let empty_json = serde_json::to_value(&prefs).unwrap();
+        assert!(empty_json.get("connection_widths").is_none());
+
+        prefs.connection_widths.insert("host".into(), 240);
+        prefs.connection_widths.insert("chains".into(), 60);
+        prefs.connection_widths.insert("rule".into(), 800);
+        assert!(prefs.validate().is_ok());
+        let json = serde_json::to_value(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.connection_widths, prefs.connection_widths);
+
+        for invalid_width in [0, 59, 801] {
+            let mut bad = prefs.clone();
+            bad.connection_widths.insert("host".into(), invalid_width);
+            assert!(bad.validate().is_err(), "width: {invalid_width}");
+        }
     }
 }

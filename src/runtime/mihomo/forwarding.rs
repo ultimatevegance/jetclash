@@ -36,7 +36,7 @@ use tokio_rustls::{
 };
 use uuid::Uuid;
 
-const OPEN: &str = "无法打开转发端口。 · Could not open the forwarding port.";
+const OPEN: &str = msgid!("Could not open the forwarding port.");
 const CONNECT: Duration = Duration::from_secs(3);
 const UDP_IDLE: Duration = Duration::from_secs(90);
 const MAX_FLOWS: usize = 256;
@@ -473,17 +473,14 @@ impl Listeners {
             if transport != "udp" {
                 continue;
             }
-            ensure!(
-                desired.insert(port),
-                "端口无效或重复。 · Invalid or duplicate port."
-            );
+            ensure!(desired.insert(port), msgid!("Invalid or duplicate port."));
             if self.udp.contains_key(&port) {
                 continue;
             }
             let socket = match std::net::UdpSocket::bind((LOCAL, port)) {
                 Ok(socket) => socket,
                 Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                    bail!("端口已被占用。 · Port already in use.")
+                    bail!(msgid!("Port already in use."))
                 }
                 Err(_) => bail!(OPEN),
             };

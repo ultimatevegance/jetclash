@@ -6,12 +6,14 @@ use anyhow::{Context, Result, ensure};
 use jetclash_tun::Options;
 use std::net::{IpAddr, SocketAddr};
 
-const SETTINGS: &str = "请恢复 TUN 自动路由、自动出口和默认 DNS 劫持设置。 · Restore automatic TUN routing, automatic interface selection and the default DNS interception settings.";
-const UPLINK: &str = "请清除自定义出口网卡或路由标记后再开启 TUN。 · Clear custom outbound interfaces or routing marks before enabling TUN.";
-const DNS: &str = "请使用独立的 DNS 上游和默认的 Fake IP 网段。 · Use independent upstream DNS servers and the default Fake IP ranges.";
+const SETTINGS: &str = msgid!(
+    "Restore automatic TUN routing, automatic interface selection and the default DNS interception settings."
+);
+const UPLINK: &str =
+    msgid!("Clear custom outbound interfaces or routing marks before enabling TUN.");
+const DNS: &str = msgid!("Use independent upstream DNS servers and the default Fake IP ranges.");
 #[cfg(target_os = "linux")]
-const MTU: &str =
-    "TUN 的 MTU 请留空、填 0 或 1280–9000。 · Leave TUN MTU blank or enter 0 or 1280–9000.";
+const MTU: &str = msgid!("Leave TUN MTU blank or enter 0 or 1280–9000.");
 
 /// Also used by the editor so an unsupported policy never appears to be
 /// active. Preserve the original document, including any inactive siblings.

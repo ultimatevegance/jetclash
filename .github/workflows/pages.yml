@@ -53,8 +53,19 @@ jobs:
           downloads = [set(re.findall(r'https://github.com/ultimatevegance/jetclash/releases/download/[^"<> ]+', page))
                        for page in pages]
           links = downloads[0]
+          forbidden = (
+              '/releases/',
+              'v0.0.1',
+              'v0.1.0',
+              'v1.0.0',
+              'JetClash-macos-',
+              'JetClash-windows-',
+              'JetClash-linux-',
+              'JetClash-engine-sources',
+              'SHA256SUMS.txt',
+          )
           if preview:
-              if any('/releases/' in page or 'v0.0.1' in page for page in pages):
+              if any(token in page for page in pages for token in forbidden):
                   raise SystemExit('A development preview must not advertise a release')
           elif (not all('data-publication="release"' in page for page in pages)
                 or not links or any(found != links for found in downloads)):

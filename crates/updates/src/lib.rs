@@ -1,7 +1,7 @@
 //! User-initiated stable updates. No caller-supplied feeds, paths or executables.
 pub mod app;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -241,11 +241,102 @@ impl Transfer<'_> {
     }
 }
 
-fn fetch(url: &str, asset: bool, transfer: &Transfer<'_>) -> Result<ureq::Body> {
+pub(crate) fn parse_proxy(proxy: Option<&str>) -> Result<Option<ureq::Proxy>> {
+    let Some(raw) = proxy else {
+        return Ok(None);
+    };
+    ensure!(
+        !raw.is_empty()
+            && raw.is_ascii()
+            && !raw.bytes().any(|b| {
+                b.is_ascii_control()
+                    || b.is_ascii_whitespace()
+                    || matches!(b, b'@' | b'?' | b'#' | b'*' | b'\\' | b'%')
+            }),
+        "Invalid update proxy"
+    );
+    let (scheme, rest) = raw
+        .split_once("://")
+        .ok_or_else(|| anyhow!("Invalid update proxy"))?;
+    ensure!(
+        matches!(scheme, "http" | "https") && !rest.contains('/'),
+        "Invalid update proxy"
+    );
+    let (host_part, port_str) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("Invalid update proxy"))?;
+    ensure!(
+        !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit()),
+        "Invalid update proxy"
+    );
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| anyhow!("Invalid update proxy"))?;
+    ensure!(
+        port > 0 && port.to_string() == port_str,
+        "Invalid update proxy"
+    );
+    let parsed = url::Url::parse(raw).map_err(|_| anyhow!("Invalid update proxy"))?;
+    ensure!(
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && parsed.path() == "/"
+            && parsed.port_or_known_default() == Some(port),
+        "Invalid update proxy"
+    );
+    let host = match parsed
+        .host()
+        .ok_or_else(|| anyhow!("Invalid update proxy"))?
+    {
+        url::Host::Ipv4(ip) => {
+            ensure!(host_part == ip.to_string(), "Invalid update proxy");
+            ip.to_string()
+        }
+        url::Host::Ipv6(ip) => {
+            ensure!(
+                host_part.starts_with('[') && host_part.ends_with(']'),
+                "Invalid update proxy"
+            );
+            format!("[{ip}]")
+        }
+        url::Host::Domain(domain) => {
+            ensure!(
+                !domain.is_empty()
+                    && domain.len() <= 253
+                    && !domain.starts_with('.')
+                    && !domain.ends_with('.')
+                    && domain.split('.').all(|label| {
+                        !label.is_empty()
+                            && label.len() <= 63
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    }),
+                "Invalid update proxy"
+            );
+            domain.to_owned()
+        }
+    };
+    let canonical = format!("{scheme}://{host}:{port}");
+    let proxy = ureq::Proxy::new(&canonical).map_err(|_| anyhow!("Invalid update proxy"))?;
+    Ok(Some(proxy))
+}
+
+fn fetch(
+    url: &str,
+    asset: bool,
+    proxy: Option<ureq::Proxy>,
+    transfer: &Transfer<'_>,
+) -> Result<ureq::Body> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
-        .proxy(None)
+        .proxy(proxy)
         .timeout_per_read(Some(Duration::from_secs(10)))
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_resolve(Some(Duration::from_secs(10)))
@@ -261,7 +352,7 @@ fn fetch(url: &str, asset: bool, transfer: &Transfer<'_>) -> Result<ureq::Body> 
             .build()
             .call();
         transfer.remaining()?;
-        response.map_err(|_| anyhow::anyhow!("GitHub release request failed"))
+        response.map_err(|_| anyhow!("GitHub release request failed"))
     };
     let mut response = request(url)?;
     if asset && response.status().as_u16() == 302 {
@@ -279,17 +370,27 @@ fn fetch(url: &str, asset: bool, transfer: &Transfer<'_>) -> Result<ureq::Body> 
     Ok(response.into_body())
 }
 
-fn latest(transfer: &Transfer<'_>) -> Result<Offer> {
-    let body = fetch(LATEST, false, transfer)?;
+fn latest(proxy: Option<&ureq::Proxy>, transfer: &Transfer<'_>) -> Result<Offer> {
+    let body = fetch(LATEST, false, proxy.cloned(), transfer)?;
     parse(&transfer.read(body.into_reader(), 4 << 20, &mut |_, _| {})?)
 }
 
 /// Blocking, for a user-requested task on the network pool.
 pub fn check() -> Result<Offer> {
-    latest(&Transfer {
-        deadline: Instant::now() + Duration::from_secs(20),
-        cancelled: &|| false,
-    })
+    check_via(None)
+}
+
+/// Blocking, for a user-requested task on the network pool.
+/// Routes requests through the validated HTTP/HTTPS proxy when provided.
+pub fn check_via(proxy: Option<&str>) -> Result<Offer> {
+    let proxy = parse_proxy(proxy)?;
+    latest(
+        proxy.as_ref(),
+        &Transfer {
+            deadline: Instant::now() + Duration::from_secs(20),
+            cancelled: &|| false,
+        },
+    )
 }
 /// Recheck the exact offer after confirmation, before fetching the archive.
 pub fn download(offer: &Offer) -> Result<Prepared> {
@@ -304,15 +405,29 @@ pub fn download_with_progress(
     cancelled: &dyn Fn() -> bool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Prepared> {
+    download_with_progress_via(offer, None, cancelled, on_progress)
+}
+
+/// Blocking. Reports compressed bytes received and the confirmed archive size.
+/// The final (size, size) follows SHA-256 verification, before unpacking.
+/// Cancellation is cooperative, so an in-flight blocking operation may finish first.
+/// Routes requests through the validated HTTP/HTTPS proxy when provided.
+pub fn download_with_progress_via(
+    offer: &Offer,
+    proxy: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<Prepared> {
+    let proxy = parse_proxy(proxy)?;
     let transfer = Transfer {
         deadline: Instant::now() + Duration::from_secs(120),
         cancelled,
     };
     ensure!(
-        &latest(&transfer)? == offer && offer.newer_than(BUNDLED)?,
+        &latest(proxy.as_ref(), &transfer)? == offer && offer.newer_than(BUNDLED)?,
         "Check for stable updates again"
     );
-    let body = fetch(&offer.url, true, &transfer)?;
+    let body = fetch(&offer.url, true, proxy, &transfer)?;
     prepare(offer, body.into_reader(), &transfer, on_progress)
 }
 
@@ -582,5 +697,64 @@ mod tests {
         let mut input = &b"test"[..];
         assert!(transfer.read(&mut input, 5, &mut |_, _| panic!()).is_err());
         assert_eq!(input, b"test");
+    }
+
+    #[test]
+    fn proxy_validation_allows_only_clean_http_or_https_endpoints() {
+        assert!(parse_proxy(None).unwrap().is_none());
+        for valid in [
+            "http://127.0.0.1:7890",
+            "http://192.168.1.10:8080",
+            "http://[::1]:7890",
+            "http://[0:0:0:0:0:0:0:1]:7890",
+            "http://localhost:7890",
+            "http://proxy.internal:80",
+            "https://proxy.example.com:443",
+            "https://my-proxy.local:8443",
+        ] {
+            assert!(parse_proxy(Some(valid)).unwrap().is_some(), "{valid}");
+        }
+        for invalid in [
+            "",
+            "127.0.0.1:7890",
+            "http://127.0.0.1",
+            "http://127.0.0.1:",
+            "http://:7890",
+            "http://[::1]",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:080",
+            "http://127.0.0.1:65536",
+            "http://0177.0.0.1:7890",
+            "http://127.1:7890",
+            "HTTP://127.0.0.1:7890",
+            "socks5://127.0.0.1:7890",
+            "socks4://127.0.0.1:7890",
+            "socks5h://127.0.0.1:7890",
+            "ftp://127.0.0.1:21",
+            "http://user:pass@127.0.0.1:7890",
+            "http://user@127.0.0.1:7890",
+            "http://@127.0.0.1:7890",
+            "http://127.0.0.1:7890/",
+            "http://127.0.0.1:7890/path",
+            "http://127.0.0.1:7890?a=1",
+            "http://127.0.0.1:7890#frag",
+            "http://127.0.0.1:7890\n",
+            "http://127.0.0.1:7890\r\n",
+            "http:// 127.0.0.1:7890",
+            " http://127.0.0.1:7890",
+            "http://*:7890",
+            "http://*.example.com:7890",
+            "http://bad_host:7890",
+            "http://-bad:7890",
+            "http://bad.:7890",
+            "http://127.0.0.1:7890%2f",
+            "http://127.0.0.1:7890\\",
+        ] {
+            let err = parse_proxy(Some(invalid)).unwrap_err();
+            assert!(
+                !err.to_string().contains("user") && !err.to_string().contains("pass"),
+                "{invalid}: {err}"
+            );
+        }
     }
 }

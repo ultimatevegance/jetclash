@@ -6,13 +6,14 @@
 //! Windows targets WinINet's current-user LAN connection. It leaves WinHTTP
 //! and VPN profiles alone and refuses auto-detection or machine-wide policy.
 //! GNOME needs a running desktop bus, /usr/bin/python3, PyGObject and the
-//! standard desktop schemas. It restores effective values; previously inherited
-//! defaults may become explicit. Neither desktop API supports compare-and-swap:
-//! settings are checked immediately before a grouped write and again after.
-//! Both have a global mode switch, so a competing active server relinquishes
-//! the whole configuration. Review remaining endpoints manually in that case.
-//! Calls are synchronous and macOS may request authorization. Always try
-//! `disable` before stopping the listener; Drop cannot report a failed restore.
+//! standard desktop schemas. KDE Plasma 5/6 uses `kreadconfig`/`kwriteconfig`
+//! and `dbus-send` against `kioslaverc`. Both restore effective values;
+//! previously inherited defaults may become explicit. Neither desktop API
+//! supports compare-and-swap: settings are checked immediately before writing
+//! and again after. All have a global mode switch, so a competing active server
+//! relinquishes the whole configuration. Review remaining endpoints manually in
+//! that case. Calls are synchronous and macOS may request authorization. Always
+//! try `disable` before stopping the listener; Drop cannot report a failed restore.
 
 use anyhow::Result;
 use std::{borrow::Cow, path::Path};
@@ -38,15 +39,101 @@ mod desktop;
 #[cfg(any(target_os = "macos", test))]
 #[path = "system_proxy/engine.rs"]
 mod engine;
+#[cfg(target_os = "linux")]
+#[path = "system_proxy/gnome.rs"]
+mod gnome;
+#[cfg(any(target_os = "linux", test))]
+#[path = "system_proxy/kde.rs"]
+mod kde;
 #[cfg(target_os = "macos")]
 #[path = "system_proxy/macos.rs"]
 mod macos;
 #[cfg(windows)]
 #[path = "system_proxy/windows.rs"]
 mod platform;
+#[path = "system_proxy/uwp.rs"]
+pub mod uwp;
 #[cfg(target_os = "linux")]
-#[path = "system_proxy/gnome.rs"]
-mod platform;
+mod platform {
+    use super::{
+        ProxyStatus,
+        desktop::{Backend, Platform, State},
+        gnome, kde,
+    };
+    use anyhow::{Result, bail};
+
+    pub(super) enum Preferences {
+        Gnome(gnome::Preferences),
+        Kde(kde::Preferences),
+        Unsupported,
+    }
+
+    pub(super) fn preferences() -> Preferences {
+        if gnome::supported() {
+            Preferences::Gnome(gnome::Preferences)
+        } else if kde::supported() {
+            Preferences::Kde(kde::Preferences)
+        } else {
+            Preferences::Unsupported
+        }
+    }
+
+    pub(super) fn supported() -> bool {
+        gnome::supported() || kde::supported()
+    }
+
+    pub(super) fn default_bypass() -> &'static str {
+        if !gnome::supported() && kde::supported() {
+            Platform::Kde.defaults()
+        } else {
+            Platform::Gnome.defaults()
+        }
+    }
+
+    pub(super) fn inspect() -> Result<ProxyStatus> {
+        if gnome::supported() {
+            gnome::inspect()
+        } else if kde::supported() {
+            kde::inspect()
+        } else {
+            bail!("System proxy requires a supported desktop environment (GNOME or KDE Plasma)")
+        }
+    }
+
+    impl Backend for Preferences {
+        fn platform(&self) -> Platform {
+            match self {
+                Self::Gnome(backend) => backend.platform(),
+                Self::Kde(backend) => backend.platform(),
+                Self::Unsupported => Platform::Gnome,
+            }
+        }
+
+        fn read(&self, pac: bool) -> Result<State> {
+            match self {
+                Self::Gnome(backend) => backend.read(pac),
+                Self::Kde(backend) => backend.read(pac),
+                Self::Unsupported => {
+                    bail!(
+                        "System proxy requires a supported desktop environment (GNOME or KDE Plasma)"
+                    )
+                }
+            }
+        }
+
+        fn replace(&self, expected: &State, desired: &State) -> Result<()> {
+            match self {
+                Self::Gnome(backend) => backend.replace(expected, desired),
+                Self::Kde(backend) => backend.replace(expected, desired),
+                Self::Unsupported => {
+                    bail!(
+                        "System proxy requires a supported desktop environment (GNOME or KDE Plasma)"
+                    )
+                }
+            }
+        }
+    }
+}
 
 /// Keep user input portable. Only the effective manual settings, never the
 /// saved custom list, contain defaults for this computer's platform.
@@ -56,7 +143,7 @@ pub(crate) fn manual_bypass(custom: &str, include_defaults: bool) -> Cow<'_, str
     #[cfg(windows)]
     let defaults = desktop::Platform::Windows.defaults();
     #[cfg(target_os = "linux")]
-    let defaults = desktop::Platform::Gnome.defaults();
+    let defaults = platform::default_bypass();
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     let defaults = "";
     combine_bypass(custom, include_defaults, defaults)
@@ -190,7 +277,7 @@ impl SystemProxy {
     /// Read-only, non-interactive snapshot. Does not open the recovery file,
     /// obtain authorization, run a PAC script, or test network connectivity.
     /// Treat errors as unknown status, never as "proxy off". Run off the UI
-    /// thread, especially on GNOME where inspection starts a local helper.
+    /// thread, especially on Linux where inspection starts local helpers.
     pub fn inspect() -> Result<ProxyStatus> {
         #[cfg(target_os = "macos")]
         return macos::inspect();
@@ -207,13 +294,16 @@ impl SystemProxy {
         Self {
             #[cfg(target_os = "macos")]
             inner: engine::Controller::new(root, macos::Preferences),
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(windows)]
             inner: desktop::Controller::new(root, platform::Preferences),
+            #[cfg(target_os = "linux")]
+            inner: desktop::Controller::new(root, platform::preferences()),
         }
     }
 
-    /// Backend availability only. Linux checks desktop environment and Python
-    /// path; GIO bindings, schemas and write access are checked on use.
+    /// Backend availability only. On Linux, checks the desktop environment,
+    /// session bus, and backend helper binaries; schemas and write access are
+    /// checked on use.
     pub fn supported() -> bool {
         #[cfg(any(windows, target_os = "linux"))]
         return platform::supported();
@@ -304,6 +394,7 @@ mod status_tests {
         for defaults in [
             engine::DEFAULT_BYPASS,
             desktop::Platform::Gnome.defaults(),
+            desktop::Platform::Kde.defaults(),
             desktop::Platform::Windows.defaults(),
         ] {
             let list = combine_bypass(&old.bypass, old.use_default_bypass, defaults);

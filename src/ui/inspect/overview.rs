@@ -17,10 +17,10 @@ impl Dimension {
 
     fn label(self) -> &'static str {
         match self {
-            Self::App => t("应用", "App"),
-            Self::Host => t("目标主机", "Destination host"),
-            Self::Rule => t("规则", "Rule"),
-            Self::Chain => t("代理链", "Chain"),
+            Self::App => t("App"),
+            Self::Host => t("Destination host"),
+            Self::Rule => t("Rule"),
+            Self::Chain => t("Chain"),
         }
     }
 }
@@ -254,7 +254,7 @@ impl Overview {
             .child(
                 action(
                     "back-connection-overview",
-                    t("返回", "Back"),
+                    t("Back"),
                     Some(if i18n::rtl() { Icon::Right } else { Icon::Left }),
                     false,
                     p,
@@ -263,7 +263,7 @@ impl Overview {
                 .on_click(cx.listener(|app, _, w, cx| app.close_connection_overview(w, cx))),
             )
             .child(
-                headline(t("连接概况", "Connection overview"), p)
+                headline(t("Connection overview"), p)
                     .min_w_0()
                     .flex_1()
                     .truncate()
@@ -273,7 +273,7 @@ impl Overview {
                 s.child(
                     action(
                         "copy-redacted-report",
-                        t("复制脱敏报告", "Copy redacted report"),
+                        t("Copy redacted report"),
                         Some(Icon::Copy),
                         true,
                         p,
@@ -295,16 +295,15 @@ impl Overview {
                 }
             }))
             .child(bar)
-            .child(text(t("仅统计打开时的全部活动连接，并非所有请求。短连接可能缺失。",
-                "Snapshot of all active connections when opened. It does not cover every request and may miss short connections."), 12., p.dim)
+            .child(text(t("Snapshot of all active connections when opened. It does not cover every request and may miss short connections."), 12., p.dim)
                 .when(i18n::rtl(), |s| s.text_right()));
         let Some(snapshot) = &self.snapshot else {
-            return page.child(text(t("正在统计…", "Calculating…"), 14., p.dim));
+            return page.child(text(t("Calculating…"), 14., p.dim));
         };
         let total = snapshot.counts.total;
         let stats = toolbar()
             .child(badge(
-                format!("{}  {}", t("活动连接", "Active connections"), total.count),
+                format!("{}  {}", t("Active connections"), total.count),
                 p.blue,
                 p,
             ))
@@ -341,12 +340,8 @@ impl Overview {
                     .when(i18n::rtl(), |s| s.text_right()),
             )
             .children(
-                [
-                    t("连接数", "Count"),
-                    t("已上传", "Sent"),
-                    t("已下载", "Received"),
-                ]
-                .map(|label| cell(label, 86., p).text_right()),
+                [t("Count"), t("Sent"), t("Received")]
+                    .map(|label| cell(label, 86., p).text_right()),
             );
         let dim = self.dimension;
         let snapshot = Arc::clone(snapshot);
@@ -364,7 +359,7 @@ impl Overview {
             sheet(p)
                 .child(head)
                 .when(total.count == 0, |s| {
-                    s.child(text(t("暂无活动连接", "No active connections"), 14., p.dim).p(px(16.)))
+                    s.child(text(t("No active connections"), 14., p.dim).p(px(16.)))
                 })
                 .child(list),
         )
@@ -373,7 +368,7 @@ impl Overview {
 
 fn group_row(i: usize, group: &Group, p: Palette) -> Div {
     let label: SharedString = if group.label.is_empty() {
-        t("未知", "Unknown").into()
+        t("Unknown").into()
     } else {
         group.label.clone().into()
     };

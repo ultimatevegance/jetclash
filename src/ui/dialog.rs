@@ -151,7 +151,7 @@ impl Values {
             .trim()
             .parse()
             .ok()
-            .with_context(|| format!("{}: {key}", t("数值无效", "Invalid number")))
+            .with_context(|| format!("{}: {key}", t("Invalid number")))
     }
     pub fn lines(&self, key: Label) -> Vec<String> {
         self.get(key)
@@ -188,7 +188,7 @@ impl Form {
         Self {
             title: title.into(),
             icon,
-            button: t("保存", "Save"),
+            button: t("Save"),
             caption: String::new(),
             fields: vec![],
             advanced: None,
@@ -517,10 +517,10 @@ impl Dialog {
             // A submitted offer has been consumed. A retry always obtains
             // fresh metadata and asks again before another download.
             *confirmation.command = Command::Probe(Probe::CoreRelease);
-            self.title = t("检查 Mihomo 稳定版", "Check for a stable Mihomo release").into();
+            self.title = t("Check for a stable Mihomo release").into();
             self.caption.clear();
             self.icon = Icon::Download;
-            self.button = t("检查更新", "Check for Updates");
+            self.button = t("Check for Updates");
         }
     }
 
@@ -599,15 +599,7 @@ impl JetClash {
     }
 
     fn decline_dialog(&mut self, cx: &mut Context<Self>) {
-        self.notify(
-            t(
-                "请关闭当前对话框后重试。",
-                "Close this dialog and try again.",
-            )
-            .into(),
-            false,
-            cx,
-        );
+        self.notify(t("Close this dialog and try again.").into(), false, cx);
     }
 
     pub(super) fn dialog_state_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -676,11 +668,7 @@ impl JetClash {
         if stale {
             self.close_dialog(w, cx);
             self.notify(
-                t(
-                    "状态已变更，请重新打开。",
-                    "The selection or settings changed. Reopen the dialog.",
-                )
-                .into(),
+                t("The selection or settings changed. Reopen the dialog.").into(),
                 true,
                 cx,
             );
@@ -691,6 +679,7 @@ impl JetClash {
         if self.chain_editor.is_some()
             || self.share.is_some()
             || self.structured_editor.is_some()
+            || self.uwp.is_some()
             || self
                 .dialog
                 .as_ref()
@@ -814,31 +803,23 @@ impl JetClash {
         cx: &mut Context<Self>,
     ) {
         if self.suspended || (!w.is_visible() && !driven()) {
-            return self.notify(
-                t(
-                    "请在窗口中重新发起确认。",
-                    "Reopen the window and try again.",
-                )
-                .into(),
-                false,
-                cx,
-            );
+            return self.notify(t("Reopen the window and try again.").into(), false, cx);
         }
         let label = match &cmd {
-            Command::Tun { enabled: true, .. } => t("开启 TUN", "Enable TUN"),
+            Command::Tun { enabled: true, .. } => t("Enable TUN"),
             Command::Tun { enabled: false, .. } => tun::retry_label(),
             Command::Forwards(snapshot, forwards) => {
                 let before = &snapshot.network.forwards;
                 if forwards.len() < before.len() {
-                    t("删除", "Delete")
+                    t("Delete")
                 } else if forwards
                     .iter()
                     .zip(before)
                     .any(|(new, old)| new.enabled && !old.enabled)
                 {
-                    t("启用", "Enable")
+                    t("Enable")
                 } else {
-                    t("暂停", "Pause")
+                    t("Pause")
                 }
             }
             Command::Delete(_)
@@ -846,15 +827,15 @@ impl JetClash {
             | Command::Backup {
                 action: Backup::Delete(_),
                 ..
-            } => t("删除", "Delete"),
-            Command::Restore(_) => t("恢复备份", "Restore"),
-            Command::InstallCore { .. } => t("下载并安装", "Download and install"),
-            Command::RollbackCore(_) => t("回滚", "Roll back"),
-            Command::ResetCore(_) => t("恢复内置内核", "Restore bundled core"),
-            Command::Close(_) => t("关闭连接", "Close connections"),
-            Command::ApplyImpact(_) => t("应用", "Apply"),
-            Command::UndoImpact(_) => t("撤销本次变更", "Undo this change"),
-            _ => t("确认", "Confirm"),
+            } => t("Delete"),
+            Command::Restore(_) => t("backup::Restore"),
+            Command::InstallCore { .. } => t("Download and install"),
+            Command::RollbackCore(_) => t("Roll back"),
+            Command::ResetCore(_) => t("Restore bundled core"),
+            Command::Close(_) => t("Close connections"),
+            Command::ApplyImpact(_) => t("Apply"),
+            Command::UndoImpact(_) => t("Undo this change"),
+            _ => t("Confirm"),
         };
         self.open_dialog(
             Dialog::simple(
@@ -924,7 +905,7 @@ impl JetClash {
             Dialog::simple(
                 title,
                 String::new(),
-                t("复制", "Copy"),
+                t("Copy"),
                 Icon::File,
                 Purpose::Inspect(input),
             ),
@@ -938,9 +919,9 @@ impl JetClash {
         };
         self.open_dialog(
             Dialog::simple(
-                t("服务商网站", "Provider website").into(),
+                t("Provider website").into(),
                 target.origin().ascii_serialization(),
-                t("在浏览器中打开", "Open in browser"),
+                t("Open in browser"),
                 Icon::External,
                 Purpose::Website {
                     profile,
@@ -963,30 +944,22 @@ impl JetClash {
         }
         let (title, caption, button) = if let Some(script) = &candidate {
             (
-                t(
-                    "允许此脚本在启动时运行？",
-                    "Allow this script to run on launch?",
-                ),
+                t("Allow this script to run on launch?"),
                 format!(
                     "{}\n\n{}\n\nSHA-256\n{}",
                     t(
-                        "从下次启动起，脚本将以你的账户权限运行，最长 30 秒。请先检查脚本内容，文件更改后需重新授权。",
                         "Starting next launch, this script will run with your account permissions for up to 30 seconds. Review the script first. Changes require new permission."
                     ),
                     script.path.display(),
                     script.digest
                 ),
-                t("允许运行", "Allow script"),
+                t("Allow script"),
             )
         } else if self.script.can_revoke() {
             (
-                t("撤销脚本授权？", "Revoke script permission?"),
-                t(
-                    "JetClash 将停止在启动时运行此脚本，原文件会保留。",
-                    "JetClash will stop running the script at launch. The file will be kept.",
-                )
-                .into(),
-                t("撤销授权", "Revoke permission"),
+                t("Revoke script permission?"),
+                t("JetClash will stop running the script at launch. The file will be kept.").into(),
+                t("Revoke permission"),
             )
         } else {
             return;
@@ -1012,9 +985,9 @@ impl JetClash {
         }
         self.open_dialog(
             Dialog::simple(
-                t("关于 JetClash", "About JetClash").into(),
+                t("About JetClash").into(),
                 String::new(),
-                t("完成", "Done"),
+                t("Done"),
                 Icon::Info,
                 Purpose::About,
             ),
@@ -1096,14 +1069,14 @@ impl JetClash {
     ) {
         let (title, placeholder, current_group, order) = match &items {
             QuickItems::Groups(rows) => (
-                t("选择代理组", "Choose proxy group"),
-                t("搜索代理组或当前节点…", "Find a group or current proxy…"),
+                t("Choose proxy group"),
+                t("Find a group or current proxy…"),
                 self.route().map(|g| g.name.clone()).unwrap_or_default(),
                 (0..rows.len()).collect(),
             ),
             QuickItems::Proxies(group) => (
-                t("切换节点", "Switch proxy"),
-                t("输入节点名或协议…", "Filter by proxy name or protocol…"),
+                t("Switch proxy"),
+                t("Filter by proxy name or protocol…"),
                 group.name.clone(),
                 quick_order(
                     group,
@@ -1302,11 +1275,7 @@ impl JetClash {
                 d.retry_source = None;
             }
             self.notify(
-                t(
-                    "订阅地址已更改，请重新导入。",
-                    "The URL changed. Import the profile again.",
-                )
-                .into(),
+                t("The URL changed. Import the profile again.").into(),
                 true,
                 cx,
             );
@@ -1550,18 +1519,18 @@ impl JetClash {
                         .text_size(px(14.))
                         .readonly(d.ticket.is_some())
                         .aria_label(if groups {
-                            t("查找代理组", "Find a group")
+                            t("Find a group")
                         } else {
-                            t("快速查找", "Find a proxy")
+                            t("Find a proxy")
                         })
                         .appearance(false),
                 ),
         );
         if !groups {
             let sorts = [
-                (QuickSort::Original, t("默认", "Default")),
-                (QuickSort::Name, t("名称", "Name")),
-                (QuickSort::Latency, t("延迟", "Latency")),
+                (QuickSort::Original, t("Default")),
+                (QuickSort::Name, t("Name")),
+                (QuickSort::Latency, t("Latency")),
             ];
             list = list.child(
                 segments(p)
@@ -1582,11 +1551,11 @@ impl JetClash {
             return list.child(empty(
                 Icon::Search,
                 if groups {
-                    t("没有匹配的代理组", "No matching groups")
+                    t("dialog::No matching groups")
                 } else {
-                    t("没有匹配的节点", "No matching proxies")
+                    t("No matching proxies")
                 },
-                t("换个关键词试试", "Try another search."),
+                t("Try another search."),
                 p,
             ));
         }
@@ -1838,7 +1807,7 @@ impl JetClash {
                     }
                     if d.advanced == Some(i) {
                         body = body.child(
-                            p.hit("advanced", t("高级选项", "Advanced options"))
+                            p.hit("advanced", t("Advanced options"))
                                 .gap(px(8.))
                                 .h(px(36.))
                                 .flex_shrink_0()
@@ -1848,7 +1817,7 @@ impl JetClash {
                                     12.,
                                     p.blue,
                                 ))
-                                .child(strong(t("高级选项", "Advanced options"), 14., p.blue))
+                                .child(strong(t("Advanced options"), 14., p.blue))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     if let Some(d) = app.active_dialog(id) {
                                         d.expanded = !d.expanded;
@@ -1888,7 +1857,7 @@ impl JetClash {
                 .child(
                     action(
                         "retry-import",
-                        t("仅本次通过 Mihomo 重试", "Retry once via Mihomo"),
+                        t("Retry once via Mihomo"),
                         Some(Icon::Refresh),
                         false,
                         p,
@@ -1898,11 +1867,7 @@ impl JetClash {
                 .child(spacer());
         }
         if (!busy || can_cancel) && !matches!(d.purpose, Purpose::About) {
-            let cancel = if info {
-                t("关闭", "Close")
-            } else {
-                t("取消", "Cancel")
-            };
+            let cancel = if info { t("Close") } else { t("Cancel") };
             let mut button = action("cancel", cancel, None, false, p);
             if let Purpose::Confirm(Confirmation { cancel, .. })
             | Purpose::Website { cancel, .. }
@@ -1919,12 +1884,12 @@ impl JetClash {
             })));
         }
         let label = match installation {
-            Some(InstallPhase::Checking) => t("检查中…", "Checking…"),
-            Some(InstallPhase::Downloading { .. }) => t("下载中…", "Downloading…"),
-            Some(InstallPhase::Verifying) => t("校验中…", "Verifying…"),
-            Some(InstallPhase::Switching) => t("切换内核中…", "Switching core…"),
-            Some(InstallPhase::Cancelled) => t("已取消", "Cancelled"),
-            None if busy => t("处理中…", "Applying…"),
+            Some(InstallPhase::Checking) => t("Checking…"),
+            Some(InstallPhase::Downloading { .. }) => t("Downloading…"),
+            Some(InstallPhase::Verifying) => t("Verifying…"),
+            Some(InstallPhase::Switching) => t("Switching core…"),
+            Some(InstallPhase::Cancelled) => t("status::Cancelled"),
+            None if busy => t("Applying…"),
             None => d.button,
         };
         let submit = if matches!(&d.purpose, Purpose::Confirm(c) if c.destructive()) {
@@ -1954,19 +1919,13 @@ impl JetClash {
                     .child(spacer())
                     .when(!busy, |s| {
                         s.child(
-                            tool(
-                                "dismiss-dialog",
-                                t("关闭对话框", "Close dialog"),
-                                Icon::X,
-                                p,
-                            )
-                            .on_click(cx.listener(
-                                move |app, _, w, cx| {
+                            tool("dismiss-dialog", t("Close dialog"), Icon::X, p).on_click(
+                                cx.listener(move |app, _, w, cx| {
                                     if app.active_dialog(id).is_some() {
                                         app.close_dialog(w, cx);
                                     }
-                                },
-                            )),
+                                }),
+                            ),
                         )
                     }),
             )

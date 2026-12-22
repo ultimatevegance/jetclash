@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    # No tag builds until a new release passes the TUN lifecycle checks.
+    tags: [v1.0.0]
   # Only "assemble" and "candidate" retain manual builds for seven days.
   workflow_dispatch:
     inputs:

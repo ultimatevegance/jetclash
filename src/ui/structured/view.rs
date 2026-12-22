@@ -2,20 +2,20 @@ use super::*;
 
 fn label(key: &'static str) -> &'static str {
     match key {
-        "name" => t("名称", "Name"),
-        "type" => t("类型", "Type"),
-        "server" => t("服务器", "Server"),
-        "port" => t("端口", "Port"),
-        "username" => t("用户名", "Username"),
-        "password" => t("密码", "Password"),
-        "cipher" => t("加密方式", "Cipher"),
-        "payload" => t("匹配条件", "Condition"),
-        "target" => t("策略", "Policy"),
-        "option" => t("选项", "Option"),
-        "proxies" => t("成员 · 每行一个", "Members · one per line"),
-        "use" => t("提供者 · 每行一个", "Providers · one per line"),
-        "interval" => t("间隔（秒）", "Interval (s)"),
-        "url" => t("测试地址", "Test URL"),
+        "name" => t("Name"),
+        "type" => t("Type"),
+        "server" => t("Server"),
+        "port" => t("Port"),
+        "username" => t("Username"),
+        "password" => t("Password"),
+        "cipher" => t("Cipher"),
+        "payload" => t("Condition"),
+        "target" => t("Policy"),
+        "option" => t("Option"),
+        "proxies" => t("Members · one per line"),
+        "use" => t("Providers · one per line"),
+        "interval" => t("Interval (s)"),
+        "url" => t("Test URL"),
         "uuid" => "UUID",
         _ => key,
     }
@@ -29,7 +29,7 @@ impl Editor {
                 .child(icon(Icon::Search, 16., p.dim))
                 .child(
                     Input::new(&self.search)
-                        .aria_label(t("搜索条目", "Search entries"))
+                        .aria_label(t("Search entries"))
                         .appearance(false)
                         .readonly(self.busy())
                         .text_size(px(14.)),
@@ -39,9 +39,9 @@ impl Editor {
             return left.child(
                 text(
                     if self.working {
-                        t("处理中…", "Processing…")
+                        t("Processing…")
                     } else {
-                        t("没有匹配的条目。", "No matching entries.")
+                        t("No matching entries.")
                     },
                     14.,
                     p.dim,
@@ -108,19 +108,14 @@ impl Editor {
     fn details(&self, h: f32, p: Palette, cx: &Context<JetClash>) -> Div {
         let right = col().min_w_0().gap(px(8.));
         let (Some(draft), Some(doc)) = (&self.draft, &self.document) else {
-            return right
-                .child(strong(t("条目详情", "Entry details"), 14., p.ink))
-                .child(
-                    text(
-                        t(
-                            "选择左侧条目或添加新条目。未显示的高级选项将保留。",
-                            "Select an entry or add one. Hidden advanced options are preserved.",
-                        ),
-                        14.,
-                        p.dim,
-                    )
-                    .whitespace_normal(),
-                );
+            return right.child(strong(t("Entry details"), 14., p.ink)).child(
+                text(
+                    t("Select an entry or add one. Hidden advanced options are preserved."),
+                    14.,
+                    p.dim,
+                )
+                .whitespace_normal(),
+            );
         };
         let mut header = row()
             .gap(px(8.))
@@ -128,7 +123,7 @@ impl Editor {
             .child(
                 strong(
                     draft.index.map_or_else(
-                        || t("添加条目", "Add entry").to_owned(),
+                        || t("Add entry").to_owned(),
                         |i| format!("{} · {}", self.section.title(), i + 1),
                     ),
                     14.,
@@ -142,19 +137,19 @@ impl Editor {
             for (id, title, glyph, change) in [
                 (
                     "structured-up",
-                    t("上移", "Move up"),
+                    t("Move up"),
                     Icon::ArrowUp,
                     i.checked_sub(1).map(Change::Move),
                 ),
                 (
                     "structured-down",
-                    t("下移", "Move down"),
+                    t("Move down"),
                     Icon::ArrowDown,
                     (i + 1 < doc.items(self.section).len()).then_some(Change::Move(i + 1)),
                 ),
                 (
                     "structured-remove",
-                    t("删除", "Delete"),
+                    t("Delete"),
                     Icon::Trash,
                     Some(Change::Delete),
                 ),
@@ -178,18 +173,11 @@ impl Editor {
             .gap(px(12.))
             .pr(px(8.));
         let hint = match self.section {
-            Section::Rules => t(
-                "MATCH 留空条件；IP 规则可填 no-resolve。",
-                "Leave the condition blank for MATCH. IP rules accept no-resolve.",
-            ),
-            Section::Nodes => t(
-                "例如 socks5、ss、trojan。保留未显示的协议参数。",
-                "Examples: socks5, ss, trojan. Hidden protocol options are preserved.",
-            ),
-            Section::Groups => t(
-                "例如 select、url-test、fallback。成员按行排序。",
-                "Examples: select, url-test, fallback. Line order sets priority.",
-            ),
+            Section::Rules => t("Leave the condition blank for MATCH. IP rules accept no-resolve."),
+            Section::Nodes => {
+                t("Examples: socks5, ss, trojan. Hidden protocol options are preserved.")
+            }
+            Section::Groups => t("Examples: select, url-test, fallback. Line order sets priority."),
         };
         form = form.child(
             text(hint, 12., p.dim)
@@ -240,15 +228,13 @@ impl Editor {
                 .flex_wrap()
                 .min_h(px(36.))
                 .justify_end()
-                .child(
-                    link("structured-discard", t("取消编辑", "Discard edit"), p).on_click(
-                        cx.listener(|app, _, w, cx| app.structured_change(Change::Discard, w, cx)),
-                    ),
-                )
+                .child(link("structured-discard", t("Discard edit"), p).on_click(
+                    cx.listener(|app, _, w, cx| app.structured_change(Change::Discard, w, cx)),
+                ))
                 .child(
                     action(
                         "structured-apply",
-                        t("应用条目", "Apply entry"),
+                        t("Apply entry"),
                         Some(Icon::Check),
                         false,
                         p,
@@ -307,29 +293,18 @@ impl JetClash {
         }
         let disabled = d.busy() || stale || d.document.is_none() || (!d.dirty && d.draft.is_none());
         let status = if d.busy() {
-            t("处理中…", "Processing…")
+            t("Processing…")
         } else if stale {
-            t(
-                "配置已变更，请重新打开。",
-                "Profile changed. Reopen the editor.",
-            )
+            t("Profile changed. Reopen the editor.")
         } else if let Some(error) = d.error {
             error
         } else if d.dirty {
-            t(
-                "有未保存的更改。重命名后请检查引用。",
-                "Unsaved changes. Check references after renaming.",
-            )
+            t("Unsaved changes. Check references after renaming.")
         } else {
-            t(
-                "保存将重新排版 YAML，并移除注释。",
-                "Saving reformats YAML and removes comments.",
-            )
+            t("Saving reformats YAML and removes comments.")
         };
-        let warning = t(
-            "订阅更新会覆盖本地修改。长期修改请使用配置增强。",
-            "Subscription updates overwrite local changes. Use enhancements for lasting edits.",
-        );
+        let warning =
+            t("Subscription updates overwrite local changes. Use enhancements for lasting edits.");
         let body = col()
             .id("structured-body")
             .min_h_0()
@@ -343,16 +318,11 @@ impl JetClash {
                     .child(tabs)
                     .child(spacer())
                     .child(
-                        action(
-                            "structured-add",
-                            t("添加", "Add"),
-                            Some(Icon::Plus),
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|app, _, w, cx| {
-                            app.structured_change(Change::Select(None), w, cx)
-                        })),
+                        action("structured-add", t("Add"), Some(Icon::Plus), false, p).on_click(
+                            cx.listener(|app, _, w, cx| {
+                                app.structured_change(Change::Select(None), w, cx)
+                            }),
+                        ),
                     ),
             )
             .child(modal.panes(
@@ -378,7 +348,7 @@ impl JetClash {
             .frame()
             .child(
                 modal
-                    .header(Icon::List, t("结构化编辑", "Profile editor"), false)
+                    .header(Icon::List, t("Profile editor"), false)
                     .child(
                         text(profiles::display_name(&d.original), 12., p.dim)
                             .line_height(px(16.))
@@ -387,7 +357,7 @@ impl JetClash {
                             .truncate(),
                     )
                     .child(
-                        tool("structured-close", t("关闭", "Close"), Icon::X, p)
+                        tool("structured-close", t("Close"), Icon::X, p)
                             .on_click(cx.listener(|app, _, w, cx| app.close_structured(w, cx))),
                     ),
             )
@@ -415,23 +385,17 @@ impl JetClash {
                         .whitespace_normal(),
                     )
                     .child(
-                        action("structured-cancel", t("取消", "Cancel"), None, false, p)
+                        action("structured-cancel", t("Cancel"), None, false, p)
                             .on_click(cx.listener(|app, _, w, cx| app.close_structured(w, cx))),
                     )
                     .child(
-                        action(
-                            "structured-save",
-                            t("保存", "Save"),
-                            Some(Icon::Check),
-                            true,
-                            p,
-                        )
-                        .when(disabled, |s| {
-                            s.opacity(0.45).cursor_default().tab_stop(false)
-                        })
-                        .when(!disabled, |s| {
-                            s.on_click(cx.listener(|app, _, w, cx| app.save_structured(w, cx)))
-                        }),
+                        action("structured-save", t("Save"), Some(Icon::Check), true, p)
+                            .when(disabled, |s| {
+                                s.opacity(0.45).cursor_default().tab_stop(false)
+                            })
+                            .when(!disabled, |s| {
+                                s.on_click(cx.listener(|app, _, w, cx| app.save_structured(w, cx)))
+                            }),
                     ),
             )
             .focus_trap("structured-modal", &self.modal_focus);

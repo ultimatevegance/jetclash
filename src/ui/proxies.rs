@@ -371,7 +371,7 @@ impl JetClash {
             .child(self.mode_switch(p, cx))
             .child(spacer());
         if self.testing {
-            let stop = t("停止", "Stop");
+            let stop = t("Stop");
             let cancel = if wide {
                 action("proxy-cancel", stop, Some(Icon::Stop), true, p)
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
@@ -385,37 +385,32 @@ impl JetClash {
         bar = bar.child(
             proxy_segments(p, "proxy-view", providers as usize)
                 .child(
-                    segment("proxy-groups", t("策略组", "Groups"), !providers, p).on_click(
-                        cx.listener(|app, _, _, cx| {
+                    segment("proxy-groups", t("Groups"), !providers, p).on_click(cx.listener(
+                        |app, _, _, cx| {
                             app.proxies.providers = false;
                             app.proxies.collapsed = true;
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .child(
-                    segment("proxy-providers", t("代理集", "Providers"), providers, p).on_click(
-                        cx.listener(|app, _, _, cx| {
+                    segment("proxy-providers", t("Providers"), providers, p).on_click(cx.listener(
+                        |app, _, _, cx| {
                             app.proxies.providers = true;
                             app.proxies.options = false;
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 ),
         );
         if !providers {
             bar = bar.child(
-                tool(
-                    "proxy-options",
-                    t("显示选项", "View options"),
-                    Icon::Settings,
-                    p,
-                )
-                .when(options, |s| s.bg(p.tint))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.proxies.options = !options;
-                    cx.notify();
-                })),
+                tool("proxy-options", t("View options"), Icon::Settings, p)
+                    .when(options, |s| s.bg(p.tint))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.proxies.options = !options;
+                        cx.notify();
+                    })),
             );
         }
         page = page.child(bar);
@@ -432,13 +427,10 @@ impl JetClash {
             } else {
                 (
                     Icon::Power,
-                    t("内核未运行", "Core is offline"),
-                    t(
-                        "启动内核以查看策略组并测试延迟。",
-                        "Start the core to browse groups and test latency.",
-                    ),
+                    t("Core is offline"),
+                    t("Start the core to browse groups and test latency."),
                     "proxy-start",
-                    t("启动内核", "Start core"),
+                    t("Start core"),
                 )
             };
             return page.child(
@@ -477,14 +469,7 @@ impl JetClash {
         let prefs = &self.state.preferences;
         let mode = self.state.network.mode;
         if mode == Mode::Direct {
-            page = page.child(text(
-                t(
-                    "直连模式下流量绕过策略组。",
-                    "Direct mode bypasses proxy groups.",
-                ),
-                13.,
-                p.dim,
-            ));
+            page = page.child(text(t("Direct mode bypasses proxy groups."), 13., p.dim));
         }
         let preselected = self.proxies.group != self.proxies.last_group;
         if preselected {
@@ -584,8 +569,8 @@ impl JetClash {
         if nodes.is_empty() {
             return page.child(body.child(grid.child(empty(
                 Icon::Server,
-                t("暂无节点", "No nodes"),
-                t("检查代理集是否已更新。", "Check for provider updates."),
+                t("No nodes"),
+                t("Check for provider updates."),
                 p,
             ))));
         }
@@ -651,15 +636,15 @@ impl JetClash {
             .child(
                 proxy_row()
                     .gap(px(6.))
-                    .child(text(t("列数", "Columns"), 12., p.dim))
+                    .child(text(t("Columns"), 12., p.dim))
                     .child(choices),
             )
             .child(spacer());
         for (i, (title, on)) in [
-            (t("旗帜", "Flags"), prefs.show_flags),
-            (t("组图标", "Icons"), prefs.show_group_icons),
-            (t("隐藏组", "Hidden groups"), prefs.show_hidden_groups),
-            (t("联动父组", "Switch parent"), prefs.auto_select_parent),
+            (t("Flags"), prefs.show_flags),
+            (t("Icons"), prefs.show_group_icons),
+            (t("Hidden groups"), prefs.show_hidden_groups),
+            (t("Switch parent"), prefs.auto_select_parent),
         ]
         .into_iter()
         .enumerate()
@@ -669,10 +654,7 @@ impl JetClash {
                     .aria_selected(on)
                     .when(i == 3, |s| {
                         s.tooltip(|w, cx| {
-                            Tooltip::new(t(
-                                "规则模式下，若没有手动父组选中该子组，选择节点时会将首个可见的手动父组切到该子组。",
-                                "In Rule mode, choosing a node switches the first visible manual parent to this group if no manual parent already selects it.",
-                            ))
+                            Tooltip::new(t("In Rule mode, choosing a node switches the first visible manual parent to this group if no manual parent already selects it."))
                             .build(w, cx)
                         })
                     })
@@ -715,9 +697,9 @@ impl JetClash {
             .flex_shrink(1.)
             .min_w_0();
         for (i, (kind, title)) in [
-            (Filter::All, t("全部", "All")),
-            (Filter::Manual, t("手动", "Manual")),
-            (Filter::Auto, t("自动", "Auto")),
+            (Filter::All, t("All")),
+            (Filter::Manual, t("Manual")),
+            (Filter::Auto, t("Auto")),
         ]
         .into_iter()
         .enumerate()
@@ -744,17 +726,11 @@ impl JetClash {
         if current.is_none() {
             return panel.child(empty(
                 Icon::Search,
-                t("没有匹配的策略组", "No matching groups"),
+                t("No matching groups"),
                 if self.groups.is_empty() {
-                    t(
-                        "请刷新或检查当前配置。",
-                        "Refresh or check the active profile.",
-                    )
+                    t("Refresh or check the active profile.")
                 } else {
-                    t(
-                        "请调整搜索、收藏或隐藏组设置。",
-                        "Check search, favorites and hidden groups.",
-                    )
+                    t("Check search, favorites and hidden groups.")
                 },
                 p,
             ));
@@ -850,7 +826,7 @@ impl JetClash {
 
     fn proxy_stars(&self, id: &'static str, p: Palette, cx: &Context<Self>) -> Button {
         let on = self.proxies.favorites;
-        p.hit(id, t("仅显示收藏", "Favorites only"))
+        p.hit(id, t("Favorites only"))
             .size(px(32.))
             .flex_shrink_0()
             .justify_center()
@@ -892,7 +868,7 @@ impl JetClash {
                 s.child(
                     tool(
                         "proxy-sidebar",
-                        t("切换分组栏", "Toggle sidebar"),
+                        t("groups::Toggle sidebar"),
                         Icon::Collapse,
                         p,
                     )
@@ -903,7 +879,7 @@ impl JetClash {
                 )
             })
             .child(
-                p.hit("proxy-collapse", t("收起节点", "Collapse nodes"))
+                p.hit("proxy-collapse", t("Collapse nodes"))
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
                     .min_w_0()
                     .flex_1()
@@ -923,7 +899,7 @@ impl JetClash {
                     })),
             );
         if pin && g.pinned {
-            let resume = t("恢复自动", "Resume auto");
+            let resume = t("Resume auto");
             let button = if resume.chars().count() > 12 {
                 tool("proxy-auto", resume, Icon::Gauge, p).bg(p.tint)
             } else {
@@ -941,7 +917,7 @@ impl JetClash {
         }
         let target = DelayTarget::new(&self.state, g);
         let edit = target.clone();
-        let title = t("分组测速地址", "Group test URL");
+        let title = t("Group test URL");
         let custom = self.state.active().group_test_urls.get(&g.name).cloned();
         let group_name = g.name.clone();
         header = header.child(
@@ -953,12 +929,9 @@ impl JetClash {
                         .caption(group_name.clone())
                         .field(
                             "url",
-                            t("测试地址", "Test URL"),
+                            t("Test URL"),
                             custom.as_deref().unwrap_or(""),
-                            t(
-                                "留空使用分组或默认地址",
-                                "Leave blank for group or default URL",
-                            ),
+                            t("Leave blank for group or default URL"),
                         );
                     app.form(form, w, cx, move |_, values| {
                         let url = values.get("url").trim();
@@ -981,7 +954,7 @@ impl JetClash {
                 header = header.child(
                     tool(
                         "proxy-retest-timeouts",
-                        t("重测超时节点", "Retest timed-out nodes"),
+                        t("Retest timed-out nodes"),
                         Icon::Refresh,
                         p,
                     )
@@ -1008,9 +981,9 @@ impl JetClash {
                 action(
                     "proxy-test",
                     if nodes.len() == g.nodes.len() {
-                        t("批量测速", "Test all")
+                        t("delay::Test all")
                     } else {
-                        t("测试筛选结果", "Test filtered")
+                        t("Test filtered")
                     },
                     Some(Icon::Bolt),
                     true,
@@ -1034,9 +1007,9 @@ impl JetClash {
             .flex_shrink(1.)
             .min_w_0();
         for (k, (title, on)) in [
-            (t("默认", "Default"), !latency && !name),
-            (t("名称", "Name"), name),
-            (t("延迟", "Latency"), latency),
+            (t("Default"), !latency && !name),
+            (t("Name"), name),
+            (t("Latency"), latency),
         ]
         .into_iter()
         .enumerate()
@@ -1057,13 +1030,13 @@ impl JetClash {
             );
         }
         let policy = if !g.selectable {
-            t("自动 · 只读", "Auto · read only")
+            t("Auto · read only")
         } else if pin && g.pinned {
-            t("已固定", "Pinned")
+            t("Pinned")
         } else if pin {
-            t("自动 · 点击固定", "Auto · click to pin")
+            t("Auto · click to pin")
         } else {
-            t("手动", "Manual")
+            t("Manual")
         };
         let current = if g.now.is_empty() {
             "—".into()
@@ -1141,7 +1114,7 @@ impl JetClash {
                             if available {
                                 node.kind.clone()
                             } else {
-                                t("不可用", "Unavailable").into()
+                                t("Unavailable").into()
                             },
                             12.,
                             p.muted,
@@ -1201,9 +1174,9 @@ impl JetClash {
             .hit(
                 ("proxy-star", n),
                 if star {
-                    t("取消收藏", "Remove favorite")
+                    t("Remove favorite")
                 } else {
-                    t("收藏", "Favorite")
+                    t("Favorite")
                 },
             )
             .size(px(27.))
@@ -1242,7 +1215,7 @@ impl JetClash {
         } else {
             let target = DelayTarget::new(&self.state, g);
             tools = tools.child(
-                p.hit(("proxy-delay", n), t("测试延迟", "Test latency"))
+                p.hit(("proxy-delay", n), t("Test latency"))
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
                     .max_w_full()
                     .gap(px(3.))
@@ -1273,11 +1246,8 @@ impl JetClash {
         if rows.is_empty() {
             return body.child(empty(
                 Icon::Cloud,
-                t("暂无代理集", "No providers found"),
-                t(
-                    "请检查当前配置和搜索条件。",
-                    "Check the current profile and search.",
-                ),
+                t("No providers found"),
+                t("Check the current profile and search."),
                 p,
             ));
         }
@@ -1294,6 +1264,8 @@ impl JetClash {
                             let i = rows[pos];
                             let v = &providers[i];
                             let name = v.name.clone();
+                            let name_for_hc = name.clone();
+                            let can_act = !app.updating_providers(false);
                             proxy_row()
                                 .h(px(68.))
                                 .gap(px(12.))
@@ -1313,7 +1285,7 @@ impl JetClash {
                                                     "{}  ·  {} {}   {}",
                                                     v.kind,
                                                     v.count,
-                                                    t("节点", "nodes"),
+                                                    t("nodes"),
                                                     v.updated
                                                 ),
                                                 12.,
@@ -1322,30 +1294,48 @@ impl JetClash {
                                             .truncate(),
                                         ),
                                 )
-                                .when(
-                                    providers::updateable(v) && !app.updating_providers(false),
-                                    |s| {
-                                        s.child(
-                                            action(
-                                                ("proxy-update", i),
-                                                t("更新", "Update"),
-                                                Some(Icon::Refresh),
-                                                false,
-                                                p,
-                                            )
-                                            .when(i18n::rtl(), |s| s.flex_row_reverse())
-                                            .on_click(
-                                                cx.listener(move |app, _, _, cx| {
-                                                    app.update_providers(
-                                                        vec![name.clone()],
-                                                        false,
+                                .when(can_act, |s| {
+                                    s.child(
+                                        proxy_row()
+                                            .gap(px(6.))
+                                            .flex_shrink_0()
+                                            .child(
+                                                tool(
+                                                    ("proxy-healthcheck", i),
+                                                    t("Health check"),
+                                                    Icon::Pulse,
+                                                    p,
+                                                )
+                                                .on_click(cx.listener(move |app, _, _, cx| {
+                                                    app.send(
+                                                        Command::HealthcheckProvider(
+                                                            name_for_hc.clone(),
+                                                        ),
                                                         cx,
                                                     )
-                                                }),
-                                            ),
-                                        )
-                                    },
-                                )
+                                                })),
+                                            )
+                                            .when(providers::updateable(v), |s| {
+                                                s.child(
+                                                    action(
+                                                        ("proxy-update", i),
+                                                        t("Update"),
+                                                        Some(Icon::Refresh),
+                                                        false,
+                                                        p,
+                                                    )
+                                                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        app.update_providers(
+                                                            vec![name.clone()],
+                                                            false,
+                                                            cx,
+                                                        )
+                                                    })),
+                                                )
+                                            }),
+                                    )
+                                })
                         })
                         .collect()
                 })

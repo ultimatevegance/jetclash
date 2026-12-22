@@ -16,24 +16,33 @@ use columns::{Column, Layout};
 #[derive(Default)]
 pub(super) struct Inspector {
     history: bool,
+    paused_connections: Option<PausedConnections>,
     protocol: &'static str,
     sort: Column,
     sort_open: bool,
     ascending: bool,
     starts: std::collections::HashMap<String, Option<jiff::Timestamp>>,
     editor: Option<columns::Editor>,
+    resize: Option<columns::ColumnResize>,
     horizontal: ScrollHandle,
     detail: Option<(FocusHandle, Detail)>,
     connection_rule: Option<connection_rule::Picker>,
     overview: Option<overview::Overview>,
     overview_button: Option<FocusHandle>,
     providers: bool,
+    match_rule_meta: bool,
     library: library::Library,
     rule_source: Weak<RuleTable>,
     rule_search: Option<Task<()>>,
     log_view: Option<(Option<Level>, bool)>,
     configure: bool,
     index: Index,
+}
+
+struct PausedConnections {
+    instance: Option<Uuid>,
+    items: Vec<Connection>,
+    speeds: HashMap<String, (u64, u64)>,
 }
 
 struct Detail {
@@ -52,32 +61,32 @@ impl Detail {
             c.destination.clone()
         };
         let fields = [
-            (t("主机", "Host"), host),
-            (t("目标", "Destination"), destination),
+            (t("Host"), host),
+            (t("Destination"), destination),
             (
-                t("目标端口", "Destination port"),
+                t("Destination port"),
                 c.destination_port
                     .map(|port| port.to_string())
                     .unwrap_or_default(),
             ),
-            (t("来源", "Source"), c.source.clone()),
-            (t("连接类型", "Connection type"), c.kind.clone()),
-            (t("协议", "Protocol"), c.network.to_ascii_uppercase()),
-            (t("代理链", "Chain"), chain(c)),
-            (t("规则", "Rule"), c.rule.clone()),
-            (t("规则内容", "Rule payload"), c.rule_payload.clone()),
-            (t("进程", "Process"), c.process.clone()),
-            (t("进程路径", "Process path"), c.process_path.clone()),
-            (t("开始时间", "Started"), c.start.clone()),
-            (t("上传", "Sent"), format!("{} B", c.upload)),
-            (t("下载", "Received"), format!("{} B", c.download)),
+            (t("Source"), c.source.clone()),
+            (t("Connection type"), c.kind.clone()),
+            (t("Protocol"), c.network.to_ascii_uppercase()),
+            (t("Chain"), chain(c)),
+            (t("Rule"), c.rule.clone()),
+            (t("Rule payload"), c.rule_payload.clone()),
+            (t("Process"), c.process.clone()),
+            (t("Process path"), c.process_path.clone()),
+            (t("Started"), c.start.clone()),
+            (t("column::Sent"), format!("{} B", c.upload)),
+            (t("column::Received"), format!("{} B", c.download)),
             ("ID", c.id.clone()),
             (
-                t("上传速度", "Upload rate"),
+                t("Upload rate"),
                 self.speed.map(|v| rate(v.0)).unwrap_or_default(),
             ),
             (
-                t("下载速度", "Download rate"),
+                t("Download rate"),
                 self.speed.map(|v| rate(v.1)).unwrap_or_default(),
             ),
         ];
@@ -102,66 +111,65 @@ impl Detail {
     fn render(&self, focus: &FocusHandle, p: Palette, cx: &Context<JetClash>) -> Div {
         let selected = self.selected.count_ones();
         let copy = if selected == 0 {
-            t("复制全部", "Copy all").to_owned()
+            t("Copy all").to_owned()
         } else {
-            format!("{} ({selected})", t("复制所选", "Copy selected"))
+            format!("{} ({selected})", t("Copy selected"))
         };
-        let bar =
-            toolbar()
-                .child(
-                    action(
-                        "back-connections",
-                        t("返回", "Back"),
-                        Some(if i18n::rtl() { Icon::Right } else { Icon::Left }),
-                        false,
-                        p,
-                    )
-                    .track_focus(focus)
-                    .on_click(cx.listener(|app, _, w, cx| app.back_to_connections(w, cx))),
+        let bar = toolbar()
+            .child(
+                action(
+                    "back-connections",
+                    t("Back"),
+                    Some(if i18n::rtl() { Icon::Right } else { Icon::Left }),
+                    false,
+                    p,
                 )
-                .child(
-                    headline(
-                        if self.speed.is_some() {
-                            t("连接快照", "Connection snapshot")
-                        } else {
-                            t("已关闭连接", "Closed connection")
-                        },
-                        p,
-                    )
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .when(i18n::rtl(), |s| s.text_right()),
+                .track_focus(focus)
+                .on_click(cx.listener(|app, _, w, cx| app.back_to_connections(w, cx))),
+            )
+            .child(
+                headline(
+                    if self.speed.is_some() {
+                        t("Connection snapshot")
+                    } else {
+                        t("Closed connection")
+                    },
+                    p,
                 )
-                .child(
-                    action(
-                        "connection-rule",
-                        connection_rule::label(),
-                        Some(Icon::Rules),
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, w, cx| app.pick_connection_rule(w, cx))),
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .when(i18n::rtl(), |s| s.text_right()),
+            )
+            .child(
+                action(
+                    "connection-rule",
+                    connection_rule::label(),
+                    Some(Icon::Rules),
+                    false,
+                    p,
                 )
-                .when(selected > 0, |s| {
-                    s.child(link("clear-fields", t("取消选择", "Deselect"), p).on_click(
-                        cx.listener(|app, _, _, cx| {
-                            if let Some((_, detail)) = &mut app.inspect.detail {
-                                detail.selected = 0;
-                                cx.notify();
-                            }
-                        }),
-                    ))
-                })
-                .child(
-                    action("copy-fields", copy, Some(Icon::Copy), true, p).on_click(cx.listener(
-                        |app, _, _, cx| {
-                            if let Some((_, detail)) = &app.inspect.detail {
-                                app.copy(detail.copy_text(), cx);
-                            }
-                        },
-                    )),
-                );
+                .on_click(cx.listener(|app, _, w, cx| app.pick_connection_rule(w, cx))),
+            )
+            .when(selected > 0, |s| {
+                s.child(link("clear-fields", t("Deselect"), p).on_click(cx.listener(
+                    |app, _, _, cx| {
+                        if let Some((_, detail)) = &mut app.inspect.detail {
+                            detail.selected = 0;
+                            cx.notify();
+                        }
+                    },
+                )))
+            })
+            .child(
+                action("copy-fields", copy, Some(Icon::Copy), true, p).on_click(cx.listener(
+                    |app, _, _, cx| {
+                        if let Some((_, detail)) = &app.inspect.detail {
+                            app.copy(detail.copy_text(), cx);
+                        }
+                    },
+                )),
+            );
         let fields = scroll("connection-fields")
             .gap_0()
             .children(self.fields().map(|(i, (label, value))| {
@@ -178,9 +186,9 @@ impl Detail {
                             format!(
                                 "{} · {label}",
                                 if marked {
-                                    t("取消选择", "Deselect")
+                                    t("Deselect")
                                 } else {
-                                    t("选择字段", "Select field")
+                                    t("Select field")
                                 }
                             ),
                         )
@@ -216,7 +224,7 @@ impl Detail {
                     .child(
                         tool(
                             ("copy-field", i),
-                            format!("{} · {label}", t("复制", "Copy")),
+                            format!("{} · {label}", t("Copy")),
                             Icon::Copy,
                             p,
                         )
@@ -361,10 +369,15 @@ fn connection_rows(
     state: &mut Inspector,
     matcher: &Matcher,
 ) -> Rows {
+    let paused = (!state.history)
+        .then_some(state.paused_connections.as_ref())
+        .flatten();
     let rows = if state.history {
-        &metrics.history
+        metrics.history.as_slice()
+    } else if let Some(paused) = paused {
+        paused.items.as_slice()
     } else {
-        &metrics.live().items
+        metrics.live().items.as_slice()
     };
     if matches!(matcher, Matcher::Invalid) {
         return Rows::default();
@@ -428,7 +441,10 @@ fn connection_rows(
             })
         }
         Column::Upload | Column::Download => indices.sort_by_cached_key(|&i| {
-            let (up, down) = metrics.speed(&rows[i].id);
+            let (up, down) = match paused {
+                Some(paused) => paused.speeds.get(&rows[i].id).copied().unwrap_or((0, 0)),
+                None => metrics.speed(&rows[i].id),
+            };
             let speed = if state.sort == Column::Upload {
                 up
             } else {
@@ -530,6 +546,44 @@ fn rule_text(rule: RuleView<'_>) -> String {
 }
 
 impl Inspector {
+    fn sync_paused_connections(&mut self, running: bool, instance: Option<Uuid>) -> bool {
+        if self
+            .paused_connections
+            .as_ref()
+            .is_some_and(|paused| !running || paused.instance != instance)
+        {
+            self.paused_connections = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn connection_slice<'a>(
+        &'a self,
+        metrics: &'a jetclash::metrics::Metrics,
+        history: bool,
+    ) -> &'a [Connection] {
+        if history {
+            &metrics.history
+        } else if let Some(paused) = &self.paused_connections {
+            &paused.items
+        } else {
+            &metrics.live().items
+        }
+    }
+
+    pub(super) fn connection_speed(
+        &self,
+        metrics: &jetclash::metrics::Metrics,
+        id: &str,
+    ) -> (u64, u64) {
+        if let Some(paused) = &self.paused_connections {
+            paused.speeds.get(id).copied().unwrap_or((0, 0))
+        } else {
+            metrics.speed(id)
+        }
+    }
+
     pub(super) fn release_rules(&mut self) {
         self.rule_search = None;
         self.rule_source = Weak::new();
@@ -609,10 +663,10 @@ fn log_rows(
 
 fn level_name(level: Level) -> &'static str {
     match level {
-        Level::Debug => t("调试", "Debug"),
-        Level::Info => t("信息", "Info"),
-        Level::Warning => t("警告", "Warning"),
-        Level::Error => t("错误", "Error"),
+        Level::Debug => t("Debug"),
+        Level::Info => t("Info"),
+        Level::Warning => t("Warning"),
+        Level::Error => t("Error"),
     }
 }
 
@@ -667,15 +721,11 @@ impl JetClash {
             };
             let _ = view.update(cx, |app, cx| {
                 let message = match &result {
-                    Ok(()) => t("日志已导出", "Logs exported"),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => t(
-                        "文件已存在，请选择新文件名。",
-                        "File exists. Choose a new name.",
-                    ),
-                    Err(_) => t(
-                        "导出失败，请检查目录权限。",
-                        "Export failed. Check folder permissions.",
-                    ),
+                    Ok(()) => t("Logs exported"),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        t("File exists. Choose a new name.")
+                    }
+                    Err(_) => t("Export failed. Check folder permissions."),
                 };
                 app.notify(message.into(), result.is_err(), cx);
             });
@@ -710,11 +760,7 @@ impl JetClash {
             .child(
                 action(
                     "pause-logs",
-                    if paused {
-                        t("继续", "Resume")
-                    } else {
-                        t("暂停", "Pause")
-                    },
+                    if paused { t("Resume") } else { t("Pause") },
                     Some(if paused { Icon::Play } else { Icon::Pause }),
                     paused,
                     p,
@@ -728,9 +774,9 @@ impl JetClash {
                 link(
                     "log-order",
                     if oldest {
-                        t("最早在前", "Oldest first")
+                        t("Oldest first")
                     } else {
-                        t("最新在前", "Newest first")
+                        t("Newest first")
                     },
                     p,
                 )
@@ -749,51 +795,35 @@ impl JetClash {
             .child(spacer())
             .when(n > 0, |s| {
                 s.child(
-                    tool(
-                        "copy-logs",
-                        t("复制筛选后的日志", "Copy filtered logs"),
-                        Icon::Copy,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, _, cx| app.copy(app.log_text(), cx))),
+                    tool("copy-logs", t("Copy filtered logs"), Icon::Copy, p)
+                        .on_click(cx.listener(|app, _, _, cx| app.copy(app.log_text(), cx))),
                 )
                 .child(
-                    action(
-                        "export-logs",
-                        t("导出", "Export"),
-                        Some(Icon::Export),
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, _, cx| app.save_log_view(cx))),
+                    action("export-logs", t("Export"), Some(Icon::Export), false, p)
+                        .on_click(cx.listener(|app, _, _, cx| app.save_log_view(cx))),
                 )
             })
             .when(total > 0, |s| {
                 s.child(
-                    tool(
-                        "clear-logs",
-                        t("清空日志视图", "Clear log view"),
-                        Icon::Trash,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.logs.clear();
-                        app.reindex(cx);
-                    })),
+                    tool("clear-logs", t("Clear log view"), Icon::Trash, p).on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.logs.clear();
+                            app.reindex(cx);
+                        },
+                    )),
                 )
             })
             .child(
-                tool(
-                    "log-settings",
-                    t("内核日志级别", "Core log level"),
-                    Icon::Gear,
-                    p,
-                )
-                .when(self.inspect.configure, |s| s.bg(p.surface_alt))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.inspect.configure = !app.inspect.configure;
-                    cx.notify();
-                })),
+                tool("open-logs-folder", t("Show log folder"), Icon::Folder, p)
+                    .on_click(cx.listener(|app, _, w, cx| app.setting("log-folder", w, cx))),
+            )
+            .child(
+                tool("log-settings", t("Core log level"), Icon::Gear, p)
+                    .when(self.inspect.configure, |s| s.bg(p.surface_alt))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.inspect.configure = !app.inspect.configure;
+                        cx.notify();
+                    })),
             );
         let levels = [
             None,
@@ -814,7 +844,7 @@ impl JetClash {
                 .children(levels.into_iter().enumerate().map(|(i, level)| {
                     segment(
                         ("log-filter", i),
-                        level.map_or(t("全部", "All"), level_name),
+                        level.map_or(t("All"), level_name),
                         filter == level,
                         p,
                     )
@@ -826,46 +856,48 @@ impl JetClash {
             )
             .child(spacer())
             .when(paused && width >= 670., |s| {
-                s.child(text(t("已暂停", "Paused"), 12., p.dim))
+                s.child(text(t("Paused"), 12., p.dim))
             })
             .child(count(n, total, p));
+        let core_levels = [
+            ("trace", t("Trace")),
+            ("debug", level_name(Level::Debug)),
+            ("info", level_name(Level::Info)),
+            ("warning", level_name(Level::Warning)),
+            ("error", level_name(Level::Error)),
+            ("silent", t("Silent")),
+        ];
         surface()
             .child(bar)
             .when(self.inspect.configure, |s| {
                 s.child(
                     toolbar()
-                        .child(text(t("内核日志级别", "Core log level"), 12., p.dim))
+                        .child(text(t("Core log level"), 12., p.dim))
                         .child(
                             choices(
                                 p,
                                 "core-level",
-                                ["debug", "info", "warning", "error", "silent"]
+                                core_levels
                                     .iter()
-                                    .position(|key| *key == self.state.network.log_level),
+                                    .position(|(key, _)| *key == self.state.network.log_level),
                             )
                             .children(
-                                [
-                                    ("debug", level_name(Level::Debug)),
-                                    ("info", level_name(Level::Info)),
-                                    ("warning", level_name(Level::Warning)),
-                                    ("error", level_name(Level::Error)),
-                                    ("silent", t("静默", "Silent")),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, (key, label))| {
-                                    segment(
-                                        ("core-level", i),
-                                        label,
-                                        self.state.network.log_level == key,
-                                        p,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |app, _, _, cx| {
-                                            app.send(Command::LogLevel(key.to_owned()), cx)
-                                        },
-                                    ))
-                                }),
+                                core_levels
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, (key, label))| {
+                                        segment(
+                                            ("core-level", i),
+                                            label,
+                                            self.state.network.log_level == key,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |app, _, _, cx| {
+                                                app.send(Command::LogLevel(key.to_owned()), cx)
+                                            }),
+                                        )
+                                    }),
                             ),
                         ),
                 )
@@ -878,22 +910,16 @@ impl JetClash {
                         s.child(self.inspect_empty(
                             Icon::Log,
                             if paused {
-                                t("日志已暂停", "Logs paused")
+                                t("Logs paused")
                             } else {
-                                t("暂无日志", "No logs to show")
+                                t("No logs to show")
                             },
                             if paused {
-                                t("点击继续以查看新日志。", "Resume to see new entries.")
+                                t("Resume to see new entries.")
                             } else if filter.is_some() {
-                                t(
-                                    "选择“全部”查看其他级别。",
-                                    "Select All to see other levels.",
-                                )
+                                t("Select All to see other levels.")
                             } else {
-                                t(
-                                    "此处显示最近 5,000 条日志。",
-                                    "The latest 5,000 entries appear here.",
-                                )
+                                t("The latest 5,000 entries appear here.")
                             },
                             p,
                             cx,
@@ -958,7 +984,7 @@ impl JetClash {
                                     .on_click(cx.listener(
                                         move |app, _, w, cx| {
                                             app.show_text(
-                                                t("日志详情", "Log entry").into(),
+                                                t("Log entry").into(),
                                                 body.clone(),
                                                 w,
                                                 cx,
@@ -976,7 +1002,7 @@ impl JetClash {
                                                 r.message.as_ptr() as usize
                                             },
                                         ),
-                                        t("复制日志", "Copy log entry"),
+                                        t("Copy log entry"),
                                         Icon::Copy,
                                         p,
                                     )
@@ -992,9 +1018,14 @@ impl JetClash {
     }
 }
 
+#[cfg(test)]
 fn matching_rules(rules: &RuleTable, matcher: &Matcher) -> Rows {
-    // Verge 2.5.3 pages/rules.tsx searches payload text, regardless of rule type.
-    // Only the controller evaluates routing predicates.
+    matching_rules_with_meta(rules, matcher, false)
+}
+
+fn matching_rules_with_meta(rules: &RuleTable, matcher: &Matcher, include_meta: bool) -> Rows {
+    // Verge 2.5.3 pages/rules.tsx searches payload text by default.
+    // Users can opt into matching rule type and target policy as well.
     if matches!(matcher, Matcher::Invalid) {
         return Rows::default();
     }
@@ -1002,7 +1033,10 @@ fn matching_rules(rules: &RuleTable, matcher: &Matcher) -> Rows {
         rules
             .iter()
             .enumerate()
-            .filter(|(_, r)| matcher.matches(r.payload))
+            .filter(|(_, r)| {
+                matcher.matches(r.payload)
+                    || (include_meta && (matcher.matches(r.kind) || matcher.matches(r.target)))
+            })
             .map(|(i, _)| i)
             .collect(),
     )
@@ -1017,9 +1051,9 @@ impl JetClash {
         };
         choices(p, "rule-tab", Some(selected)).children(
             [
-                t("路由规则", "Rules"),
-                t("规则集", "Providers"),
-                t("规则库", "Rule library"),
+                t("routing::Rules"),
+                t("rules::Providers"),
+                t("Rule library"),
             ]
             .into_iter()
             .enumerate()
@@ -1042,6 +1076,7 @@ impl JetClash {
             return self.library_page(p, width, cx);
         }
         let providers = self.inspect.providers;
+        let match_meta = self.inspect.match_rule_meta;
         // Traffic and log events must not trigger a full rule scan.
         let source = Arc::downgrade(&self.rules);
         let changed = !source.ptr_eq(&self.inspect.rule_source);
@@ -1073,7 +1108,9 @@ impl JetClash {
                 self.inspect.rule_search = Some(cx.spawn(async move |view, cx| {
                     let rows = cx
                         .background_executor()
-                        .spawn(async move { matching_rules(&rules, &options.compile(&query)) })
+                        .spawn(async move {
+                            matching_rules_with_meta(&rules, &options.compile(&query), match_meta)
+                        })
                         .await;
                     let _ = view.update(cx, |app, cx| {
                         app.inspect.rule_search = None;
@@ -1083,7 +1120,7 @@ impl JetClash {
                 }));
                 Rows::default()
             } else {
-                matching_rules(&self.rules, &options.compile(&query))
+                matching_rules_with_meta(&self.rules, &options.compile(&query), match_meta)
             };
         }
         let n = self.inspect.index.rows.len;
@@ -1095,16 +1132,22 @@ impl JetClash {
         let bar = toolbar()
             .child(self.rule_tabs(p, cx))
             .child(count(n, total, p))
+            .when(!providers, |s| {
+                s.child(
+                    action("rule-match-meta", t("Type & policy"), None, match_meta, p)
+                        .aria_selected(match_meta)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.inspect.match_rule_meta = !app.inspect.match_rule_meta;
+                            app.reindex(cx);
+                        })),
+                )
+            })
             .child(spacer())
             .when(!providers && width > 750., |s| {
                 s.child(
-                    text(
-                        t("按顺序匹配，首条命中生效", "The first matching rule wins"),
-                        12.,
-                        p.muted,
-                    )
-                    .min_w_0()
-                    .truncate(),
+                    text(t("The first matching rule wins"), 12., p.muted)
+                        .min_w_0()
+                        .truncate(),
                 )
             })
             .when(providers && self.core.running, |s| {
@@ -1120,15 +1163,15 @@ impl JetClash {
             .bg(p.surface_alt)
             .flex_shrink_0()
             .child(cell("#", 54., p))
-            .child(cell(t("类型", "Type"), kind_width, p))
+            .child(cell(t("Type"), kind_width, p))
             .child(
-                text(t("匹配内容", "Match"), 12., p.dim)
+                text(t("Match"), 12., p.dim)
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .when(i18n::rtl(), |s| s.text_right()),
             )
-            .child(cell(t("策略", "Policy"), target_width, p))
+            .child(cell(t("Policy"), target_width, p))
             .child(div().w(px(28.)).flex_shrink_0());
         surface().child(bar).child(
             sheet(p)
@@ -1138,21 +1181,18 @@ impl JetClash {
                             .flex_1()
                             .gap(px(8.))
                             .child(icon(Icon::Search, 17., p.blue))
-                            .child(text(t("正在筛选规则…", "Filtering rules…"), 14., p.dim)),
+                            .child(text(t("Filtering rules…"), 14., p.dim)),
                     )
                 })
                 .when(n == 0 && self.inspect.rule_search.is_none(), |s| {
                     s.child(self.inspect_empty(
                         Icon::Rules,
                         if providers {
-                            t("暂无规则集", "No rule providers")
+                            t("No rule providers")
                         } else {
-                            t("暂无路由规则", "No rules")
+                            t("No rules")
                         },
-                        t(
-                            "检查当前配置，然后刷新。",
-                            "Check the active profile and refresh.",
-                        ),
+                        t("Check the active profile and refresh."),
                         p,
                         cx,
                     ))
@@ -1186,7 +1226,7 @@ impl JetClash {
                                     name,
                                     v.kind,
                                     v.count,
-                                    t("更新于", "Updated"),
+                                    t("Updated"),
                                     updated
                                 );
                                 return line(p, 60.)
@@ -1227,13 +1267,13 @@ impl JetClash {
                                                     ),
                                             )
                                             .child(badge(
-                                                format!("{} {}", v.count, t("条规则", "rules")),
+                                                format!("{} {}", v.count, t("rules")),
                                                 p.blue,
                                                 p,
                                             ))
                                             .on_click(cx.listener(move |app, _, w, cx| {
                                                 app.show_text(
-                                                    t("规则集", "Rule provider").into(),
+                                                    t("Rule provider").into(),
                                                     body.clone(),
                                                     w,
                                                     cx,
@@ -1244,7 +1284,7 @@ impl JetClash {
                                         s.child(
                                             tool(
                                                 format!("manage-{}", source.id),
-                                                t("规则库", "Rule library"),
+                                                t("Rule library"),
                                                 Icon::Edit,
                                                 p,
                                             )
@@ -1264,7 +1304,7 @@ impl JetClash {
                                             s.child(
                                                 action(
                                                     format!("update-provider-{name}"),
-                                                    t("更新", "Update"),
+                                                    t("Update"),
                                                     Some(Icon::Refresh),
                                                     false,
                                                     p,
@@ -1304,7 +1344,7 @@ impl JetClash {
                                         .child(cell(r.target.to_owned(), target_width, p))
                                         .on_click(cx.listener(move |app, _, w, cx| {
                                             app.show_text(
-                                                format!("{} #{}", t("规则", "Rule"), i + 1),
+                                                format!("{} #{}", t("Rule"), i + 1),
                                                 body.clone(),
                                                 w,
                                                 cx,
@@ -1312,13 +1352,7 @@ impl JetClash {
                                         })),
                                 )
                                 .child(
-                                    tool(
-                                        ("copy-rule", i),
-                                        t("复制规则", "Copy rule"),
-                                        Icon::Copy,
-                                        p,
-                                    )
-                                    .on_click(
+                                    tool(("copy-rule", i), t("Copy rule"), Icon::Copy, p).on_click(
                                         cx.listener(move |app, _, _, cx| {
                                             app.copy(copy.clone(), cx)
                                         }),
@@ -1390,18 +1424,15 @@ impl JetClash {
         if matches!(self.matcher(cx), Matcher::Invalid) {
             empty(
                 Icon::Warning,
-                t("无效的正则表达式", "Invalid regular expression"),
-                t("请检查搜索语法。", "Check the search pattern."),
+                t("Invalid regular expression"),
+                t("Check the search pattern."),
                 p,
             )
         } else if !self.query(cx).is_empty() {
             empty(
                 Icon::Search,
-                t("没有匹配结果", "No matches"),
-                t(
-                    "请修改搜索内容或筛选条件。",
-                    "Try a different search or filter.",
-                ),
+                t("No matches"),
+                t("Try a different search or filter."),
                 p,
             )
         } else if !self.core.running
@@ -1413,16 +1444,29 @@ impl JetClash {
             }
             empty(
                 glyph,
-                t("内核未运行", "Core stopped"),
-                t(
-                    "在概览中启动内核以查看数据。",
-                    "Start the core from Overview to see data.",
-                ),
+                t("inspect::Core stopped"),
+                t("Start the core from Overview to see data."),
                 p,
             )
         } else {
             empty(glyph, label, detail, p)
         }
+    }
+
+    fn toggle_pause_connections(&mut self, cx: &mut Context<Self>) {
+        if self.inspect.paused_connections.take().is_none() && self.core.running {
+            let live = &self.metrics.live().items;
+            let speeds = live
+                .iter()
+                .map(|c| (c.id.clone(), self.metrics.speed(&c.id)))
+                .collect();
+            self.inspect.paused_connections = Some(PausedConnections {
+                instance: self.core.instance,
+                items: live.clone(),
+                speeds,
+            });
+        }
+        self.reindex(cx);
     }
 
     pub(super) fn connections_page(
@@ -1443,7 +1487,19 @@ impl JetClash {
         if let Some(editor) = &self.inspect.editor {
             return editor.render(width, p, cx);
         }
-        if self.needs_index(self.revision, cx) {
+        if self
+            .inspect
+            .sync_paused_connections(self.core.running, self.core.instance)
+        {
+            self.inspect.index.key = None;
+        }
+        let conn_paused = self.inspect.paused_connections.is_some();
+        let revision = if conn_paused && !self.inspect.history {
+            0
+        } else {
+            self.revision
+        };
+        if self.needs_index(revision, cx) {
             let matcher = self.matcher(cx);
             self.inspect.index.rows = connection_rows(&self.metrics, &mut self.inspect, &matcher);
         }
@@ -1453,7 +1509,7 @@ impl JetClash {
             .get_or_insert_with(|| cx.focus_handle());
         let overview = action(
             "connection-overview",
-            t("连接概况", "Connection overview"),
+            t("Connection overview"),
             Some(Icon::Trend),
             false,
             p,
@@ -1463,54 +1519,51 @@ impl JetClash {
         let state = &self.inspect;
         let history = state.history;
         let compact = self.connection_prefs().connection_compact;
-        let layout = Layout::new(self.connection_prefs(), width, history);
-        let active = self.metrics.live().items.len();
+        let layout = Layout::new_with_resize(self.connection_prefs(), width, history, state.resize);
+        let active = state.connection_slice(&self.metrics, false).len();
         let closed = self.metrics.history.len();
         let total = if history { closed } else { active };
         let n = state.index.rows.len;
         let tabs = choices(p, "connections", Some(history as usize)).children(
-            [
-                (false, t("活动", "Active"), active),
-                (true, t("已关闭", "Closed"), closed),
-            ]
-            .into_iter()
-            .map(|(tab, label, num)| {
-                segment(
-                    ("connection-tab", tab as usize),
-                    format!("{label}  {num}"),
-                    history == tab,
-                    p,
-                )
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.inspect.history = tab;
-                    if tab && app.inspect.sort.speed() {
-                        app.inspect.sort = Column::Start;
-                        app.inspect.ascending = false;
-                    }
-                    app.reindex(cx);
-                }))
-            }),
+            [(false, t("Active"), active), (true, t("Closed"), closed)]
+                .into_iter()
+                .map(|(tab, label, num)| {
+                    segment(
+                        ("connection-tab", tab as usize),
+                        format!("{label}  {num}"),
+                        history == tab,
+                        p,
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.inspect.history = tab;
+                        if tab && app.inspect.sort.speed() {
+                            app.inspect.sort = Column::Start;
+                            app.inspect.ascending = false;
+                        }
+                        app.reindex(cx);
+                    }))
+                }),
         );
         let controls = flow().gap(px(8.)).flex_shrink_0()
-            .child(tool("connection-columns",t("自定义连接列","Customize columns"),Icon::Settings,p)
+            .child(tool("connection-columns",t("Customize columns"),Icon::Settings,p)
                 .on_click(cx.listener(move|app,_,_,cx|{
                     app.inspect.editor = Some(columns::Editor::new(app.connection_prefs(),width));
                     cx.notify();
                 })))
-            .child(tool("connection-density",if compact{t("详细视图","Detailed rows")}else{t("紧凑视图","Compact rows")},
+            .child(tool("connection-density",if compact{t("Detailed rows")}else{t("Compact rows")},
                 if compact {Icon::List}else{Icon::Split},p).on_click(cx.listener(|app,_,_,cx|{
                     app.prefs(cx,|prefs|prefs.connection_compact = !prefs.connection_compact);
                 })))
             .when(total>0,|s|if history{
-                s.child(action("clear-history",t("清空记录","Clear history"),Some(Icon::Trash),false,p)
+                s.child(action("clear-history",t("Clear history"),Some(Icon::Trash),false,p)
                     .on_click(cx.listener(|app,_,_,cx|{
                         app.metrics.clear_history();
                         app.reindex(cx);
                     })))
             }else{
-                s.child(action("close-connections",t("关闭全部","Close all"),Some(Icon::Stop),false,p)
-                    .on_click(cx.listener(|app,_,w,cx|app.confirm(t("关闭全部连接？","Close all connections?").into(),
-                        t("包括已被筛选隐藏的连接。正在进行的传输可能中断。","This includes connections hidden by filters and may interrupt transfers.").into(),
+                s.child(action("close-connections",t("Close all"),Some(Icon::Stop),false,p)
+                    .on_click(cx.listener(|app,_,w,cx|app.confirm(t("Close all connections?").into(),
+                        t("This includes connections hidden by filters and may interrupt transfers.").into(),
                         Command::Close(None),w,cx))))
             });
         let bar = toolbar()
@@ -1526,6 +1579,18 @@ impl JetClash {
                         .child(text(rate(self.metrics.up), 12., p.dim))
                         .child(icon(Icon::ArrowDown, 14., p.traffic.download))
                         .child(text(rate(self.metrics.down), 12., p.dim)),
+                )
+            })
+            .when(!history && (self.core.running || conn_paused), |s| {
+                s.child(
+                    action(
+                        "pause-connections",
+                        if conn_paused { t("Resume") } else { t("Pause") },
+                        Some(if conn_paused { Icon::Play } else { Icon::Pause }),
+                        conn_paused,
+                        p,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.toggle_pause_connections(cx))),
                 )
             })
             .when(!history, |s| s.child(overview))
@@ -1546,7 +1611,7 @@ impl JetClash {
                         segment(
                             ("protocol", i),
                             if i == 0 {
-                                t("全部", "All").to_owned()
+                                t("All").to_owned()
                             } else {
                                 proto.to_uppercase()
                             },
@@ -1563,8 +1628,11 @@ impl JetClash {
             )
             .when(n != total, |s| s.child(count(n, total, p)))
             .child(spacer())
+            .when(conn_paused && !history && width >= 670., |s| {
+                s.child(text(t("Paused"), 12., p.dim))
+            })
             .child(layout.controls(state, p, cx));
-        surface().child(bar).child(
+        columns::bind_resize(surface(), cx).child(bar).child(
             sheet(p)
                 .child(filters)
                 .when(state.sort_open, |s| {
@@ -1575,25 +1643,16 @@ impl JetClash {
                     s.child(self.inspect_empty(
                         Icon::Connections,
                         if history {
-                            t("暂无已关闭连接", "No closed connections")
+                            t("No closed connections")
                         } else {
-                            t("暂无活动连接", "No active connections")
+                            t("No active connections")
                         },
                         if !state.protocol.is_empty() {
-                            t(
-                                "选择“全部”查看所有协议。",
-                                "Select All to include other protocols.",
-                            )
+                            t("Select All to include other protocols.")
                         } else if history {
-                            t(
-                                "此处保留最近关闭的 500 个连接。",
-                                "The last 500 closed connections appear here.",
-                            )
+                            t("The last 500 closed connections appear here.")
                         } else {
-                            t(
-                                "通过内核发起请求后，连接会显示在这里。",
-                                "Requests routed through the core appear here.",
-                            )
+                            t("Requests routed through the core appear here.")
                         },
                         p,
                         cx,
@@ -1930,5 +1989,91 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rule_text(rule), "Match,DIRECT");
+    }
+
+    #[test]
+    fn paused_connections_freeze_rows_and_speeds_and_clear_on_stop_or_restart() {
+        let mut metrics = Metrics::default();
+        let make = |host: &str, upload| jetclash::controller::Connections {
+            items: vec![Connection {
+                id: "c1".into(),
+                host: host.into(),
+                upload,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        metrics.observe(1000, make("first.invalid", 100));
+        metrics.observe(2000, make("first.invalid", 600));
+        let instance = Some(uuid::Uuid::new_v4());
+        let frozen = super::PausedConnections {
+            instance,
+            items: metrics.live().items.clone(),
+            speeds: metrics
+                .live()
+                .items
+                .iter()
+                .map(|c| (c.id.clone(), metrics.speed(&c.id)))
+                .collect(),
+        };
+        let mut state = Inspector {
+            paused_connections: Some(frozen),
+            ..Default::default()
+        };
+        metrics.observe(3000, make("second.invalid", 2600));
+        assert_eq!(
+            state.connection_slice(&metrics, false)[0].host,
+            "first.invalid"
+        );
+        assert_eq!(state.connection_speed(&metrics, "c1"), (500, 0));
+        assert!(!state.sync_paused_connections(true, instance));
+        assert!(state.sync_paused_connections(true, Some(uuid::Uuid::new_v4())));
+        assert!(state.paused_connections.is_none());
+        assert_eq!(
+            state.connection_slice(&metrics, false)[0].host,
+            "second.invalid"
+        );
+        assert_eq!(state.connection_speed(&metrics, "c1"), (2000, 0));
+
+        state.paused_connections = Some(super::PausedConnections {
+            instance,
+            items: vec![],
+            speeds: Default::default(),
+        });
+        assert!(state.sync_paused_connections(false, instance));
+        assert!(state.paused_connections.is_none());
+    }
+
+    #[test]
+    fn matched_rules_with_meta_matches_type_and_policy_while_default_stays_payload_only() {
+        let rules: RuleTable = serde_json::from_str(
+            r#"[
+            {"type":"DomainSuffix","payload":"example.org","proxy":"DIRECT"},
+            {"type":"ProcessName","payload":"curl","proxy":"ProxyGroup"},
+            {"type":"Match","proxy":"REJECT"}
+        ]"#,
+        )
+        .unwrap();
+        let search = Search::default();
+        assert_eq!(
+            super::matching_rules_with_meta(&rules, &search.compile("DomainSuffix"), false).len,
+            0
+        );
+        let by_kind =
+            super::matching_rules_with_meta(&rules, &search.compile("domainsuffix"), true);
+        assert_eq!((by_kind.len, by_kind.at(0)), (1, 0));
+        let by_target =
+            super::matching_rules_with_meta(&rules, &search.compile("proxygroup"), true);
+        assert_eq!((by_target.len, by_target.at(0)), (1, 1));
+        let regex = Search {
+            use_regular_expression: true,
+            ..Default::default()
+        };
+        let by_regex = super::matching_rules_with_meta(&rules, &regex.compile("^REJECT$"), true);
+        assert_eq!((by_regex.len, by_regex.at(0)), (1, 2));
+        assert_eq!(
+            super::matching_rules_with_meta(&rules, &regex.compile("["), true).len,
+            0
+        );
     }
 }

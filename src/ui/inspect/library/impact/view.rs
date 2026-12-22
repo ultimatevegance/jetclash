@@ -8,40 +8,40 @@ use jetclash::rules::{
 
 fn membership(value: Membership) -> &'static str {
     match value {
-        Membership::Added => t("新纳入", "Added"),
-        Membership::Removed => t("已移出", "Removed"),
-        Membership::Retained => t("仍在名单", "Still listed"),
-        Membership::Outside => t("不在名单", "Outside list"),
-        Membership::Unknown => t("未知", "Unknown"),
+        Membership::Added => t("impact::Added"),
+        Membership::Removed => t("Removed"),
+        Membership::Retained => t("Still listed"),
+        Membership::Outside => t("Outside list"),
+        Membership::Unknown => t("Unknown"),
     }
 }
 
 fn outcome(value: Outcome) -> &'static str {
     match value {
-        Outcome::Changed => t("路径已变", "Route changed"),
-        Outcome::Same => t("路径未变", "Same route"),
-        Outcome::Mixed => t("多种路径", "Mixed routes"),
-        Outcome::OldOnly => t("仅旧连接", "Old only"),
-        Outcome::NoNew => t("未见新连接", "No new connections"),
-        Outcome::Unknown => t("未知", "Unknown"),
+        Outcome::Changed => t("Route changed"),
+        Outcome::Same => t("Same route"),
+        Outcome::Mixed => t("Mixed routes"),
+        Outcome::OldOnly => t("Old only"),
+        Outcome::NoNew => t("No new connections"),
+        Outcome::Unknown => t("Unknown"),
     }
 }
 
 fn matched(value: Match) -> &'static str {
     match value {
-        Match::ThisList => t("命中本规则集", "Matched this list"),
-        Match::OtherRule => t("命中其他规则", "Matched other rules"),
-        Match::Mixed => t("两者均命中", "Matched both"),
-        Match::Unknown => t("未知", "Unknown"),
+        Match::ThisList => t("Matched this list"),
+        Match::OtherRule => t("Matched other rules"),
+        Match::Mixed => t("Matched both"),
+        Match::Unknown => t("Unknown"),
     }
 }
 
 fn coverage(value: Option<&Coverage>) -> &str {
     match value {
         Some(Coverage::Hit(entry)) => entry,
-        Some(Coverage::Miss) => t("不在名单", "Outside list"),
-        Some(Coverage::Unknown) => t("未知", "Unknown"),
-        None => t("此前未启用", "Previously inactive"),
+        Some(Coverage::Miss) => t("Outside list"),
+        Some(Coverage::Unknown) => t("Unknown"),
+        None => t("Previously inactive"),
     }
 }
 
@@ -52,7 +52,7 @@ fn clock(time: jiff::Timestamp) -> String {
 impl Filter {
     fn label(self) -> &'static str {
         match self {
-            Self::All => t("全部", "All"),
+            Self::All => t("All"),
             Self::Membership(v) => membership(v),
             Self::Route(v) => outcome(v),
         }
@@ -112,11 +112,11 @@ impl Review {
         let name = info(candidate.source()).1;
         let busy = self.requests.reading();
         let back = if busy {
-            t("取消", "Cancel")
+            t("Cancel")
         } else if applied.is_some() && self.detail.is_none() {
-            t("完成", "Done")
+            t("Done")
         } else {
-            t("返回", "Back")
+            t("Back")
         };
         let bar = toolbar()
             .child(
@@ -135,20 +135,17 @@ impl Review {
                 })),
             )
             .child(
-                headline(
-                    format!("{} · {name}", t("规则集对比", "Rule list comparison")),
-                    p,
-                )
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .when(i18n::rtl(), |s| s.text_right()),
+                headline(format!("{} · {name}", t("Rule list comparison")), p)
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .when(i18n::rtl(), |s| s.text_right()),
             )
             .when(self.verified.is_some() && self.requests.ready(), |s| {
                 s.child(
                     action(
                         "impact-copy",
-                        t("仅复制统计", "Copy counts only"),
+                        t("Copy counts only"),
                         Some(Icon::Copy),
                         false,
                         p,
@@ -171,11 +168,7 @@ impl Review {
                     .flex_1()
                     .gap(px(8.))
                     .child(icon(Icon::Connections, 20., p.blue))
-                    .child(text(
-                        t("正在核对活动连接…", "Checking active connections…"),
-                        14.,
-                        p.dim,
-                    )),
+                    .child(text(t("Checking active connections…"), 14., p.dim)),
             );
         }
         if let Some(error) = &self.requests.error {
@@ -187,9 +180,9 @@ impl Review {
             let baseline = data.result.baseline();
             let times = format!(
                 "{}  {}   ·   {}  {}",
-                t("变更前", "Before"),
+                t("Before"),
                 clock(baseline.captured),
-                t("活动连接", "Active connections"),
+                t("Active connections"),
                 data.counts.connections,
             );
             let meta = toolbar()
@@ -200,18 +193,15 @@ impl Review {
                 )
                 .child(note(times, p))
                 .when_some(applied, |s, time| {
-                    s.child(note(
-                        format!("{}  {}", t("已应用", "Applied"), clock(time)),
-                        p,
-                    ))
+                    s.child(note(format!("{}  {}", t("Applied"), clock(time)), p))
                 })
                 .when_some(data.result.observations(), |s, (time, _)| {
                     s.child(note(
                         format!(
                             "{}  {}   ·   {}  {}",
-                            t("复核时间", "Checked at"),
+                            t("Checked at"),
                             clock(time),
-                            t("新连接", "New connections"),
+                            t("New connections"),
                             data.counts.new
                         ),
                         p,
@@ -220,18 +210,15 @@ impl Review {
             let explanation = if applied.is_none() {
                 if candidate.source().behavior == Behavior::Cidr {
                     t(
-                        "仅比对连接记录中的 IP，不查询 DNS。IP 可能在选定路径后才获得；匹配规则时未必可用。",
                         "Only recorded IPs are compared. No DNS lookups. An IP learned after routing may have been unavailable to the rule.",
                     )
                 } else {
                     t(
-                        "仅离线比对名单。实际命中取决于规则顺序和匹配时已知的信息。不会发起请求或查询 DNS。",
                         "Offline list membership only. Matching depends on rule order and available data. No probes or DNS lookups.",
                     )
                 }
             } else {
                 t(
-                    "请在原应用中新建连接后复核。仅比较应用后开始记录的活动连接。离开此页会结束对比和本次撤销。",
                     "Reconnect in the original app, then check. Only active connections recorded after Apply count. Leaving ends comparison and undo.",
                 )
             };
@@ -239,11 +226,8 @@ impl Review {
             if data.counts.connections == 0 {
                 page = page.child(sheet(p).child(empty(
                     Icon::Connections,
-                    t("暂无活动连接", "No active connections"),
-                    t(
-                        "先产生需要检查的流量，再重新对比。",
-                        "Start the traffic you want to check, then compare again.",
-                    ),
+                    t("No active connections"),
+                    t("Start the traffic you want to check, then compare again."),
                     p,
                 )));
             } else {
@@ -257,7 +241,7 @@ impl Review {
                 s.child(
                     action(
                         "impact-undo",
-                        t("撤销本次变更", "Undo this change"),
+                        t("Undo this change"),
                         Some(Icon::History),
                         false,
                         p,
@@ -270,9 +254,9 @@ impl Review {
                 action(
                     "impact-read",
                     if applied.is_some() {
-                        t("复核新连接", "Check new connections")
+                        t("Check new connections")
                     } else {
-                        t("重新对比", "Compare again")
+                        t("Compare again")
                     },
                     Some(Icon::Refresh),
                     applied.is_some() || self.verified.is_none() || self.requests.error.is_some(),
@@ -291,7 +275,7 @@ impl Review {
                     s.child(
                         action(
                             "impact-apply",
-                            t("预览并应用", "Review & apply"),
+                            t("Review & apply"),
                             Some(Icon::Check),
                             true,
                             p,
@@ -361,11 +345,8 @@ impl Review {
         if indices.is_empty() {
             return sheet(p).child(empty(
                 Icon::Search,
-                t("没有匹配的连接", "No matching connections"),
-                t(
-                    "试试其他分类或搜索词。",
-                    "Try another category or search term.",
-                ),
+                t("No matching connections"),
+                t("Try another category or search term."),
                 p,
             ));
         }
@@ -389,14 +370,8 @@ fn target_row(result: &RuleImpact, i: usize, p: Palette, cx: &Context<JetClash>)
     let target = &result.baseline().targets[i];
     let after = result.observations().map(|(_, rows)| &rows[i]);
     let status = classify(target, after);
-    let endpoint = target
-        .endpoint()
-        .unwrap_or_else(|| t("未知", "Unknown").into());
-    let mut description = vec![format!(
-        "{} × {}",
-        t("变更前", "Before"),
-        target.routes.total()
-    )];
+    let endpoint = target.endpoint().unwrap_or_else(|| t("Unknown").into());
+    let mut description = vec![format!("{} × {}", t("Before"), target.routes.total())];
     if let Some(process) = target.process() {
         description.push(process.to_owned());
     }
@@ -484,18 +459,18 @@ fn differences(target: &Target, row: &Observation) -> Option<String> {
     let after = row.new.counts.keys().next()?;
     let mut fields = Vec::with_capacity(4);
     if before.rule != after.rule {
-        fields.push(t("规则", "Rule"));
+        fields.push(t("Rule"));
     }
     if before.payload != after.payload || before.payload_hidden() != after.payload_hidden() {
-        fields.push(t("规则内容", "Rule payload"));
+        fields.push(t("Rule payload"));
     } else if target.hidden_payload_changed(row) {
-        fields.push(t("隐藏的规则内容已变更", "Hidden rule payload changed"));
+        fields.push(t("Hidden rule payload changed"));
     }
     if before.chain != after.chain {
-        fields.push(t("代理链", "Chain"));
+        fields.push(t("Chain"));
     }
     if before.providers != after.providers {
-        fields.push(t("代理提供器", "Proxy providers"));
+        fields.push(t("Proxy providers"));
     }
     Some(fields.join(" · "))
 }
@@ -506,9 +481,7 @@ impl Detail {
         let target = &result.baseline().targets[self.index];
         let after = result.observations().map(|(_, rows)| &rows[self.index]);
         let status = classify(target, after);
-        let endpoint = target
-            .endpoint()
-            .unwrap_or_else(|| t("未知", "Unknown").into());
+        let endpoint = target.endpoint().unwrap_or_else(|| t("Unknown").into());
         let meta = panel(p)
             .child(
                 flow()
@@ -523,56 +496,49 @@ impl Detail {
                     .child(badge(status.label(), status.color(p), p)),
             )
             .child(field(
-                t("进程", "Process"),
-                target.process().unwrap_or(t("未知", "Unknown")).to_owned(),
+                t("Process"),
+                target.process().unwrap_or(t("Unknown")).to_owned(),
                 p,
             ))
             .when_some(target.context(), |s, details| {
-                s.child(field(t("来源", "Source"), details, p))
+                s.child(field(t("Source"), details, p))
             })
             .child(divider(p))
             .child(field(
-                t("原名单", "Previous list"),
+                t("Previous list"),
                 coverage(target.before.as_ref()).to_owned(),
                 p,
             ))
             .child(field(
-                t("候选名单", "Candidate list"),
+                t("Candidate list"),
                 coverage(Some(&target.candidate)).to_owned(),
                 p,
             ))
             .when_some(after, |s, row| {
                 s.child(field(
-                    t("命中规则", "Rule match"),
+                    t("Rule match"),
                     matched(result.baseline().matched(row)),
                     p,
                 ))
                 .when_some(differences(target, row), |s, changes| {
                     s.child(
-                        field(t("路径已变", "Route changed"), changes.clone(), p)
+                        field(t("Route changed"), changes.clone(), p)
                             .id("impact-differences")
                             .test_support()
                             .role(Role::Group)
                             .aria_label(changes),
                     )
                 })
-                .child(field(
-                    t("旧连接", "Old connections"),
-                    row.old.to_string(),
-                    p,
-                ))
+                .child(field(t("Old connections"), row.old.to_string(), p))
                 .when(row.uncertain > 0, |s| {
-                    s.child(field(t("未知", "Unknown"), row.uncertain.to_string(), p))
+                    s.child(field(t("Unknown"), row.uncertain.to_string(), p))
                 })
             });
         scroll(("impact-detail", self.index)).child(meta)
             .child(self.routes(0, &target.routes, p, cx))
             .when_some(after, |s, row| s.child(self.routes(1, &row.new, p, cx)))
             .child(note(
-                t(
-                    "快照可能漏掉短连接。记录开始前可能已选好路径，自动选组也会改变路径。对比无法证明可达性或变更原因。",
-                    "Snapshots can miss short connections. A route may be chosen before recording starts or change automatically. This comparison cannot prove reachability or cause."
-                ), p,
+                t("Snapshots can miss short connections. A route may be chosen before recording starts or change automatically. This comparison cannot prove reachability or cause."), p,
             ).flex_shrink_0())
     }
 
@@ -580,9 +546,9 @@ impl Detail {
         let count = routes.counts.len();
         let page = self.pages[side].min(count.saturating_sub(1));
         let heading = if side == 0 {
-            t("变更前", "Before")
+            t("Before")
         } else {
-            t("新连接", "New connections")
+            t("New connections")
         };
         let tool_for = |forward: bool| {
             let icon = if forward != i18n::rtl() {
@@ -591,9 +557,9 @@ impl Detail {
                 Icon::Left
             };
             let label = if forward {
-                t("下一条路径", "Next route")
+                t("Next route")
             } else {
-                t("上一条路径", "Previous route")
+                t("Previous route")
             };
             tool(("impact-page", side * 2 + forward as usize), label, icon, p).on_click(
                 cx.listener(move |app, _, _, cx| {
@@ -631,11 +597,7 @@ impl Detail {
             )
             .when(routes.missing > 0, |s| {
                 s.child(note(
-                    format!(
-                        "{}: {}",
-                        t("路径信息不完整", "Incomplete route data"),
-                        routes.missing
-                    ),
+                    format!("{}: {}", t("Incomplete route data"), routes.missing),
                     p,
                 ))
             });
@@ -659,15 +621,15 @@ impl Detail {
                 .collect::<Vec<_>>()
                 .join("\n");
             section = section
-                .child(field(t("规则", "Rule"), label, p))
+                .child(field(t("Rule"), label, p))
                 .when(route.payload_hidden() || !route.payload.is_empty(), |s| {
                     let payload = if route.payload_hidden() {
-                        t("已隐藏敏感规则内容", "Sensitive rule payload hidden").to_owned()
+                        t("Sensitive rule payload hidden").to_owned()
                     } else {
                         route.payload.clone()
                     };
                     s.child(
-                        field(t("规则内容", "Rule payload"), payload.clone(), p)
+                        field(t("Rule payload"), payload.clone(), p)
                             .id(("impact-payload", side))
                             .test_support()
                             .role(Role::Group)
@@ -675,14 +637,14 @@ impl Detail {
                     )
                 })
                 .child(
-                    field(t("代理链", "Chain"), chain.clone(), p)
+                    field(t("Chain"), chain.clone(), p)
                         .id(("impact-chain", side))
                         .test_support()
                         .role(Role::Group)
                         .aria_label(chain),
                 )
                 .when(!providers.is_empty(), |s| {
-                    s.child(field(t("代理提供器", "Proxy providers"), providers, p))
+                    s.child(field(t("Proxy providers"), providers, p))
                 });
         }
         section
