@@ -7,10 +7,17 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
-        export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+        if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+        else
+          export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+        fi
         xcodebuild -version
         echo 'kernel void probe() {}' > "$RUNNER_TEMP/probe.metal"
-        xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
+        if ! xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air" 2>/dev/null; then
+          xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
+        fi
         xcrun -sdk macosx metallib "$RUNNER_TEMP/probe.air" -o "$RUNNER_TEMP/probe.metallib"
         echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
     - name: Configure x64 Windows SDK shader compiler, libclang and NASM

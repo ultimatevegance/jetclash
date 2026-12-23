@@ -178,7 +178,7 @@ def candidate_source(run, artifact, sha, *, get=None):
     # A successful check/package/assemble run is insufficient. Require the four
     # actual guests, including a separate Windows window test, in this attempt.
     builders = {
-        "aarch64-apple-darwin": "macos-15",
+        "aarch64-apple-darwin": "macos-26",
         "x86_64-apple-darwin": "macos-15-intel",
         "x86_64-pc-windows-msvc": "windows-2025",
         "x86_64-unknown-linux-gnu": "ubuntu-24.04",
