@@ -9,9 +9,8 @@ SITE = ROOT / "site"
 SRC = ROOT / "website"
 BASE = "https://ultimatevegance.github.io/jetclash/"
 REPO = "https://github.com/ultimatevegance/jetclash"
-# An explicit empty publication state keeps the gallery and guides online
-# without ever offering a package from a withdrawn release.
-VERSION = None
+# Published release version advertised on the static website.
+VERSION = "v1.0.0"
 KEYS = """language theme system light dark download help title intro mac other
 home profiles proxies connections impact zoom close
 scenario before after guide packages requirements signing
