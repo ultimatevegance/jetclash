@@ -8,9 +8,7 @@ use objc2_app_kit::{
     NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName,
     NSMenu, NSMenuItem,
 };
-use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSMutableAttributedString, NSString,
-};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSMutableAttributedString, NSString};
 use std::ffi::c_void;
 use tray_icon::TrayIcon;
 
@@ -43,7 +41,11 @@ fn attr_segment(
         None => NSDictionary::from_slices(&[unsafe { NSFontAttributeName }], &[font_obj]),
     };
     unsafe {
-        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &string, Some(&attrs))
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &string,
+            Some(&attrs),
+        )
     }
 }
 
@@ -51,18 +53,13 @@ fn attr_segment(
 /// the Proxies page thresholds (`Fast` green, `Medium` orange/amber, `Slow`
 /// red, `Testing` blue) while leaving the proxy name uncolored so AppKit flips
 /// it cleanly on highlight and light/dark appearance changes.
-pub(super) fn style_proxy_item(
-    item: &NSMenuItem,
-    name: &str,
-    latency: Option<&TrayLatency>,
-) {
+pub(super) fn style_proxy_item(item: &NSMenuItem, name: &str, latency: Option<&TrayLatency>) {
     let Some(latency) = latency else {
         item.setAttributedTitle(None);
         return;
     };
-    let lat_font = NSFont::monospacedDigitSystemFontOfSize_weight(13.0, unsafe {
-        NSFontWeightMedium
-    });
+    let lat_font =
+        NSFont::monospacedDigitSystemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium });
     let menu_font = NSFont::menuFontOfSize(0.0);
     let lat_color = color_for_tone(latency.tone);
     let sep_color = NSColor::secondaryLabelColor();

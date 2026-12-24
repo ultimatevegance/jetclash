@@ -375,11 +375,13 @@ fn rows(s: &State) -> Vec<Row> {
 mod native {
     use super::*;
     use std::collections::HashMap;
+    #[cfg(target_os = "macos")]
+    use tray_icon::menu::ContextMenu;
     use tray_icon::{
         Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{
-            CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
-            PredefinedMenuItem, Submenu,
+            CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
+            Submenu,
         },
     };
 
