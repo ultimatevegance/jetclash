@@ -257,14 +257,18 @@ impl Service {
     }
 
     fn quiesce(&self) -> Result<()> {
-        if self.status()?.dwCurrentState == SERVICE_RUNNING {
+        let end = Instant::now() + Duration::from_millis(500);
+        while self.status()?.dwCurrentState == SERVICE_RUNNING {
             let mut status = SERVICE_STATUS::default();
             // SAFETY: only an administrator may issue this private control.
             // The running service refuses it until every lease is closed.
-            ensure!(
-                unsafe { ControlService(self.raw(), MAINTENANCE, &mut status) } != 0,
-                INVALID
-            );
+            if unsafe { ControlService(self.raw(), MAINTENANCE, &mut status) } != 0 {
+                break;
+            }
+            // Retry briefly so an in-flight read-only status probe does not
+            // race with maintenance, while an active lease still fails fast.
+            ensure!(Instant::now() < end, INVALID);
+            std::thread::sleep(Duration::from_millis(25));
         }
         self.wait(SERVICE_STOPPED)?;
         self.configure(None, false)?;

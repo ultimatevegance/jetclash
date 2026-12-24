@@ -288,13 +288,20 @@ fn available(port: u16, udp: bool) -> bool {
 }
 
 fn unused(n: &Network, avoid: &[u16]) -> Result<u16> {
-    for _ in 0..32 {
-        let port = TcpListener::bind((LOCAL, 0))?.local_addr()?.port();
-        if !avoid.contains(&port)
+    let free = |port: u16| {
+        !avoid.contains(&port)
             && !n.ports().any(|p| p == port)
             && !n.active_forwards().any(|f| f.target_port == port)
-            && UdpSocket::bind((LOCAL, port)).is_ok()
-        {
+    };
+    for _ in 0..32 {
+        let port = TcpListener::bind((LOCAL, 0))?.local_addr()?.port();
+        if free(port) && UdpSocket::bind((LOCAL, port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    for _ in 0..32 {
+        let port = UdpSocket::bind((LOCAL, 0))?.local_addr()?.port();
+        if free(port) && TcpListener::bind((LOCAL, port)).is_ok() {
             return Ok(port);
         }
     }

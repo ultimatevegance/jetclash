@@ -268,13 +268,53 @@ pub(crate) fn run<W: Window>(home: &Path, mut launch: impl FnMut() -> Result<W>)
             println!("PASS: forced exit released the runtime file, lock and listeners");
         } else {
             ensure!(!record.try_exists()?);
-            let (width, height): (u32, u32) = serde_json::from_slice(&fs::read(&geometry)?)?;
+            let (width, height) = parse_saved_window(&fs::read(&geometry)?)?;
             ensure!(width >= 820 && height >= 560);
             println!(
                 "PASS: normal quit saved window size and removed the launch record and runtime file"
             );
         }
     }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedWindow {
+    Geometry {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+    },
+    Legacy(u32, u32),
+}
+
+fn parse_saved_window(bytes: &[u8]) -> Result<(u32, u32)> {
+    match serde_json::from_slice::<SavedWindow>(bytes)? {
+        SavedWindow::Geometry {
+            width,
+            height,
+            x,
+            y,
+        } => {
+            ensure!(x.is_some() && y.is_some());
+            Ok((width, height))
+        }
+        SavedWindow::Legacy(width, height) => Ok((width, height)),
+    }
+}
+
+#[test]
+fn parses_saved_window_geometry_object_and_legacy_tuple() -> Result<()> {
+    assert_eq!(
+        parse_saved_window(br#"{"width":1120,"height":742,"x":120,"y":80}"#)?,
+        (1120, 742)
+    );
+    assert_eq!(parse_saved_window(b"[ 954, 666 ]\n")?, (954, 666));
+    assert!(parse_saved_window(br#"{"width":1120,"height":742}"#).is_err());
     Ok(())
 }
 
