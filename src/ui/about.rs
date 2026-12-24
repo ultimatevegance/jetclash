@@ -82,7 +82,7 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
-        "v1.0.0" => Some(t(
+        "v1.0.0" | "v1.0.1" => Some(t(
             "Manage the TUN service in Settings → Network. Confirm each TUN session separately after installation. Preview which destinations a rule update affects, then check the matched rule and proxy chain on new connections.",
         )),
         _ => None,

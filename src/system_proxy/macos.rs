@@ -5,37 +5,23 @@
 use super::ProxyStatus;
 use super::engine::{Backend, Bypass, Changes, Endpoint, PROTOCOLS, Pac, Session};
 use anyhow::{Context, Result, ensure};
-use std::{
-    ffi::c_void,
-    ptr::{null, null_mut},
-};
+use std::{ffi::c_void, process::Command, ptr::null};
 
 type Ref = *const c_void;
-type Auth = *mut c_void;
 const SINT64: isize = 4; // kCFNumberSInt64Type
-
-#[link(name = "Security", kind = "framework")]
-unsafe extern "C" {
-    fn AuthorizationCreate(rights: Ref, env: Ref, flags: u32, out: *mut Auth) -> i32;
-    fn AuthorizationFree(auth: Auth, flags: u32) -> i32;
-}
 
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
     fn SCError() -> i32;
-    fn SCPreferencesCreateWithAuthorization(alloc: Ref, name: Ref, id: Ref, auth: Auth) -> Ref;
-    fn SCPreferencesLock(prefs: Ref, wait: u8) -> u8;
-    fn SCPreferencesUnlock(prefs: Ref) -> u8;
-    fn SCPreferencesCommitChanges(prefs: Ref) -> u8;
-    fn SCPreferencesApplyChanges(prefs: Ref) -> u8;
+    fn SCPreferencesCreate(alloc: Ref, name: Ref, id: Ref) -> Ref;
     fn SCDynamicStoreCopyValue(store: Ref, key: Ref) -> Ref;
     fn SCDynamicStoreCopyProxies(store: Ref) -> Ref;
     fn SCNetworkServiceCopy(prefs: Ref, id: Ref) -> Ref;
+    fn SCNetworkServiceGetName(service: Ref) -> Ref;
     fn SCNetworkServiceGetEnabled(service: Ref) -> u8;
     fn SCNetworkServiceCopyProtocol(service: Ref, kind: Ref) -> Ref;
     fn SCNetworkProtocolGetEnabled(protocol: Ref) -> u8;
     fn SCNetworkProtocolGetConfiguration(protocol: Ref) -> Ref;
-    fn SCNetworkProtocolSetConfiguration(protocol: Ref, config: Ref) -> u8;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -46,9 +32,13 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
     fn CFDictionaryContainsKey(dict: Ref, key: Ref) -> u8;
     fn CFDictionaryCreateMutableCopy(alloc: Ref, capacity: isize, dict: Ref) -> Ref;
+    #[cfg(test)]
     fn CFDictionarySetValue(dict: Ref, key: Ref, value: Ref);
+    #[cfg(test)]
     fn CFDictionaryRemoveValue(dict: Ref, key: Ref);
+    #[cfg(test)]
     static kCFTypeArrayCallBacks: u8;
+    #[cfg(test)]
     fn CFArrayCreate(alloc: Ref, values: *const Ref, count: isize, callbacks: Ref) -> Ref;
     fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: Ref) -> isize;
@@ -60,6 +50,7 @@ unsafe extern "C" {
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberIsFloatType(value: Ref) -> u8;
     fn CFNumberGetValue(value: Ref, kind: isize, out: *mut i64) -> u8;
+    #[cfg(test)]
     fn CFNumberCreate(alloc: Ref, kind: isize, value: *const i64) -> Ref;
 }
 
@@ -97,11 +88,13 @@ impl Owned {
         }
     }
 
+    #[cfg(test)]
     fn number(n: i64) -> Result<Self> {
         // SAFETY: SINT64 specifies the exact width and signedness of n.
         unsafe { Self::take(CFNumberCreate(null(), SINT64, &n), "CFNumber") }
     }
 
+    #[cfg(test)]
     fn strings(values: &[String]) -> Result<Self> {
         let strings = values
             .iter()
@@ -251,6 +244,7 @@ impl Dictionary {
         Ok(())
     }
 
+    #[cfg(test)]
     fn apply(&mut self, changes: Changes) -> Result<()> {
         for (name, change) in PROTOCOLS.into_iter().zip(changes.endpoints) {
             if let Some(endpoint) = change {
@@ -298,6 +292,7 @@ impl Dictionary {
         Ok(Some(T::try_from(n).ok().context("Invalid proxy setting")?))
     }
 
+    #[cfg(test)]
     fn set(&mut self, key: &str, value: Option<Owned>) -> Result<()> {
         let key = Owned::string(key)?;
         // SAFETY: mutable copy of a system property list retains keys and values.
@@ -349,6 +344,7 @@ impl Dictionary {
         }))
     }
 
+    #[cfg(test)]
     fn edit(&mut self, name: &str, endpoint: Endpoint) -> Result<()> {
         self.set(
             &format!("{name}Enable"),
@@ -453,85 +449,56 @@ pub(super) fn inspect() -> Result<ProxyStatus> {
     config.status(service_label(name.as_deref(), interface.as_deref()))
 }
 
-struct Authorization(Auth);
-
-impl Drop for Authorization {
-    fn drop(&mut self) {
-        // SAFETY: successful AuthorizationCreate; preferences have been released.
-        unsafe {
-            AuthorizationFree(self.0, 0);
-        }
-    }
-}
-
-struct Locked {
-    prefs: Owned,
-    _authorization: Authorization,
-}
-
-impl Locked {
-    fn acquire() -> Result<Self> {
-        let name = Owned::string("JetClash")?;
-        let mut auth = null_mut();
-        // SAFETY: default authorization environment, system preferences ID and
-        // allocator. Retain authorization until the preferences session ends.
-        unsafe {
-            let status = AuthorizationCreate(null(), null(), 0, &mut auth);
-            ensure!(
-                status == 0 && !auth.is_null(),
-                "Authorization failed ({status})"
-            );
-            let authorization = Authorization(auth);
-            let prefs = Owned::take(
-                SCPreferencesCreateWithAuthorization(null(), name.0, null(), auth),
-                "Open network preferences",
-            )?;
-            ensure!(
-                SCPreferencesLock(prefs.0, 0) != 0,
-                "Unable to lock network preferences (SC {})",
-                SCError()
-            );
-            Ok(Self {
-                prefs,
-                _authorization: authorization,
-            })
-        }
-    }
-}
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        // SAFETY: only constructed following a successful lock.
-        unsafe {
-            SCPreferencesUnlock(self.prefs.0);
-        }
-    }
+fn run_networksetup(args: &[&str]) -> Result<()> {
+    let output = Command::new("/usr/sbin/networksetup")
+        .args(args)
+        .output()
+        .context("Run networksetup")?;
+    ensure!(
+        output.status.success(),
+        "networksetup {} failed ({})",
+        args.first().copied().unwrap_or_default(),
+        output.status
+    );
+    Ok(())
 }
 
 pub(super) struct Preferences;
 pub(super) struct Transaction {
     id: String,
+    service_name: String,
     config: Dictionary,
-    protocol: Owned,
-    _service: Owned,
-    locked: Locked,
 }
 
 impl Backend for Preferences {
     type Session = Transaction;
 
+    fn supports_local_bypass(&self) -> bool {
+        false
+    }
+
     fn open(&self, service: Option<&str>) -> Result<Transaction> {
-        let locked = Locked::acquire()?;
+        let name = Owned::string("JetClash")?;
         let id = match service {
             Some(id) => id.to_owned(),
             None => primary_service()?,
         };
-        // SAFETY: lock, service and protocol remain alive for the transaction.
+        // SAFETY: SCPreferencesCreate opens network preferences read-only
+        // without requesting an authorization prompt. Writes go through Apple's
+        // entitled /usr/sbin/networksetup helper.
         unsafe {
+            let prefs = Owned::take(
+                SCPreferencesCreate(null(), name.0, null()),
+                "Open network preferences",
+            )?;
             let network = Owned::take(
-                SCNetworkServiceCopy(locked.prefs.0, Owned::string(&id)?.0),
+                SCNetworkServiceCopy(prefs.0, Owned::string(&id)?.0),
                 "Find network service",
             )?;
+            let raw_name = SCNetworkServiceGetName(network.0);
+            ensure!(!raw_name.is_null(), "Missing network service name");
+            let service_name = Dictionary::decode(raw_name, "UserDefinedName")?;
+            ensure!(!service_name.is_empty(), "Empty network service name");
             let protocol = Owned::take(
                 SCNetworkServiceCopyProtocol(network.0, Owned::string("Proxies")?.0),
                 "Find proxy protocol",
@@ -546,10 +513,8 @@ impl Backend for Preferences {
             }
             Ok(Transaction {
                 id,
+                service_name,
                 config,
-                protocol,
-                _service: network,
-                locked,
             })
         }
     }
@@ -573,33 +538,65 @@ impl Session for Transaction {
     }
 
     fn bypass(&self) -> Result<Bypass> {
-        self.config.bypass()
+        Ok(Bypass {
+            entries: self.config.bypass()?.entries,
+            local: None,
+        })
     }
 
     fn write(&mut self, changes: Changes) -> Result<()> {
-        let dirty = changes.dirty();
-        self.config.apply(changes)?;
-        let prefs = self.locked.prefs.0;
-        // SAFETY: all three edits are staged on a private mutable copy. One
-        // commit under the exclusive preferences lock publishes them together.
-        unsafe {
-            if dirty {
-                ensure!(
-                    SCNetworkProtocolSetConfiguration(self.protocol.0, self.config.raw()) != 0,
-                    "Stage proxy failed (SC {})",
-                    SCError()
-                );
-                ensure!(
-                    SCPreferencesCommitChanges(prefs) != 0,
-                    "Commit proxy failed (SC {})",
-                    SCError()
-                );
+        for (name, change) in PROTOCOLS.into_iter().zip(changes.endpoints) {
+            let Some(endpoint) = change else {
+                continue;
+            };
+            let (set_cmd, state_cmd) = match name {
+                "HTTP" => ("-setwebproxy", "-setwebproxystate"),
+                "HTTPS" => ("-setsecurewebproxy", "-setsecurewebproxystate"),
+                "SOCKS" => ("-setsocksfirewallproxy", "-setsocksfirewallproxystate"),
+                _ => anyhow::bail!("Unsupported proxy protocol: {name}"),
+            };
+            if endpoint.enabled.unwrap_or_default() != 0 {
+                let host = endpoint.host.as_deref().context("Missing proxy host")?;
+                let port = endpoint.port.context("Missing proxy port")?.to_string();
+                run_networksetup(&[set_cmd, &self.service_name, host, &port, "off"])?;
+            } else {
+                let current = self.config.endpoint(name).ok().flatten();
+                if let (Some(host), Some(port)) = (
+                    endpoint.host.as_deref().filter(|h| !h.is_empty()),
+                    endpoint.port.filter(|&p| p != 0),
+                ) && current
+                    .as_ref()
+                    .is_none_or(|c| c.host.as_deref() != Some(host) || c.port != Some(port))
+                {
+                    let port_str = port.to_string();
+                    run_networksetup(&[set_cmd, &self.service_name, host, &port_str, "off"])?;
+                }
+                run_networksetup(&[state_cmd, &self.service_name, "off"])?;
             }
-            ensure!(
-                SCPreferencesApplyChanges(prefs) != 0,
-                "Apply proxy failed (SC {})",
-                SCError()
-            );
+        }
+        if let Some(pac) = changes.pac {
+            if pac.enabled.unwrap_or_default() != 0 {
+                let url = pac.url.as_deref().context("Missing PAC URL")?;
+                run_networksetup(&["-setautoproxyurl", &self.service_name, url])?;
+            } else {
+                let current = self.config.pac().ok();
+                if let Some(url) = pac.url.as_deref().filter(|u| !u.is_empty())
+                    && current.as_ref().and_then(|c| c.url.as_deref()) != Some(url)
+                {
+                    run_networksetup(&["-setautoproxyurl", &self.service_name, url])?;
+                }
+                run_networksetup(&["-setautoproxystate", &self.service_name, "off"])?;
+            }
+        }
+        if let Some(bypass) = changes.bypass {
+            let mut args = vec!["-setproxybypassdomains", self.service_name.as_str()];
+            let entries = bypass.entries.as_deref().unwrap_or(&[]);
+            if entries.is_empty() {
+                args.push("Empty");
+            } else {
+                args.extend(entries.iter().map(String::as_str));
+            }
+            run_networksetup(&args)?;
         }
         Ok(())
     }

@@ -62,12 +62,31 @@ fn tray_choices(group: &Group, count: usize) -> Vec<&Node> {
     choices
 }
 
-fn tray_latency(delay: Delay) -> Option<String> {
+fn tray_latency(delay: Delay) -> Option<jetclash_desktop::TrayLatency> {
+    use jetclash_desktop::{LatencyTone, TrayLatency};
     Some(match delay {
-        Delay::Measured(ms) => format!("{ms} ms"),
-        Delay::Timeout => t("Timeout").into(),
-        Delay::Error => t("Failed").into(),
-        Delay::Testing => t("Testing").into(),
+        Delay::Measured(ms) => TrayLatency {
+            text: format!("{ms} ms"),
+            tone: if ms < 180 {
+                LatencyTone::Fast
+            } else if ms < 500 {
+                LatencyTone::Medium
+            } else {
+                LatencyTone::Slow
+            },
+        },
+        Delay::Timeout => TrayLatency {
+            text: t("Timeout").into(),
+            tone: LatencyTone::Slow,
+        },
+        Delay::Error => TrayLatency {
+            text: t("Failed").into(),
+            tone: LatencyTone::Slow,
+        },
+        Delay::Testing => TrayLatency {
+            text: t("Testing").into(),
+            tone: LatencyTone::Testing,
+        },
         Delay::Untested => return None,
     })
 }
@@ -92,7 +111,21 @@ fn tray_selection_uses_the_actual_node_within_budget() {
     assert_eq!(choices[79].name, "78");
     group.now = "removed".into();
     assert_eq!(tray_choices(&group, 1)[0].name, "0");
-    assert_eq!(tray_latency(Delay::Measured(37)).as_deref(), Some("37 ms"));
+    assert_eq!(
+        tray_latency(Delay::Measured(37)),
+        Some(jetclash_desktop::TrayLatency {
+            text: "37 ms".into(),
+            tone: jetclash_desktop::LatencyTone::Fast,
+        })
+    );
+    assert_eq!(
+        tray_latency(Delay::Measured(250)).map(|l| l.tone),
+        Some(jetclash_desktop::LatencyTone::Medium)
+    );
+    assert_eq!(
+        tray_latency(Delay::Measured(650)).map(|l| l.tone),
+        Some(jetclash_desktop::LatencyTone::Slow)
+    );
     assert_eq!(tray_latency(Delay::Untested), None);
 }
 
@@ -635,6 +668,7 @@ impl JetClash {
             tun: tun::active(&self.core),
             tun_unknown: tun::unknown(&self.core),
             mode: self.state.network.mode.as_str().into(),
+            tray_speed: p.tray_speed,
             language: i18n::language().into(),
             active: self.state.active.to_string(),
             profiles: self
@@ -897,6 +931,7 @@ impl JetClash {
                 self.setting("run", w, cx)
             }
             Action::ToggleSystem => self.send(Command::System(!self.core.system), cx),
+            Action::ToggleTraySpeed => self.prefs(cx, |p| p.tray_speed = !p.tray_speed),
             Action::ToggleTun | Action::RetryTunCleanup | Action::ToggleCore => {
                 if !driven() {
                     show_window(w, cx);

@@ -249,7 +249,14 @@ impl Worker {
                         }
                         self.groups = groups.clone();
                     }
+                    let trigger_auto_delay =
+                        matches!(&event, Event::Groups(groups) if !groups.is_empty())
+                            && std::mem::take(&mut self.auto_delay_on_groups);
                     self.emit(event);
+                    if trigger_auto_delay {
+                        self.last_delay = Instant::now();
+                        let _ = self.delay_all();
+                    }
                 }
                 Output::Imported(profile, activate) => {
                     self.imported(*profile, activate)?;

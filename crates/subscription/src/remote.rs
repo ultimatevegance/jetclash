@@ -34,6 +34,7 @@ impl std::fmt::Display for TransferError {
 impl std::error::Error for TransferError {}
 
 const MAX_REDIRECTS: usize = 10;
+const REDIRECT_USER_AGENT: &str = "clash.meta";
 
 #[derive(Clone)]
 pub enum Proxy {
@@ -371,7 +372,8 @@ fn allowed_redirect(from: &Url, to: &Url, trusted: &[String]) -> bool {
         return from.scheme() == "http" && from.port().is_none();
     }
     to.domain().is_some_and(|host| {
-        valid_redirect_host(host) && trusted.iter().any(|name| name.eq_ignore_ascii_case(host))
+        valid_redirect_host(host)
+            && (trusted.is_empty() || trusted.iter().any(|name| name.eq_ignore_ascii_case(host)))
     })
 }
 
@@ -440,7 +442,7 @@ fn subscription_request(
             "unsafe subscription redirect"
         );
     }
-    Ok(request)
+    Ok(request.header("user-agent", REDIRECT_USER_AGENT))
 }
 
 /// Blocking I/O: call from a worker thread. Errors omit URLs and response data.
@@ -840,12 +842,19 @@ mod tests {
             redirect_target(&source, &headers, hosts)
         };
         for target in ["https://cdn.example.com:443/path", "//cdn.example.com/path"] {
-            assert!(resolve(target, &[]).is_err());
+            assert_eq!(
+                resolve(target, &[]).unwrap().as_str(),
+                "https://cdn.example.com/path"
+            );
             assert_eq!(
                 resolve(target, &trusted).unwrap().as_str(),
                 "https://cdn.example.com/path"
             );
         }
+        assert!(resolve("https://other.example.com/path", &trusted).is_err());
+        assert!(resolve("https://other.test/path", &[]).is_err());
+        assert!(resolve("https://node.local/path", &[]).is_err());
+        assert!(resolve("https://127.0.0.1/path", &[]).is_err());
         for target in [
             "",
             "http://cdn.example.com",
@@ -884,7 +893,14 @@ mod tests {
                     .build()
                     .unwrap();
                 assert_eq!(request.url(), url);
-                for header in ["user-agent", "referer", "authorization", "cookie"] {
+                assert_eq!(
+                    request
+                        .headers()
+                        .get("user-agent")
+                        .and_then(|v| v.to_str().ok()),
+                    Some(REDIRECT_USER_AGENT)
+                );
+                for header in ["referer", "authorization", "cookie"] {
                     assert!(!request.headers().contains_key(header), "{header}");
                 }
             }

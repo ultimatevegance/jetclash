@@ -137,9 +137,11 @@ impl JetClash {
         let caption = format!("{}/{} · {}", i + 1, chain.len(), group.name);
         let detail = format!("{} · {}: {}", group.name, t("Current member"), group.now);
         let content = tile_text(caption, &group.now, short, p);
+        let inner_radius = (p.radius.card - 8.).max(p.radius.row);
         let mut body = row()
             .size_full()
             .px(px(8.))
+            .py(px(if short { 4. } else { 6. }))
             .gap(px(4.))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .when(i > 0, |s| s.child(level.step(i - 1, p, cx)));
@@ -154,9 +156,11 @@ impl JetClash {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .gap(px(4.))
+                .px(px(10.))
+                .gap(px(6.))
+                .rounded(px(inner_radius))
                 .when(i18n::rtl(), |s| s.flex_row_reverse())
-                .hover(move |s| s.bg(p.hover))
+                .hover(move |s| s.bg(p.soft))
                 .child(content)
                 .child(icon(Icon::Proxies, 16., p.blue))
                 .on_click(cx.listener(move |app, _, w, cx| {

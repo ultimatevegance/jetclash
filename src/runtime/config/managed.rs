@@ -156,7 +156,11 @@ pub(in crate::runtime) fn bind_tun(
         .context(DNS)?;
     for (key, value) in dns.iter() {
         match key.to_ascii_lowercase().as_str() {
-            "fake-ip-range" => ensure!(key == "fake-ip-range" && value == "198.18.0.1/16", DNS),
+            "fake-ip-range" => ensure!(
+                key == "fake-ip-range"
+                    && matches!(value.as_str(), Some("198.18.0.1/16" | "198.18.0.1/15")),
+                DNS
+            ),
             "fake-ip-range6" => ensure!(
                 key == "fake-ip-range6" && value == "fdfe:dcba:9876::1/64",
                 DNS
@@ -325,6 +329,36 @@ mod tests {
             let error = tun_options(&net).unwrap_err();
             assert!(!format!("{error:#}").contains("private-value"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tun_normalizes_standard_rfc2544_fake_ip_15_and_stripped_self_dns() -> Result<()> {
+        let mut state = State::default();
+        state.network.tun = true;
+        state.profiles[0].yaml = r#"
+dns:
+  enable: true
+  ipv6: false
+  listen: 127.0.0.1:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/15
+  nameserver:
+    - 119.29.29.29
+    - https://dns.alidns.com/dns-query
+  proxy-server-nameserver:
+    - udp://127.0.0.1:1053
+rules: ['MATCH,REJECT']
+"#
+        .into();
+        let doc = compile_tun(&state)?;
+        assert_eq!(doc["dns"]["fake-ip-range"], "198.18.0.1/16");
+        assert!(doc["dns"].get("listen").is_none());
+        assert!(doc["dns"].get("proxy-server-nameserver").is_none());
+        assert_eq!(
+            doc["dns"]["nameserver"],
+            json!(["119.29.29.29", "https://dns.alidns.com/dns-query"])
+        );
         Ok(())
     }
 

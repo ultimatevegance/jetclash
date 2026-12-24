@@ -330,6 +330,7 @@ impl Overview {
         let groups = &snapshot.groups[self.dimension as usize];
         let head = line(p, 36.)
             .flex_shrink_0()
+            .rounded_t(px((p.radius.card - 1.).max(0.)))
             .bg(p.surface_alt)
             .child(cell("#", 48., p))
             .child(

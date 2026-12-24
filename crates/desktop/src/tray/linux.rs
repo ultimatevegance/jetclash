@@ -159,7 +159,7 @@ impl Tray {
         let base = pixels(png, 48)?;
         let mut model = Model {
             state: Arc::default(),
-            icon: icon(Status::Stopped.render(&base, 48, false)),
+            icon: icon(Status::STOPPED.render(&base, 48, false)),
             actions: tx,
             online: Arc::default(),
         };

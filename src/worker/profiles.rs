@@ -445,6 +445,9 @@ impl Worker {
         }
         next.profiles.push(profile);
         self.commit(next, activate, false)?;
+        if activate && self.runtime.status().running {
+            self.auto_delay_on_groups = true;
+        }
         self.emit(Event::Notice(msgid!("Profile imported").into()));
         Ok(())
     }

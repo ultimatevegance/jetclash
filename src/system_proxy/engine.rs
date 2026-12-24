@@ -216,6 +216,10 @@ pub(super) trait Backend {
     type Session: Session;
     /// Acquire the OS preferences lock before reading; hold through commit/apply.
     fn open(&self, service: Option<&str>) -> Result<Self::Session>;
+    /// Whether this backend manages macOS's ExcludeSimpleHostnames flag.
+    fn supports_local_bypass(&self) -> bool {
+        true
+    }
 }
 
 pub(super) trait Session {
@@ -346,11 +350,16 @@ impl<B: Backend> Controller<B> {
     ) -> Result<()> {
         ensure!(port != 0, "Invalid mixed port");
         let pac = pac_url.map(Pac::target).transpose()?;
-        let bypass = if pac.is_none() {
+        let mut bypass = if pac.is_none() {
             Some(Bypass::parse(bypass)?)
         } else {
             None
         };
+        if !self.backend.supports_local_bypass()
+            && let Some(b) = &mut bypass
+        {
+            b.local = None;
+        }
         if let Some(lease) = &self.lease {
             ensure!(
                 self.active

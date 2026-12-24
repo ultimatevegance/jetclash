@@ -544,15 +544,49 @@ impl JetClash {
         let proxy = if core.recovery {
             p.hit("system-proxy", t("Restore settings"))
                 .min_h(px(46.))
+                .when(!horizontal, |s| s.w_full().max_h(px(56.)))
+                .when(horizontal, |s| s.h(px(62.)))
                 .flex_1()
-                .px(px(8.))
+                .min_w_0()
+                .px(px(10.))
                 .rounded(px(p.radius.row))
-                .gap(px(7.))
-                .bg(p.amber.alpha(0.11))
-                .child(icon(Icon::Warning, 18., p.amber))
-                .child(strong(t("Restore system proxy"), 13., p.amber))
+                .gap(px(9.))
+                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                .bg(p.amber.alpha(0.10))
+                .border_1()
+                .border_color(p.amber.alpha(0.24))
+                .child(
+                    center()
+                        .size(px(if short || horizontal { 26. } else { 30. }))
+                        .flex_shrink_0()
+                        .rounded(px(p.radius.icon))
+                        .bg(p.amber.alpha(0.16))
+                        .child(icon(Icon::Warning, 16., p.amber)),
+                )
+                .child(
+                    col()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(1.))
+                        .when(i18n::rtl(), |s| s.items_end())
+                        .child(
+                            strong(t("Restore system proxy"), 13., p.ink)
+                                .truncate()
+                                .when(i18n::rtl(), |s| s.text_right()),
+                        )
+                        .when(!short || horizontal, |s| {
+                            s.child(
+                                text(t("Proxy recovery needed"), 11., p.amber)
+                                    .truncate()
+                                    .when(i18n::rtl(), |s| s.text_right()),
+                            )
+                        }),
+                )
+                .child(chevron(p))
+                .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
                 .when(!busy, |s| {
-                    s.on_click(cx.listener(|app, _, w, cx| app.setting("recover", w, cx)))
+                    s.hover(move |s| s.bg(p.amber.alpha(0.17)).border_color(p.amber.alpha(0.38)))
+                        .on_click(cx.listener(|app, _, w, cx| app.setting("recover", w, cx)))
                 })
         } else {
             toggle(
@@ -720,8 +754,10 @@ impl JetClash {
             } else {
                 g.name.clone()
             };
+            let inner_radius = (p.radius.card - 8.).max(p.radius.row);
             body =
                 body.px(px(10.))
+                    .py(px(if short { 4. } else { 6. }))
                     .gap(px(6.))
                     .when(choose_group, |s| {
                         s.child(
@@ -734,9 +770,11 @@ impl JetClash {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .gap(px(4.))
+                            .px(px(10.))
+                            .gap(px(6.))
+                            .rounded(px(inner_radius))
                             .when(i18n::rtl(), |s| s.flex_row_reverse())
-                            .hover(move |s| s.bg(p.hover))
+                            .hover(move |s| s.bg(p.soft))
                             .when(nested, |s| {
                                 let detail = format!("{} · {title}: {name}", t("Current member"));
                                 s.tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
@@ -787,12 +825,12 @@ impl JetClash {
                     p.hit("current-proxy-delay", test)
                         .tooltip(move |w, cx| Tooltip::new(test).build(w, cx))
                         .when(i18n::rtl(), |s| s.flex_row_reverse())
-                        .max_w(px(88.))
+                        .max_w(px(92.))
                         .h(px(32.))
-                        .px(px(6.))
-                        .gap(px(3.))
+                        .px(px(8.))
+                        .gap(px(4.))
                         .rounded(px(p.radius.pill))
-                        .hover(move |s| s.bg(p.hover))
+                        .hover(move |s| s.bg(p.soft))
                         .child(icon(Icon::Bolt, 15., p.blue))
                         .child(reading)
                         .on_click(cx.listener(move |app, _, _, cx| {
@@ -832,6 +870,7 @@ impl JetClash {
         let id = profile.id;
         let busy = self.updating.contains(&id);
         let failed = self.refresh_failed.contains_key(&id);
+        let inner_radius = (p.radius.card - 8.).max(p.radius.row);
         let action = tile(
             "current-profile",
             t("Manage profile"),
@@ -841,6 +880,10 @@ impl JetClash {
         )
         .flex_1()
         .min_w_0()
+        .when(remote.is_some(), |s| {
+            s.px(px(if short { 8. } else { 10. }))
+                .rounded(px(inner_radius))
+        })
         .child(
             tile_text(caption, &profiles::display_name(profile), short, p).when_some(
                 quota,
@@ -862,6 +905,9 @@ impl JetClash {
             .h_full()
             .flex_row()
             .items_center()
+            .when(remote.is_some(), |s| {
+                s.px(px(6.)).py(px(if short { 4. } else { 6. })).gap(px(4.))
+            })
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .child(action)
             .when(remote.is_some(), |s| {
@@ -879,8 +925,8 @@ impl JetClash {
                         if busy { Icon::Clock } else { Icon::Refresh },
                         p,
                     )
-                    .when(i18n::rtl(), |s| s.ml(px(12.)))
-                    .when(!i18n::rtl(), |s| s.mr(px(12.)))
+                    .when(i18n::rtl(), |s| s.ml(px(4.)))
+                    .when(!i18n::rtl(), |s| s.mr(px(4.)))
                     .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
                     .when(failed, |s| s.bg(p.red.alpha(0.12)))
                     .when(!busy, |s| {
@@ -1049,7 +1095,7 @@ fn tile(id: &'static str, label: &'static str, glyph: Icon, short: bool, p: Pale
         .gap(px(12.))
         .rounded(px(p.radius.card))
         .when(i18n::rtl(), |s| s.flex_row_reverse())
-        .hover(move |s| s.bg(p.hover))
+        .hover(move |s| s.bg(p.soft))
         .child(icon_plate(
             glyph,
             if glyph == Icon::Profiles {

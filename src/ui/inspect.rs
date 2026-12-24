@@ -500,7 +500,7 @@ fn choices(p: Palette, id: &'static str, selected: Option<usize>) -> Div {
         .flex_wrap()
 }
 fn sheet(p: Palette) -> Div {
-    card(p).flex_1().min_h_0()
+    card(p).flex_1().min_h_0().overflow_hidden()
 }
 fn line(p: Palette, h: f32) -> Div {
     flow()
@@ -1134,8 +1134,33 @@ impl JetClash {
             .child(count(n, total, p))
             .when(!providers, |s| {
                 s.child(
-                    action("rule-match-meta", t("Type & policy"), None, match_meta, p)
+                    p.hit("rule-match-meta", t("Type & policy"))
                         .aria_selected(match_meta)
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .flex_shrink_0()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .gap(px(5.))
+                        .rounded(px(p.radius.pill))
+                        .bg(if match_meta { p.tint } else { p.soft })
+                        .hover(move |s| s.bg(p.hover))
+                        .child(icon(
+                            if match_meta {
+                                Icon::CheckCircle
+                            } else {
+                                Icon::Circle
+                            },
+                            14.,
+                            if match_meta { p.blue } else { p.muted },
+                        ))
+                        .child(
+                            text(
+                                t("Type & policy"),
+                                12.,
+                                if match_meta { p.blue } else { p.dim },
+                            )
+                            .whitespace_nowrap(),
+                        )
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.inspect.match_rule_meta = !app.inspect.match_rule_meta;
                             app.reindex(cx);
@@ -1160,7 +1185,10 @@ impl JetClash {
             .gap(px(10.))
             .px(px(16.))
             .h(px(36.))
+            .rounded_t(px((p.radius.card - 1.).max(0.)))
             .bg(p.surface_alt)
+            .border_b_1()
+            .border_color(p.line)
             .flex_shrink_0()
             .child(cell("#", 54., p))
             .child(cell(t("Type"), kind_width, p))

@@ -1,6 +1,6 @@
 [package]
 name = "jetclash-desktop"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -22,3 +22,22 @@ winreg = "0.56"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSAttributedString",
+    "NSColor",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSMenu",
+    "NSMenuItem",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSAttributedString",
+    "NSDictionary",
+    "NSRange",
+    "NSString",
+] }

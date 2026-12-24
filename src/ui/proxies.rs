@@ -154,6 +154,9 @@ pub(super) struct Proxies {
     options: bool,
     collapsed: bool,
     hide_rail: bool,
+    split_mode: bool,
+    expanded: HashSet<String>,
+    initialized: bool,
     favorites: bool,
     filter: Filter,
     name_sort: bool,
@@ -312,6 +315,8 @@ impl Proxies {
         self.group = name.to_owned();
         self.last_group.clone_from(&self.group);
         self.collapsed = false;
+        self.expanded.insert(name.to_owned());
+        self.initialized = true;
         self.scroll = UniformListScrollHandle::default();
     }
 }
@@ -356,13 +361,26 @@ impl JetClash {
             self.proxies.collapsed = false;
             self.proxies.filter = Filter::All;
             self.proxies.favorites = false;
+            if !self.proxies.group.is_empty() {
+                self.proxies.expanded.insert(self.proxies.group.clone());
+                self.proxies.initialized = true;
+            }
+        }
+        let has_proxy_providers = self.providers.iter().any(|v| {
+            !v.rules
+                && !v.kind.eq_ignore_ascii_case("Compatible")
+                && !v.kind.eq_ignore_ascii_case("Inline")
+        });
+        if !has_proxy_providers && self.proxies.providers {
+            self.proxies.providers = false;
         }
         let mut page = col().flex_1().min_h_0().min_w_0().gap(px(12.));
         let providers = self.proxies.providers;
         let options = self.proxies.options;
         let wide = width >= SPLIT_WIDTH;
+        let split_mode = self.proxies.split_mode;
         let collapsed = self.proxies.collapsed;
-        let rail = split_view(width, self.proxies.hide_rail, collapsed);
+        let rail = split_mode && split_view(width, self.proxies.hide_rail, collapsed);
         let rail_width = (width * 0.235).clamp(244., 278.);
         let mut bar = proxy_row()
             .flex_shrink_0()
@@ -382,27 +400,63 @@ impl JetClash {
                 cancel.on_click(cx.listener(|app, _, _, cx| app.send(Command::CancelDelay, cx))),
             );
         }
-        bar = bar.child(
-            proxy_segments(p, "proxy-view", providers as usize)
-                .child(
-                    segment("proxy-groups", t("Groups"), !providers, p).on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.proxies.providers = false;
-                            app.proxies.collapsed = true;
+        if !providers && !split_mode && self.core.running {
+            let latency_sort = self.state.preferences.latency_sort;
+            let name_sort = !latency_sort && self.proxies.name_sort;
+            let mut sorts = proxy_segments(
+                p,
+                "proxy-top-sort",
+                if latency_sort { 2 } else { name_sort as usize },
+            );
+            for (k, (title, on)) in [
+                (t("Default"), !latency_sort && !name_sort),
+                (t("Name"), name_sort),
+                (t("Latency"), latency_sort),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                sorts = sorts.child(
+                    segment(("proxy-top-sort", k), title, on, p)
+                        .px(px(8.))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.proxies.name_sort = k == 1;
+                            if latency_sort != (k == 2) {
+                                app.prefs(cx, |v| v.latency_sort = k == 2);
+                            }
                             cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    segment("proxy-providers", t("Providers"), providers, p).on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.proxies.providers = true;
-                            app.proxies.options = false;
-                            cx.notify();
-                        },
-                    )),
-                ),
-        );
+                        })),
+                );
+            }
+            bar = bar
+                .child(sorts)
+                .child(self.proxy_stars("proxy-top-stars", p, cx));
+        }
+        if has_proxy_providers {
+            bar = bar.child(
+                proxy_segments(p, "proxy-view", providers as usize)
+                    .child(
+                        segment("proxy-groups", t("Groups"), !providers, p).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.proxies.providers = false;
+                                if app.proxies.split_mode {
+                                    app.proxies.collapsed = true;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        segment("proxy-providers", t("Providers"), providers, p).on_click(
+                            cx.listener(|app, _, _, cx| {
+                                app.proxies.providers = true;
+                                app.proxies.options = false;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
         if !providers {
             bar = bar.child(
                 tool("proxy-options", t("View options"), Icon::Settings, p)
@@ -469,7 +523,14 @@ impl JetClash {
         let prefs = &self.state.preferences;
         let mode = self.state.network.mode;
         if mode == Mode::Direct {
-            page = page.child(text(t("Direct mode bypasses proxy groups."), 13., p.dim));
+            page = page.child(
+                card(p).flex_shrink_0().px(px(14.)).py(px(10.)).child(
+                    proxy_row()
+                        .gap(px(8.))
+                        .child(icon(Icon::Info, 16., p.blue))
+                        .child(text(t("Direct mode bypasses proxy groups."), 13., p.dim)),
+                ),
+            );
         }
         let preselected = self.proxies.group != self.proxies.last_group;
         if preselected {
@@ -479,6 +540,8 @@ impl JetClash {
             self.proxies.group.clear();
             self.proxies.last_group.clear();
             self.proxies.filter = Filter::All;
+            self.proxies.expanded.clear();
+            self.proxies.initialized = false;
             self.proxies.scroll = UniformListScrollHandle::default();
         }
         self.proxies.last_mode = Some(mode);
@@ -489,6 +552,20 @@ impl JetClash {
             .as_ref()
             .is_none_or(|i| i.filters != filters || !Arc::ptr_eq(&i.groups, &self.groups))
         {
+            if self
+                .proxies
+                .index
+                .as_ref()
+                .is_some_and(|i| !Arc::ptr_eq(&i.groups, &self.groups))
+            {
+                let live: HashSet<_> = self.groups.iter().map(|g| g.name.as_str()).collect();
+                self.proxies
+                    .expanded
+                    .retain(|name| live.contains(name.as_str()));
+                if self.proxies.expanded.is_empty() {
+                    self.proxies.initialized = false;
+                }
+            }
             if self
                 .proxies
                 .index
@@ -504,6 +581,9 @@ impl JetClash {
                 |g, node| self.delay_for(g, node),
             ));
             self.proxies.order = None;
+        }
+        if !split_mode {
+            return self.proxies_accordion(page, width, p, cx);
         }
         let index = self.proxies.index.as_ref().unwrap();
         let current = index.active(&self.proxies.group);
@@ -590,7 +670,7 @@ impl JetClash {
                                 proxy_row().gap(px(10.)).w_full().h(px(height)).pb(px(10.));
                             for c in 0..columns {
                                 line = match nodes.get(r * columns + c) {
-                                    Some(&n) => line.child(app.proxy_node(group, n, p, cx)),
+                                    Some(&n) => line.child(app.proxy_node(group, i, n, p, cx)),
                                     None => line.child(spacer()),
                                 };
                             }
@@ -645,6 +725,7 @@ impl JetClash {
             (t("Icons"), prefs.show_group_icons),
             (t("Hidden groups"), prefs.show_hidden_groups),
             (t("Switch parent"), prefs.auto_select_parent),
+            (t("groups::Toggle sidebar"), self.proxies.split_mode),
         ]
         .into_iter()
         .enumerate()
@@ -672,13 +753,16 @@ impl JetClash {
                         if on { p.blue } else { p.muted },
                     ))
                     .child(text(title, 12., if on { p.blue } else { p.dim }).whitespace_nowrap())
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.prefs(cx, |v| match i {
-                            0 => v.show_flags = !on,
-                            1 => v.show_group_icons = !on,
-                            2 => v.show_hidden_groups = !on,
-                            _ => v.auto_select_parent = !on,
-                        })
+                    .on_click(cx.listener(move |app, _, _, cx| match i {
+                        0 => app.prefs(cx, |v| v.show_flags = !on),
+                        1 => app.prefs(cx, |v| v.show_group_icons = !on),
+                        2 => app.prefs(cx, |v| v.show_hidden_groups = !on),
+                        3 => app.prefs(cx, |v| v.auto_select_parent = !on),
+                        _ => {
+                            app.proxies.split_mode = !on;
+                            app.proxies.collapsed = false;
+                            cx.notify();
+                        }
                     })),
             );
         }
@@ -1080,7 +1164,314 @@ impl JetClash {
             )
     }
 
-    fn proxy_node(&self, g: &Group, n: usize, p: Palette, cx: &Context<Self>) -> Div {
+    fn proxies_accordion(
+        &mut self,
+        page: Div,
+        width: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let visible = self.proxies.index.as_ref().unwrap().visible.clone();
+        if !self.proxies.initialized
+            && self.proxies.expanded.is_empty()
+            && let Some(&first) = visible.first()
+        {
+            self.proxies
+                .expanded
+                .insert(self.groups[first].name.clone());
+            self.proxies.initialized = true;
+        }
+        if visible.is_empty() {
+            return page.child(card(p).flex_1().child(empty(
+                Icon::Search,
+                t("No matching groups"),
+                if self.groups.is_empty() {
+                    t("Refresh or check the active profile.")
+                } else {
+                    t("Check search, favorites and hidden groups.")
+                },
+                p,
+            )));
+        }
+        let prefs = &self.state.preferences;
+        let columns = usize::from(prefs.columns.clamp(1, 6))
+            .min(((width - 36.).max(220.) / 210.) as usize)
+            .max(1);
+        let auto_expand_search = !self
+            .proxies
+            .index
+            .as_ref()
+            .unwrap()
+            .filters
+            .query
+            .is_empty()
+            || self.proxies.favorites;
+        let mut list = div()
+            .id("proxy-accordion")
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .pb(px(12.));
+        for &gi in visible.iter() {
+            let expanded =
+                auto_expand_search || self.proxies.expanded.contains(&self.groups[gi].name);
+            list = list.child(self.proxy_group_card(gi, expanded, columns, p, cx));
+        }
+        page.child(list)
+    }
+
+    fn proxy_group_card(
+        &self,
+        gi: usize,
+        expanded: bool,
+        columns: usize,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let g = &self.groups[gi];
+        let prefs = &self.state.preferences;
+        let flags = prefs.show_flags;
+        let index = self.proxies.index.as_ref().unwrap();
+        let mut nodes = index.members[gi]
+            .clone()
+            .unwrap_or_else(|| (0..g.nodes.len()).collect());
+        let by_latency = prefs.latency_sort;
+        let by_name = !by_latency && self.proxies.name_sort;
+        if by_latency && !self.testing {
+            nodes.sort_by_cached_key(|&n| sortable(self.delay_for(g, &g.nodes[n])));
+        } else if by_name {
+            nodes.sort_by_cached_key(|&n| g.nodes[n].name.to_lowercase());
+        }
+        let pin = g.selectable && !manual(g);
+        let group_name = g.name.clone();
+        let toggle_name = group_name.clone();
+        let count = if nodes.len() == g.nodes.len() {
+            nodes.len().to_string()
+        } else {
+            format!("{}/{}", nodes.len(), g.nodes.len())
+        };
+        let active_node = g.nodes.iter().find(|n| n.name == g.now);
+        let active_delay = active_node.map(|n| latency(self.delay_for(g, n), p));
+        let active_label = if g.now.is_empty() {
+            "—".into()
+        } else {
+            label(&g.now, flags)
+        };
+        let chevron = if expanded {
+            Icon::Down
+        } else if i18n::rtl() {
+            Icon::Left
+        } else {
+            Icon::Right
+        };
+        let mut header_left = p
+            .hit(("proxy-acc-toggle", gi), group_name.clone())
+            .when(i18n::rtl(), |s| s.flex_row_reverse())
+            .flex_1()
+            .min_w_0()
+            .h(px(40.))
+            .px(px(6.))
+            .gap(px(9.))
+            .rounded(px(p.radius.row))
+            .hover(move |s| s.bg(p.soft))
+            .child(icon(chevron, 14., if expanded { p.blue } else { p.muted }))
+            .when(prefs.show_group_icons, |s| {
+                s.child(icon(
+                    if manual(g) { Icon::Branch } else { Icon::Gauge },
+                    17.,
+                    if expanded { p.blue } else { p.dim },
+                ))
+            })
+            .child(
+                strong(label(&group_name, flags), 14.5, p.ink)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(badge(
+                if pin && g.pinned {
+                    t("Pinned")
+                } else if manual(g) {
+                    t("Manual")
+                } else {
+                    t("Auto")
+                },
+                if expanded { p.blue } else { p.dim },
+                p,
+            ))
+            .child(text(count, 12., p.muted).flex_shrink_0())
+            .when(g.hidden, |s| s.child(icon(Icon::EyeOff, 14., p.muted)))
+            .child(spacer())
+            .child(
+                proxy_row()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .max_w(px(280.))
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .py(px(3.))
+                    .rounded(px(p.radius.pill))
+                    .bg(p.soft)
+                    .child(text(active_label.clone(), 12.5, p.ink).min_w_0().truncate())
+                    .when_some(active_delay, |s, (ms, fg)| {
+                        s.child(text(ms, 11.5, fg).flex_shrink_0())
+                    }),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if !app.proxies.expanded.remove(&toggle_name) {
+                    app.proxies.expanded.insert(toggle_name.clone());
+                }
+                app.proxies.initialized = true;
+                cx.notify();
+            }));
+        header_left =
+            header_left.tooltip(move |w, cx| Tooltip::new(active_label.clone()).build(w, cx));
+        let mut actions = proxy_row().gap(px(6.)).flex_shrink_0();
+        if pin && g.pinned {
+            let resume_group = group_name.clone();
+            actions = actions.child(link(("proxy-acc-auto", gi), t("Resume auto"), p).on_click(
+                cx.listener(move |app, _, _, cx| {
+                    app.send(
+                        Command::Select {
+                            group: resume_group.clone(),
+                            node: None,
+                        },
+                        cx,
+                    )
+                }),
+            ));
+        }
+        let target = DelayTarget::new(&self.state, g);
+        let edit = target.clone();
+        let title = t("Group test URL");
+        let custom = self.state.active().group_test_urls.get(&g.name).cloned();
+        let url_group = group_name.clone();
+        actions = actions.child(
+            tool(("proxy-acc-url", gi), title, Icon::Link, p)
+                .when(custom.is_some(), |s| s.bg(p.tint))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    let target = edit.clone();
+                    let form = dialog::Form::new(title, Icon::Link)
+                        .caption(url_group.clone())
+                        .field(
+                            "url",
+                            t("Test URL"),
+                            custom.as_deref().unwrap_or(""),
+                            t("Leave blank for group or default URL"),
+                        );
+                    app.form(form, w, cx, move |_, values| {
+                        let url = values.get("url").trim();
+                        if !url.is_empty() {
+                            jetclash::data::validate_test_url(url)?;
+                        }
+                        Ok(Command::GroupTestUrl(target.clone(), url.into()))
+                    });
+                })),
+        );
+        if !self.testing && !nodes.is_empty() {
+            let timed_out: Vec<String> = timed_out_nodes(&self.delays, &self.state, g, &nodes)
+                .map(str::to_owned)
+                .collect();
+            if !timed_out.is_empty() {
+                let retry = target.clone();
+                actions = actions.child(
+                    tool(
+                        ("proxy-acc-retest", gi),
+                        t("Retest timed-out nodes"),
+                        Icon::Refresh,
+                        p,
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.send(Command::Delay(retry.clone(), timed_out.clone()), cx);
+                    })),
+                );
+            }
+            let testable: Vec<String> = nodes
+                .iter()
+                .map(|&n| &g.nodes[n])
+                .filter(|n| !n.kind.is_empty())
+                .map(|n| n.name.clone())
+                .collect();
+            if !testable.is_empty() {
+                let test_target = target.clone();
+                if expanded {
+                    actions = actions.child(
+                        action(
+                            ("proxy-acc-test", gi),
+                            if nodes.len() == g.nodes.len() {
+                                t("delay::Test all")
+                            } else {
+                                t("Test filtered")
+                            },
+                            Some(Icon::Bolt),
+                            true,
+                            p,
+                        )
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.send(Command::Delay(test_target.clone(), testable.clone()), cx);
+                        })),
+                    );
+                } else {
+                    actions = actions.child(
+                        tool(("proxy-acc-test", gi), t("delay::Test all"), Icon::Bolt, p).on_click(
+                            cx.listener(move |app, _, _, cx| {
+                                app.send(Command::Delay(test_target.clone(), testable.clone()), cx);
+                            }),
+                        ),
+                    );
+                }
+            }
+        }
+        let header = proxy_row()
+            .px(px(10.))
+            .py(px(8.))
+            .gap(px(8.))
+            .child(header_left)
+            .child(actions);
+        let mut container = card(p)
+            .flex_shrink_0()
+            .border_1()
+            .border_color(if expanded { p.blue.alpha(0.32) } else { p.line })
+            .child(header);
+        if !expanded {
+            return container;
+        }
+        let compact = prefs.compact;
+        let row_h = if compact { 68. } else { 78. };
+        let mut body = col()
+            .border_t_1()
+            .border_color(p.line)
+            .p(px(12.))
+            .gap(px(9.));
+        if nodes.is_empty() {
+            body = body.child(empty(
+                Icon::Server,
+                t("No nodes"),
+                t("Check for provider updates."),
+                p,
+            ));
+        } else {
+            for chunk in nodes.chunks(columns) {
+                let mut line = proxy_row().gap(px(9.)).w_full().h(px(row_h));
+                for c in 0..columns {
+                    line = match chunk.get(c) {
+                        Some(&n) => line.child(self.proxy_node(g, gi, n, p, cx)),
+                        None => line.child(spacer()),
+                    };
+                }
+                body = body.child(line);
+            }
+        }
+        container = container.child(body);
+        container
+    }
+
+    fn proxy_node(&self, g: &Group, gi: usize, n: usize, p: Palette, cx: &Context<Self>) -> Div {
+        let key = gi * 100_000 + n;
         let node = &g.nodes[n];
         let selected = g.now == node.name;
         let prefs = &self.state.preferences;
@@ -1094,7 +1485,7 @@ impl JetClash {
             .gap(px(5.))
             .min_w_0()
             .flex_1()
-            .child(strong(label(&name, prefs.show_flags), 14., color).truncate())
+            .child(strong(label(&name, prefs.show_flags), 13.5, color).truncate())
             .child(
                 proxy_row()
                     .gap(px(6.))
@@ -1105,7 +1496,7 @@ impl JetClash {
                             } else {
                                 Icon::CheckCircle
                             },
-                            15.,
+                            14.,
                             p.blue,
                         ))
                     })
@@ -1116,7 +1507,7 @@ impl JetClash {
                             } else {
                                 t("Unavailable").into()
                             },
-                            12.,
+                            11.5,
                             p.muted,
                         )
                         .truncate(),
@@ -1129,10 +1520,10 @@ impl JetClash {
             .overflow_hidden()
             .rounded(px(p.radius.card))
             .border_1()
-            .border_color(if selected { p.blue.alpha(0.55) } else { p.line })
-            .bg(if selected { p.tint } else { p.card })
-            .when(i18n::rtl(), |s| s.pl(px(7.)))
-            .when(!i18n::rtl(), |s| s.pr(px(7.)));
+            .border_color(if selected { p.blue.alpha(0.6) } else { p.line })
+            .bg(if selected { p.tint } else { p.base })
+            .when(i18n::rtl(), |s| s.pl(px(6.)))
+            .when(!i18n::rtl(), |s| s.pr(px(6.)));
         if pick {
             let group = g.name.clone();
             let value = name.clone();
@@ -1140,12 +1531,12 @@ impl JetClash {
             tile = tile
                 .hover(move |s| s.border_color(p.blue.alpha(0.45)))
                 .child(
-                    p.hit(("proxy-choose", n), name.clone())
+                    p.hit(("proxy-choose", key), name.clone())
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .when(i18n::rtl(), |s| s.pr(px(14.)))
-                        .when(!i18n::rtl(), |s| s.pl(px(14.)))
+                        .when(i18n::rtl(), |s| s.pr(px(12.)))
+                        .when(!i18n::rtl(), |s| s.pl(px(12.)))
                         .rounded(px(p.radius.row))
                         .child(caption)
                         .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
@@ -1163,29 +1554,29 @@ impl JetClash {
             let detail = label(&name, prefs.show_flags);
             tile = tile.child(
                 caption
-                    .when(i18n::rtl(), |s| s.pr(px(14.)))
-                    .when(!i18n::rtl(), |s| s.pl(px(14.)))
-                    .id(("proxy-readonly", n))
+                    .when(i18n::rtl(), |s| s.pr(px(12.)))
+                    .when(!i18n::rtl(), |s| s.pl(px(12.)))
+                    .id(("proxy-readonly", key))
                     .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx)),
             );
         }
         let value = name.clone();
         let favorite = p
             .hit(
-                ("proxy-star", n),
+                ("proxy-star", key),
                 if star {
                     t("Remove favorite")
                 } else {
                     t("Favorite")
                 },
             )
-            .size(px(27.))
+            .size(px(26.))
             .justify_center()
             .rounded(px(p.radius.pill))
             .hover(move |s| s.bg(p.hover))
             .child(icon(
                 if star { Icon::Favorite } else { Icon::Star },
-                16.,
+                15.,
                 if star { p.blue } else { p.muted },
             ))
             .on_click(cx.listener(move |app, _, _, cx| {
@@ -1208,22 +1599,22 @@ impl JetClash {
             tools = tools.child(
                 proxy_row()
                     .max_w_full()
-                    .h(px(27.))
+                    .h(px(26.))
                     .px(px(6.))
                     .child(text(ms, 12., fg).truncate()),
             );
         } else {
             let target = DelayTarget::new(&self.state, g);
             tools = tools.child(
-                p.hit(("proxy-delay", n), t("Test latency"))
+                p.hit(("proxy-delay", key), t("Test latency"))
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
                     .max_w_full()
                     .gap(px(3.))
-                    .h(px(27.))
+                    .h(px(26.))
                     .px(px(6.))
                     .rounded(px(p.radius.pill))
                     .hover(move |s| s.bg(p.hover))
-                    .child(icon(Icon::Bolt, 14., fg))
+                    .child(icon(Icon::Bolt, 13., fg))
                     .child(text(ms, 12., fg).min_w_0().truncate())
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.send(Command::Delay(target.clone(), vec![name.clone()]), cx)
@@ -1239,7 +1630,12 @@ impl JetClash {
         let rows: Vec<_> = providers
             .iter()
             .enumerate()
-            .filter(|(_, v)| !v.rules && matcher.matches(&v.name))
+            .filter(|(_, v)| {
+                !v.rules
+                    && !v.kind.eq_ignore_ascii_case("Compatible")
+                    && !v.kind.eq_ignore_ascii_case("Inline")
+                    && matcher.matches(&v.name)
+            })
             .map(|(i, _)| i)
             .collect();
         let body = card(p).flex_1().min_h_0().p(px(12.));
@@ -1267,6 +1663,7 @@ impl JetClash {
                             let name_for_hc = name.clone();
                             let can_act = !app.updating_providers(false);
                             proxy_row()
+                                .w_full()
                                 .h(px(68.))
                                 .gap(px(12.))
                                 .px(px(10.))

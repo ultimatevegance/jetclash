@@ -27,6 +27,7 @@ fn tray_label(key: &str) -> Label {
         "profiles" => t("Profiles"),
         "system_proxy" => t("System proxy"),
         "tun_mode" => t("TUN mode"),
+        "tray_speed" => t("Show speed in tray"),
         "copy_env" => t("Copy environment variables"),
         "close_all_connections" => t("Close all connections"),
         "toggle_core" => t("Start or stop core"),

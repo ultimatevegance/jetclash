@@ -22,6 +22,7 @@ pub enum Action {
     CheckUpdates,
     ToggleSystem,
     ToggleTun,
+    ToggleTraySpeed,
     /// An old menu event must never become a request to start a new session.
     RetryTunCleanup,
     ToggleCore,
@@ -43,6 +44,20 @@ pub enum Action {
     ExitLightweight,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LatencyTone {
+    Fast,
+    Medium,
+    Slow,
+    Testing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayLatency {
+    pub text: String,
+    pub tone: LatencyTone,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub switch_failed: bool,
@@ -54,6 +69,8 @@ pub struct State {
     pub tun: bool,
     pub tun_unknown: bool,
     pub mode: String,
+    /// Whether menu-bar speed display is enabled in preferences.
+    pub tray_speed: bool,
     /// Empty hides the macOS menu-bar title.
     pub speed: String,
     pub language: String,
@@ -62,8 +79,8 @@ pub struct State {
     pub active: String,
     /// (group, selected proxy, choices), in menu order.
     pub groups: Vec<(String, String, Vec<String>)>,
-    /// Localized latency labels keyed by the original group and node names.
-    pub latencies: BTreeMap<String, BTreeMap<String, String>>,
+    /// Localized latency labels and tones keyed by the original group and node names.
+    pub latencies: BTreeMap<String, BTreeMap<String, TrayLatency>>,
     /// Groups whose choices were limited by the host.
     pub truncated_groups: Vec<String>,
     /// Additional groups are available in the main window.

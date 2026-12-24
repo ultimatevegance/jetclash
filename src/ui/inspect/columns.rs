@@ -716,6 +716,7 @@ impl Layout {
             .h(px(36.))
             .flex_shrink_0()
             .px(px(8.))
+            .rounded_t(px((p.radius.card - 1.).max(0.)))
             .bg(p.surface_alt)
             .border_b_1()
             .border_color(p.line)

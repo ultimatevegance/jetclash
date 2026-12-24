@@ -4,7 +4,7 @@ use crate::data::{Network, Profile, State};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Component, Path},
 };
 
@@ -203,7 +203,7 @@ pub(super) fn compile_with_endpoints(
         map.shift_remove(key);
     }
     if let Some(dns) = map.get_mut("dns").and_then(Value::as_object_mut) {
-        dns.retain(|key, _| !is_dns_socket_setting(key));
+        strip_profile_dns_sockets(dns);
     }
     if !n.extra_yaml.trim().is_empty() {
         let extra = mapping(&n.extra_yaml, "Advanced", Scalars::Mihomo)?;
@@ -350,6 +350,122 @@ pub(super) fn compile_with_endpoints(
 
 fn is_dns_socket_setting(key: &str) -> bool {
     key.eq_ignore_ascii_case("listen") || key.eq_ignore_ascii_case("listen-routing-mark")
+}
+
+fn parse_stripped_listen(value: &Value) -> Option<(Option<IpAddr>, u16)> {
+    let raw = value.as_str()?.trim();
+    if let Some(port) = raw.strip_prefix(':') {
+        let port = port.parse::<u16>().ok()?;
+        return (port != 0).then_some((None, port));
+    }
+    let addr = raw.parse::<SocketAddr>().ok()?;
+    if addr.port() == 0 {
+        return None;
+    }
+    let ip = (!addr.ip().is_unspecified()).then_some(addr.ip().to_canonical());
+    Some((ip, addr.port()))
+}
+
+fn references_stripped_listener(entry: &Value, stripped: &[(Option<IpAddr>, u16)]) -> bool {
+    let Some(raw) = entry.as_str() else {
+        return false;
+    };
+    let base = raw.trim().split('#').next().unwrap_or_default().trim();
+    if base.is_empty() {
+        return false;
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("udp", base));
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "tls" | "quic" => 853,
+        "https" => 443,
+        "http" => 80,
+        _ => 53,
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    let (host_ip, is_localhost, port) = if let Ok(addr) = authority.parse::<SocketAddr>() {
+        (Some(addr.ip().to_canonical()), false, addr.port())
+    } else if let Ok(ip) = authority.parse::<IpAddr>() {
+        (Some(ip.to_canonical()), false, default_port)
+    } else if let Ok(url) = url::Url::parse(&format!("http://{authority}")) {
+        let port = url.port().unwrap_or(default_port);
+        match url.host() {
+            Some(url::Host::Ipv4(ip)) => (Some(IpAddr::V4(ip)), false, port),
+            Some(url::Host::Ipv6(ip)) => (Some(IpAddr::V6(ip).to_canonical()), false, port),
+            Some(url::Host::Domain(name))
+                if name.trim_end_matches('.').eq_ignore_ascii_case("localhost") =>
+            {
+                (Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), true, port)
+            }
+            _ => return false,
+        }
+    } else {
+        return false;
+    };
+    stripped.iter().any(|(listen_ip, listen_port)| {
+        port == *listen_port
+            && match listen_ip {
+                Some(lip) => host_ip == Some(*lip) || (is_localhost && lip.is_loopback()),
+                None => host_ip.is_some_and(|ip| ip.is_loopback()),
+            }
+    })
+}
+
+/// Imported profiles cannot keep their own `dns.listen` socket; also drop any
+/// DNS server entries pointing back at that stripped loopback listener so
+/// Mihomo does not dial a closed local port when resolving proxy servers.
+fn strip_profile_dns_sockets(dns: &mut Map<String, Value>) {
+    let stripped: Vec<_> = dns
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("listen"))
+        .filter_map(|(_, value)| parse_stripped_listen(value))
+        .collect();
+    dns.retain(|key, _| !is_dns_socket_setting(key));
+    if stripped.is_empty() {
+        return;
+    }
+    let mut empty_keys = Vec::new();
+    for (key, value) in dns.iter_mut() {
+        let lower = key.to_ascii_lowercase();
+        match lower.as_str() {
+            "nameserver"
+            | "default-nameserver"
+            | "fallback"
+            | "proxy-server-nameserver"
+            | "direct-nameserver" => match value {
+                Value::Array(list) if !list.is_empty() => {
+                    list.retain(|item| !references_stripped_listener(item, &stripped));
+                    if list.is_empty() {
+                        empty_keys.push(key.clone());
+                    }
+                }
+                Value::String(_) if references_stripped_listener(value, &stripped) => {
+                    empty_keys.push(key.clone());
+                }
+                _ => {}
+            },
+            "nameserver-policy" | "proxy-server-nameserver-policy" => {
+                if let Value::Object(policy) = value
+                    && !policy.is_empty()
+                {
+                    policy.retain(|_, target| match target {
+                        Value::Array(list) if !list.is_empty() => {
+                            list.retain(|item| !references_stripped_listener(item, &stripped));
+                            !list.is_empty()
+                        }
+                        Value::String(_) => !references_stripped_listener(target, &stripped),
+                        _ => true,
+                    });
+                    if policy.is_empty() {
+                        empty_keys.push(key.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for key in empty_keys {
+        dns.shift_remove(&key);
+    }
 }
 
 pub(super) fn dns_listener(map: &SettingsMap) -> Result<Option<SocketAddr>> {
@@ -1278,6 +1394,35 @@ external-controller: 0.0.0.0:9998
         assert!(!serialized.contains("global hello"));
         assert!(!serialized.contains("profile warn"));
         assert_eq!(compiled["rules"], json!(["MATCH,DIRECT"]));
+        Ok(())
+    }
+
+    #[test]
+    fn stripping_profile_dns_listen_cleans_dangling_self_references() -> Result<()> {
+        let mut s = State::default();
+        s.profiles[0].yaml = r#"
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  nameserver:
+    - 119.29.29.29
+    - udp://127.0.0.1:1053
+  proxy-server-nameserver:
+    - udp://127.0.0.1:1053
+  nameserver-policy:
+    '+.example.com': udp://127.0.0.1:1053
+    '+.keep.com': ['udp://127.0.0.1:1053', '223.5.5.5']
+rules: ['MATCH,DIRECT']
+"#
+        .into();
+        let cfg = compile_test(&s)?;
+        assert!(cfg["dns"].get("listen").is_none());
+        assert!(cfg["dns"].get("proxy-server-nameserver").is_none());
+        assert_eq!(cfg["dns"]["nameserver"], json!(["119.29.29.29"]));
+        assert_eq!(
+            cfg["dns"]["nameserver-policy"],
+            json!({"+.keep.com": ["223.5.5.5"]})
+        );
         Ok(())
     }
 }

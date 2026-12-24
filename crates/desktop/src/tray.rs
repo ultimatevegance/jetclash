@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::{Action, State};
+use super::{Action, State, TrayLatency};
 use anyhow::Result;
 use image::{ImageFormat, ImageReader, Limits, imageops::FilterType};
 use std::io::Cursor;
 
+#[cfg(target_os = "macos")]
+mod macos_style;
 mod status;
 use status::Status;
 
@@ -38,6 +40,7 @@ pub const DEFAULT_TRAY_MENU: &[&str] = &[
     "separator",
     "system_proxy",
     "tun_mode",
+    "tray_speed",
     "copy_env",
     "close_all_connections",
     "separator",
@@ -91,15 +94,15 @@ const MAX_PER_GROUP: usize = 81; // Host supplies up to 80 plus the current node
 const MAX_CHOICES: usize = 400;
 const SEARCH_THRESHOLD: usize = 30;
 
-fn proxy_text(name: &str, latency: Option<&str>) -> String {
+fn proxy_text(name: &str, latency: Option<&TrayLatency>) -> String {
     match latency {
-        Some(value) => format!("{value}  ·  {name}"),
+        Some(value) => format!("{}  ·  {name}", value.text),
         None => name.to_owned(),
     }
 }
 
-fn latency<'a>(state: &'a State, group: &str, name: &str) -> Option<&'a str> {
-    state.latencies.get(group)?.get(name).map(String::as_str)
+fn latency<'a>(state: &'a State, group: &str, name: &str) -> Option<&'a TrayLatency> {
+    state.latencies.get(group)?.get(name)
 }
 
 fn limited<T>(
@@ -149,6 +152,7 @@ fn same_layout(a: &State, b: &State) -> bool {
 fn same_values(a: &State, b: &State) -> bool {
     a.system == b.system
         && a.tun == b.tun
+        && a.tray_speed == b.tray_speed
         && a.mode == b.mode
         && a.tray_event == b.tray_event
         && (!visible(b, "profiles") || a.active == b.active)
@@ -267,6 +271,10 @@ fn rows(s: &State) -> Vec<Row> {
         ),
         ("tun_mode", checked(t("TUN mode"), ToggleTun, s.tun)),
         (
+            "tray_speed",
+            checked(t("Show speed in tray"), ToggleTraySpeed, s.tray_speed),
+        ),
+        (
             "copy_env",
             Row::Item(
                 t("Copy proxy shell commands").into(),
@@ -370,8 +378,8 @@ mod native {
     use tray_icon::{
         Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
         menu::{
-            CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
-            Submenu,
+            CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
+            PredefinedMenuItem, Submenu,
         },
     };
 
@@ -383,8 +391,15 @@ mod native {
         Ok(Icon::from_rgba_with_scale(rgba, EDGE, EDGE, 2.0)?)
     }
 
+    struct Route {
+        action: Action,
+        check: Option<(CheckMenuItem, bool)>,
+        #[cfg(target_os = "macos")]
+        ns_item: Option<objc2::rc::Retained<objc2_app_kit::NSMenuItem>>,
+    }
+
     // Opaque, library-generated IDs keep subscription text out of the event protocol.
-    type Routes = HashMap<MenuId, (Action, Option<(CheckMenuItem, bool)>)>;
+    type Routes = HashMap<MenuId, Route>;
 
     // Menu events carry only an opaque ID. Keep the live menu installed until
     // its clicks are drained on the UI thread. Intermediate snapshots never
@@ -419,15 +434,15 @@ mod native {
             actions: &mut Vec<Action>,
         ) -> Option<M> {
             for id in ids {
-                if let Some((action, check)) = self.live.get(&id) {
+                if let Some(route) = self.live.get(&id) {
                     // Native check items toggle eagerly. The host may reject the action.
-                    if let Some((item, value)) = check {
+                    if let Some((item, value)) = &route.check {
                         item.set_checked(*value);
                         if !item.is_enabled() {
                             continue;
                         }
                     }
-                    actions.push(action.clone());
+                    actions.push(route.action.clone());
                 }
             }
             self.install()
@@ -443,7 +458,17 @@ mod native {
     #[test]
     fn queued_retry_uses_live_routes_across_repeated_rebuilds() {
         let mut menus = Menus::new();
-        let routes = |id: &str, action| Routes::from([(MenuId::new(id), (action, None))]);
+        let routes = |id: &str, action| {
+            Routes::from([(
+                MenuId::new(id),
+                Route {
+                    action,
+                    check: None,
+                    #[cfg(target_os = "macos")]
+                    ns_item: None,
+                },
+            )])
+        };
         let retry = Action::Select("group".into(), "retry".into());
         assert_eq!(
             menus.rebuild(0, routes("live", retry.clone()), false),
@@ -512,6 +537,7 @@ mod native {
         match action {
             Action::ToggleSystem => Some(state.system),
             Action::ToggleTun => Some(state.tun),
+            Action::ToggleTraySpeed => Some(state.tray_speed),
             Action::Mode(key) => Some(state.mode.eq_ignore_ascii_case(key)),
             Action::Profile(id) => Some(id == &state.active),
             Action::Select(group, node) => state
@@ -526,7 +552,9 @@ mod native {
 
     fn append_rows(
         rows: Vec<Row>,
+        state: &State,
         routes: &mut Routes,
+        #[cfg(target_os = "macos")] parent_ns: *mut std::ffi::c_void,
         append: &dyn Fn(&dyn IsMenuItem) -> tray_icon::menu::Result<()>,
     ) -> Result<()> {
         for row in rows {
@@ -535,18 +563,56 @@ mod native {
                     let item = MenuItem::new(label(&text), enabled, None);
                     append(&item)?;
                     if enabled {
-                        routes.insert(item.id().clone(), (action, None));
+                        routes.insert(
+                            item.id().clone(),
+                            Route {
+                                action,
+                                check: None,
+                                #[cfg(target_os = "macos")]
+                                ns_item: None,
+                            },
+                        );
                     }
                 }
                 Row::Item(text, action, Some(value), enabled) => {
                     let item = CheckMenuItem::new(label(&text), enabled, value, None);
                     append(&item)?;
+                    #[cfg(target_os = "macos")]
+                    let ns_item = if let Action::Select(group, name) = &action {
+                        let ns_item = macos_style::last_menu_item(parent_ns);
+                        if let Some(ns) = &ns_item {
+                            let lat = latency(state, group, name);
+                            macos_style::style_proxy_item(ns, &sanitize_text(name), lat);
+                        }
+                        ns_item
+                    } else {
+                        None
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = state;
                     // Keep disabled checks in sync too (e.g. saved mode while stopped).
-                    routes.insert(item.id().clone(), (action, Some((item, value))));
+                    routes.insert(
+                        item.id().clone(),
+                        Route {
+                            action,
+                            check: Some((item, value)),
+                            #[cfg(target_os = "macos")]
+                            ns_item,
+                        },
+                    );
                 }
                 Row::Branch(text, enabled, children) => {
                     let menu = Submenu::new(label(&text), enabled);
-                    append_rows(children, routes, &|item| menu.append(item))?;
+                    #[cfg(target_os = "macos")]
+                    let child_ns = menu.ns_menu();
+                    append_rows(
+                        children,
+                        state,
+                        routes,
+                        #[cfg(target_os = "macos")]
+                        child_ns,
+                        &|item| menu.append(item),
+                    )?;
                     append(&menu)?;
                 }
                 Row::Separator => append(&PredefinedMenuItem::separator())?,
@@ -570,11 +636,16 @@ mod native {
 
         pub(crate) fn new(png: &[u8]) -> Result<Self> {
             let base = pixels(png, EDGE)?;
-            let status = Status::Stopped;
-            let initial = icon(status.render(&base, EDGE, cfg!(target_os = "macos")))?;
+            let status = Status::STOPPED;
+            let silhouette = cfg!(target_os = "macos");
+            let initial = icon(status.render(&base, EDGE, silhouette))?;
             let builder = TrayIconBuilder::new().with_tooltip("JetClash");
             #[cfg(target_os = "macos")]
-            let builder = builder.with_icon_templated(initial);
+            let builder = if status.uses_template(silhouette) {
+                builder.with_icon_templated(initial)
+            } else {
+                builder.with_icon(initial)
+            };
             #[cfg(windows)]
             let builder = builder.with_icon(initial).with_menu_on_left_click(false);
             let mut tray = Self {
@@ -607,7 +678,7 @@ mod native {
             if let Some(last) = &mut self.last {
                 publish_speed(&mut last.speed, speed, |speed| {
                     #[cfg(target_os = "macos")]
-                    self.icon.set_title((!speed.is_empty()).then_some(speed));
+                    macos_style::set_speed_title(&self.icon, speed);
                     #[cfg(windows)]
                     self.icon
                         .set_tooltip(Some(format!("JetClash {}", speed.trim()).trim_end()))?;
@@ -620,8 +691,9 @@ mod native {
         pub(crate) fn update(&mut self, state: &State) -> Result<()> {
             let status = Status::from(state);
             if self.status != status {
-                let template = cfg!(target_os = "macos");
-                self.publish_icon(status.render(&self.base, EDGE, template), template)?;
+                let silhouette = cfg!(target_os = "macos");
+                let template = status.uses_template(silhouette);
+                self.publish_icon(status.render(&self.base, EDGE, silhouette), template)?;
                 self.status = status;
             }
             self.update_speed(&state.speed)?;
@@ -632,18 +704,26 @@ mod native {
                 }
                 if stable && can_recheck(last, state) {
                     let relabel = visible(state, "proxies") && last.latencies != state.latencies;
-                    for (action, check) in self.menus.latest().values_mut() {
+                    for route in self.menus.latest().values_mut() {
                         if relabel
-                            && let Action::Select(group, name) = action
-                            && let Some((item, _)) = check
+                            && let Action::Select(group, name) = &route.action
+                            && let Some((item, _)) = &route.check
                         {
                             let next = latency(state, group, name);
                             if latency(last, group, name) != next {
                                 item.set_text(label(&proxy_text(name, next)));
+                                #[cfg(target_os = "macos")]
+                                if let Some(ns_item) = &route.ns_item {
+                                    macos_style::style_proxy_item(
+                                        ns_item,
+                                        &sanitize_text(name),
+                                        next,
+                                    );
+                                }
                             }
                         }
-                        if let Some((item, value)) = check
-                            && let Some(next) = confirmed(action, state)
+                        if let Some((item, value)) = &mut route.check
+                            && let Some(next) = confirmed(&route.action, state)
                             && next != *value
                         {
                             item.set_checked(next);
@@ -657,6 +737,7 @@ mod native {
                     }
                     last.system = state.system;
                     last.tun = state.tun;
+                    last.tray_speed = state.tray_speed;
                     last.mode.clone_from(&state.mode);
                     last.active.clone_from(&state.active);
                     if relabel {
@@ -674,7 +755,16 @@ mod native {
             }
             let menu = Menu::new();
             let mut routes = Routes::new();
-            append_rows(rows(state), &mut routes, &|item| menu.append(item))?;
+            #[cfg(target_os = "macos")]
+            let root_ns = menu.ns_menu();
+            append_rows(
+                rows(state),
+                state,
+                &mut routes,
+                #[cfg(target_os = "macos")]
+                root_ns,
+                &|item| menu.append(item),
+            )?;
             self.icon
                 .set_show_menu_on_left_click(opens_menu(&state.tray_event));
             if let Some(menu) = self
@@ -706,7 +796,7 @@ mod native {
     }
 }
 
-fn label(text: &str) -> String {
+fn sanitize_text(text: &str) -> String {
     // Keep very long subscription labels from pushing controls off screen.
     // Only the display text is shortened; routes retain the full value.
     let mut chars = text.chars();
@@ -718,6 +808,11 @@ fn label(text: &str) -> String {
     if chars.next().is_some() {
         text.push('…');
     }
+    text
+}
+
+fn label(text: &str) -> String {
+    let text = sanitize_text(text);
     if cfg!(target_os = "linux") {
         text.replace('_', "__")
     } else {
@@ -745,7 +840,7 @@ mod tests {
                 };
                 let normal = s.clone();
                 s.tun_unknown = true;
-                assert_eq!(Status::from(&s), Status::Warning);
+                assert_eq!(Status::from(&s).routing, status::Routing::Warning);
                 assert!(!same_layout(&normal, &s) && !same_layout(&s, &normal));
                 let menu = rows(&s);
                 assert!(
@@ -795,11 +890,17 @@ mod tests {
             ..Default::default()
         };
         let before = s.clone();
-        for (group, value) in [("g:a", "25 ms"), ("g:b", "Timeout")] {
-            s.latencies
-                .entry(group.into())
-                .or_default()
-                .insert(name.clone(), value.into());
+        for (group, value, tone) in [
+            ("g:a", "25 ms", crate::LatencyTone::Fast),
+            ("g:b", "Timeout", crate::LatencyTone::Slow),
+        ] {
+            s.latencies.entry(group.into()).or_default().insert(
+                name.clone(),
+                TrayLatency {
+                    text: value.into(),
+                    tone,
+                },
+            );
         }
         assert!(same_layout(&before, &s) && !same_values(&before, &s));
         for (row, value) in rows(&s).iter().zip(["25 ms", "Timeout"]) {
@@ -1019,6 +1120,7 @@ mod tests {
         let mut next = old.clone();
         next.system = true;
         next.tun = true;
+        next.tray_speed = true;
         next.mode = "GLOBAL".into();
         next.active = "b".into();
         next.groups[0].1 = "2".into();
@@ -1027,6 +1129,7 @@ mod tests {
         for action in [
             Action::ToggleSystem,
             Action::ToggleTun,
+            Action::ToggleTraySpeed,
             Action::Mode("global".into()),
             Action::Profile("b".into()),
             Action::Select("G".into(), "2".into()),

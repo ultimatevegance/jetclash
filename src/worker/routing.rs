@@ -58,6 +58,36 @@ fn delay_jobs(
     Ok(jobs)
 }
 
+fn all_delay_jobs(state: &State, groups: &[Group]) -> Result<Vec<DelayJob>> {
+    let mut jobs = Vec::new();
+    let mut seen = HashMap::new();
+    for group in groups {
+        let url = group.latency_url(state);
+        if crate::data::validate_test_url(url).is_err() {
+            continue;
+        }
+        for node in &group.nodes {
+            if node.kind.is_empty() || node.name.is_empty() {
+                continue;
+            }
+            let index = *seen.entry((node.name.as_str(), url)).or_insert_with(|| {
+                jobs.push(DelayJob {
+                    name: node.name.clone(),
+                    url: url.into(),
+                    groups: vec![],
+                });
+                jobs.len() - 1
+            });
+            let group_name: Arc<str> = group.name.as_str().into();
+            if !jobs[index].groups.contains(&group_name) {
+                jobs[index].groups.push(group_name);
+            }
+        }
+    }
+    ensure!(!jobs.is_empty(), msgid!("No proxies to test"));
+    Ok(jobs)
+}
+
 pub(super) fn same_delay_sources(old: &[Group], new: &[Group]) -> bool {
     old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.same_delay_source(b))
 }
@@ -102,6 +132,7 @@ impl Worker {
         self.cleanup = None;
         self.memory.clear();
         self.cancel_delays();
+        self.auto_delay_on_groups = false;
         self.generation = self.generation.wrapping_add(1);
         self.route.store(true, Ordering::Release);
         self.revoke_impact();
@@ -334,12 +365,22 @@ impl Worker {
         ticket: u64,
         manual: Option<(DelayTarget, Vec<String>)>,
     ) -> Result<Dispatch> {
+        let work = delay_jobs(&self.state, &self.groups, manual)?;
+        self.start_delay_jobs(ticket, work)
+    }
+
+    pub(super) fn delay_all(&mut self) -> Result<Dispatch> {
+        let work = all_delay_jobs(&self.state, &self.groups)?;
+        self.start_delay_jobs(0, work)
+    }
+
+    fn start_delay_jobs(&mut self, ticket: u64, work: Vec<DelayJob>) -> Result<Dispatch> {
         ensure!(
             !self.active.contains(&(Kind::Delays, self.generation)),
             msgid!("Test already running")
         );
         let api = self.runtime.api()?.clone();
-        let work = Arc::new(delay_jobs(&self.state, &self.groups, manual)?);
+        let work = Arc::new(work);
         let timeout = self.state.preferences.timeout_ms;
         let tx = self.tx.clone();
         let generation = self.generation;
@@ -693,6 +734,38 @@ mod latency_tests {
         worker.receive_delay(1, row());
         assert!(worker.pending_delays.is_empty());
         assert!(worker.cancel.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[test]
+    fn all_delay_jobs_tests_every_node_once_and_fans_out_to_groups() -> Result<()> {
+        let state = State::default();
+        let make = |name: &str, nodes: &[&str]| Group {
+            name: name.into(),
+            now: nodes[0].into(),
+            nodes: nodes
+                .iter()
+                .map(|n| crate::controller::Node {
+                    name: (*n).into(),
+                    kind: "AnyTLS".into(),
+                    delay: None,
+                })
+                .collect(),
+            test_url: Some("https://a.test/".into()),
+            ..Default::default()
+        };
+        let groups = vec![
+            make("Main", &["n1", "n2"]),
+            make("Backup", &["n1", "n2", "n3"]),
+        ];
+        let jobs = all_delay_jobs(&state, &groups)?;
+        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs[0].name, "n1");
+        assert_eq!(jobs[0].groups.len(), 2);
+        assert_eq!(jobs[1].name, "n2");
+        assert_eq!(jobs[1].groups.len(), 2);
+        assert_eq!(jobs[2].name, "n3");
+        assert_eq!(jobs[2].groups.len(), 1);
         Ok(())
     }
 }
