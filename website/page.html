@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="$lang" dir="$dir" data-root="$prefix" data-publication="$mode">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetClash — $title</title>
+<meta name="description" content="$intro">
+<meta property="og:title" content="JetClash — $title">
+<meta property="og:description" content="$intro">
+<meta property="og:image" content="${base}assets/shots/home-light-${shot}.webp">
+<meta property="og:url" content="$canonical">
+<link rel="canonical" href="$canonical">
+<link rel="alternate" hreflang="x-default" href="$base">
+$links
+<link rel="icon" href="${prefix}assets/jetclash.png">
+<script src="${prefix}assets/preferences.js"></script>
+<link rel="stylesheet" href="${prefix}assets/site.css">
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<script defer src="${prefix}assets/site.js"></script>
+</head>
+<body id="top">
+<header>
+  <a class="brand" href="#top"><img src="${prefix}assets/jetclash.png" width="36" height="36" alt="">JetClash</a>
+  <nav><a href="#features">$features</a><a href="#download">$download</a><a href="#help">$help</a><a href="$repo">GitHub ↗</a></nav>
+  <div class="tools">
+    <label class="language">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <span dir="auto"></span>
+      <select id="language" aria-label="$language">$options</select>
+    </label>
+    <label class="theme">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <g class="system"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4 0v-4"/></g>
+        <g class="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+        <path class="dark" d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/>
+      </svg>
+      <select id="theme" aria-label="$theme"><option value="system">$system</option><option value="light">$light</option><option value="dark">$dark</option></select>
+    </label>
+  </div>
+</header>
+<main>
+  <noscript><nav class="fallback" aria-label="$language">$fallback</nav></noscript>
+  <div class="hero">
+    $announcement
+    <h1>$title</h1>
+    <p>$intro</p>
+    <div class="actions">
+      $actions
+    </div>
+  </div>
+  <div class="preview">
+    <div class="switch">
+      <button data-shot="home" data-caption="$cap_home" aria-pressed="true">$home</button>
+      <button data-shot="profiles" data-caption="$cap_profiles" aria-pressed="false">$profiles</button>
+      <button data-shot="proxies" data-caption="$cap_proxies" aria-pressed="false">$proxies</button>
+      <button data-shot="connections" data-caption="$cap_connections" aria-pressed="false">$connections</button>
+      <button data-shot="impact" data-caption="$cap_impact" aria-pressed="false">$impact</button>
+    </div>
+    <button disabled class="frame" aria-label="$zoom" aria-haspopup="dialog">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="${prefix}assets/shots/home-dark-${shot}.webp">
+        <img src="${prefix}assets/shots/home-light-${shot}.webp" alt="JetClash · $home" width="2384" height="1542" fetchpriority="high">
+      </picture>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+    </button>
+    <p class="shot-caption">$cap_home</p>
+    <dialog aria-label="$zoom">
+      <form method="dialog"><button aria-label="$close">×</button></form>
+      <div tabindex="0"><picture><img alt=""></picture></div>
+    </dialog>
+    <div class="stack">
+      <span class="pill" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo</span>
+      <span class="pill" dir="ltr">$stack_platforms</span>
+      <span class="pill">$stack_locales</span>
+    </div>
+  </div>
+  <section id="features">
+    <div class="section-head">
+      <h2>$features_heading</h2>
+      <p>$features_intro</p>
+    </div>
+    <div class="feature-grid">
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8Z"/></svg></div>
+        <h3>$f1_title</h3>
+        <p>$f1_body</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3V6m0 0a3 3 0 1 0-3-3m3 3a3 3 0 0 1-3-3"/></svg></div>
+        <h3>$f2_title</h3>
+        <p>$f2_body</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg></div>
+        <h3>$f3_title</h3>
+        <p>$f3_body</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Zm-2.5 9.2 1.8 1.8 3.7-4"/></svg></div>
+        <h3>$f4_title</h3>
+        <p>$f4_body</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg></div>
+        <h3>$f5_title</h3>
+        <p>$f5_body</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
+        <h3>$f6_title</h3>
+        <p>$f6_body</p>
+      </article>
+    </div>
+  </section>
+  <section id="rule-changes">
+    <div>
+      <h2>$scenario</h2>
+      <a href="$repo/blob/$ref/docs/rule-library.md">$guide ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>$before</li>
+        <li>$after</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        $impact <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
+  <section id="download">
+    $availability
+  </section>
+  <section id="help">
+    <h2>$help</h2>
+    <div>
+      <details open><summary>$start</summary><p>$setup</p></details>
+      <details><summary>$service</summary><p>$supply</p></details>
+      <details><summary>$difference</summary><p>$controls</p></details>
+      <details><summary>$profile</summary><p>$choices</p></details>
+      <details><summary>$privacy</summary><p>$local</p></details>
+    </div>
+  </section>
+</main>
+<footer>
+  <a href="#top" dir="ltr">JetClash ↑</a>
+  <div class="footer-links" dir="ltr">
+    <a href="$repo/releases">Releases ↗</a>
+    <a href="$repo/blob/$ref/LICENSE">GPL-3.0 ↗</a>
+    <a href="$repo/issues">GitHub Issues ↗</a>
+  </div>
+</footer>
+</body>
+</html>

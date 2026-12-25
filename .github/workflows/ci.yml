@@ -1,0 +1,488 @@
+name: Native CI and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: [v1.0.2]
+  # Only "assemble" and "candidate" retain manual builds for seven days.
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Candidate tests assembled apps on disposable VMs. Only takeover replaces VM default routes."
+        type: choice
+        required: true
+        default: check
+        options: [check, package, assemble, candidate, service, adapter, resolver, desktop, takeover, installed, window]
+      vm_default_route:
+        description: "Takeover only: allow temporary default routing and system DNS on disposable hosted VMs"
+        type: boolean
+        required: false
+        default: false
+      service_candidate:
+        description: "Optional tested service for service/adapter/resolver/desktop/takeover: run:artifact:manifest-sha256"
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.event_name != 'workflow_dispatch' }}
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '3'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUSTUP_TOOLCHAIN: '1.100.0'
+
+jobs:
+  checks:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      publisher: ${{ steps.publisher.outputs.sha256 }}
+      macos: ${{ steps.policy.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Require a separate opt-in for VM default routing
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED: ${{ inputs.scope == 'takeover' }}
+          APPROVED: ${{ inputs.vm_default_route == true }}
+          SERVICE_SCOPE: ${{ contains(fromJSON('["service","adapter","resolver","desktop","takeover"]'), inputs.scope) }}
+          HAS_SOURCE: ${{ inputs.service_candidate != '' }}
+        run: |
+          test "$EXPECTED" = "$APPROVED"
+          test "$HAS_SOURCE" = false || test "$SERVICE_SCOPE" = true
+      - id: publisher
+        run: echo "sha256=$(sha256sum scripts/release-assets.py | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: policy
+        if: github.ref_type == 'tag' || inputs.scope == 'package' || inputs.scope == 'assemble' || inputs.scope == 'candidate'
+        run: python scripts/release-assets.py check
+      - run: python scripts/check-locales.py
+      - run: python scripts/check-site.py
+      - run: python -m unittest discover -s scripts
+      - run: python -m unittest discover -s packaging
+
+  # Manual and branch-only. No signing credentials, uploads or user profiles.
+  # A prior candidate can supply the exact service, core and databases.
+  # Installed and window use release ZIPs and never activate TUN. The native
+  # macOS window check runs separately on a Metal-capable Mac. Adapter, resolver
+  # and desktop route only synthetic ranges. Takeover
+  # requires separate consent. Only resolver and takeover register VM DNS.
+  service:
+    needs: checks
+    permissions:
+      contents: read
+      actions: read
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.scope == 'service' || inputs.scope == 'adapter' || inputs.scope == 'resolver' ||
+       inputs.scope == 'desktop' || inputs.scope == 'installed' || inputs.scope == 'window' ||
+       (inputs.scope == 'takeover' && inputs.vm_default_route == true)) &&
+      github.repository == 'ultimatevegance/jetclash' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.scope == 'window' && '["windows-2025"]' || '["macos-26","macos-15-intel","windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.scope == 'installed' && 120 || (inputs.scope == 'desktop' || inputs.scope == 'window') && 75 || 30 }}
+    env:
+      NATIVE_TARGET: ${{ matrix.os == 'macos-26' && 'aarch64-apple-darwin' || matrix.os == 'macos-15-intel' && 'x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/service-tools
+        with:
+          desktop: ${{ inputs.scope == 'desktop' || inputs.scope == 'installed' || inputs.scope == 'window' }}
+      - name: Require a successful candidate on this exact commit
+        id: source
+        if: inputs.service_candidate != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVICE_CANDIDATE: ${{ inputs.service_candidate }}
+          SERVICE_SCOPE: ${{ inputs.scope }}
+        shell: bash
+        run: |
+          test ! -e candidate
+          test ! -L candidate
+          python -I scripts/release-assets.py select-service-candidate
+      - name: Download the verified service and core from the original assembly
+        if: inputs.service_candidate != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: candidate
+      - name: Run the selected isolated lifecycle test
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          JETCLASH_SERVICE_CI: ${{ github.sha }}
+          JETCLASH_TEST_SCOPE: ${{ inputs.scope }}
+          JETCLASH_TEST_TAKEOVER: ${{ inputs.vm_default_route && github.sha || '' }}
+          JETCLASH_TEST_SERVICE_SOURCE: ${{ inputs.service_candidate }}
+          JETCLASH_TEST_SERVICE_SHA256: ${{ steps.source.outputs.manifest }}
+        run: python -I scripts/ci-service.py
+
+  native:
+    needs: checks
+    if: >-
+      inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' &&
+      inputs.scope != 'desktop' && inputs.scope != 'takeover' && inputs.scope != 'installed' &&
+      inputs.scope != 'window'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      # A local release tag repeats the tests and reuses the exact candidate.
+      # Only the optional notarized release needs new builds on a tag push.
+      PACKAGE: ${{ (github.ref_type == 'tag' && needs.checks.outputs.macos == 'developer-id' && !endsWith(matrix.target, '-apple-darwin')) || (github.ref_type == 'branch' && (inputs.scope == 'package' || inputs.scope == 'assemble' || inputs.scope == 'candidate')) }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Install native Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update --error-on=any
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang libclang-dev cmake pkg-config \
+            libasound2-dev libdbus-1-dev libfontconfig-dev libfreetype-dev libssl-dev \
+            libvulkan-dev libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libxcb-composite0-dev libxcb-shm0-dev \
+            libxcb-xinput-dev libxcb-xinerama0-dev libxcb-util-dev libxkbcommon0 \
+            libxcb-randr0-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - uses: ./.github/actions/desktop-tools
+        if: runner.os != 'Linux'
+      - shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ matrix.target }}-${{ env.PACKAGE }}-${{ hashFiles('Cargo.lock', 'crates/*/Cargo.lock', 'scripts/prepare-engines.py', 'scripts/engine-sources.py', 'scripts/ci-native.py') }}
+          cache-directories: .cache/upstream
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - run: python scripts/ci-native.py setup
+      - run: cargo fmt --all -- --check
+      - run: python scripts/ci-native.py crates
+      - name: Native XPC, network snapshot and Linux helper fixtures
+        if: runner.os != 'Windows'
+        run: python scripts/ci-native.py tun-native
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --all-features
+      - run: python scripts/prepare-engines.py --cache-dir .cache/upstream
+      - run: python scripts/prepare-engines.py --verify
+      - name: Isolated service child lifecycle without registration or TUN
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        run: python scripts/ci-native.py service-core
+      - name: Offline integration with pinned native Mihomo
+        run: cargo test --locked --all-features --test worker_flow --test mihomo --test verify_install -- --ignored --test-threads=1
+      - name: Verify the desktop handoff fixture in ordinary mode only
+        if: runner.os != 'Linux'
+        run: cargo test --locked --all-features --test tun_desktop -- --ignored --exact ordinary_worker_fixture
+      - name: Offline real_core routing, rollback and TUN regressions
+        run: python scripts/ci-native.py real_core
+      - name: Free test artifacts before the separate release build
+        if: env.PACKAGE == 'true'
+        run: cargo clean --locked --profile dev
+      - if: env.PACKAGE == 'true'
+        run: python scripts/package-jetclash.py
+      - if: env.PACKAGE == 'true' && runner.os != 'macOS'
+        run: python scripts/verify-package.py
+      - name: Check local macOS package pins and offline TUN trust policy
+        if: env.PACKAGE == 'true' && runner.os == 'macOS'
+        run: python scripts/verify-package.py --release
+      - if: env.PACKAGE == 'true'
+        run: python scripts/smoke-package.py
+      - if: env.PACKAGE == 'true' && runner.os == 'macOS'
+        run: python scripts/package-dmg.py
+      - if: env.PACKAGE == 'true' && runner.os == 'Linux'
+        run: |
+          python scripts/package-deb.py
+          python scripts/package-deb.py --verify
+          dpkg-deb --info dist/JetClash-linux-amd64.deb
+          dpkg-deb --contents dist/JetClash-linux-amd64.deb
+          cargo fetch --locked
+          python scripts/engine-sources.py --cache-dir .cache/upstream
+          python scripts/dependency-notices.py --cache-dir .cache/upstream --check
+      - if: env.PACKAGE == 'true'
+        run: python scripts/release-assets.py stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PACKAGE == 'true' && (github.ref_type == 'tag' || inputs.scope == 'assemble' || inputs.scope == 'candidate')
+        with:
+          name: native-${{ matrix.target }}
+          path: staged/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-signing:
+    needs: [checks, native]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      github.repository == 'ultimatevegance/jetclash' && needs.checks.outputs.macos == 'developer-id'
+    environment: macos-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      # No caches or native build artifacts are restored on signing runners.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Require the tested tag to match the reviewed main commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Check the approved tag, native tools and engine before accessing credentials
+        run: |
+          python -I scripts/release-assets.py check
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          python -I scripts/ci-native.py setup
+          cargo fetch --locked --manifest-path crates/tun/Cargo.toml --target "$NATIVE_TARGET"
+          python -I scripts/prepare-engines.py
+          python -I scripts/prepare-engines.py --verify
+          xcrun --find notarytool
+          xcrun --find stapler
+      - name: Import the release certificate into the runner's temporary keychain
+        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          p12-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      - name: Sign, notarize, staple and test the two final distributions
+        env:
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          CARGO_NET_OFFLINE: 'true'
+        run: python -I scripts/package-macos-release.py --ci --developer-id "$DEVELOPER_ID"
+      - name: Recheck the final app, ZIP and DMG without the notarization credentials
+        env:
+          DEVELOPER_ID: ${{ vars.DEVELOPER_ID }}
+        run: python -I scripts/package-macos-release.py --verify-only --developer-id "$DEVELOPER_ID"
+      - run: python -I scripts/release-assets.py stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-${{ matrix.target }}
+          path: staged/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: [checks, native, macos-signing]
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.native.result == 'success' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) ||
+        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' &&
+         (inputs.scope == 'assemble' || inputs.scope == 'candidate'))) &&
+      ((needs.checks.outputs.macos == 'local' && needs.macos-signing.result == 'skipped') ||
+       (needs.checks.outputs.macos == 'developer-id' && needs.macos-signing.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PROMOTE: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.checks.outputs.macos == 'local' }}
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      source-run: ${{ steps.source.outputs.run }}
+      source-artifact: ${{ steps.source.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: env.PROMOTE != 'true'
+        with:
+          pattern: native-*
+          path: incoming
+      - name: Check the candidate tag, commit, guest jobs and original artifact
+        id: source
+        if: env.PROMOTE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -I scripts/release-assets.py select-candidate
+      - name: Retrieve the tested files with read-only permissions
+        if: env.PROMOTE == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: release
+      - id: verify
+        env:
+          CANDIDATE_MANIFEST: ${{ steps.source.outputs.manifest }}
+        run: python -I scripts/release-assets.py assemble
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: JetClash-release-${{ github.run_attempt }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # No publishing rights. These new guests consume only the assembly from
+  # this run by immutable ID. Never run downloaded test tools or scripts.
+  candidate:
+    name: candidate (${{ matrix.scope }}, ${{ matrix.target }})
+    needs: assemble
+    if: >-
+      !cancelled() && needs.assemble.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && inputs.scope == 'candidate' &&
+      !inputs.vm_default_route && github.repository == 'ultimatevegance/jetclash' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/authorized-tun')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            target: aarch64-apple-darwin
+            scope: installed
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            scope: installed
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            scope: installed
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            scope: window
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/service-tools
+        with:
+          desktop: ${{ matrix.scope == 'installed' }}
+      - name: Require the assembled manifest and artifact ID
+        env:
+          MANIFEST: ${{ needs.assemble.outputs.manifest }}
+          ARTIFACT: ${{ needs.assemble.outputs.artifact }}
+        shell: bash
+        run: |
+          [[ "$MANIFEST" =~ ^[0-9a-f]{64}$ && "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          test ! -e candidate && test ! -L candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.artifact }}
+          merge-multiple: true
+          path: candidate
+      - name: Verify the assembly and exercise the original packaged binaries
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          JETCLASH_SERVICE_CI: ${{ github.sha }}
+          JETCLASH_TEST_SCOPE: ${{ matrix.scope }}
+          JETCLASH_TEST_CANDIDATE_SHA256: ${{ needs.assemble.outputs.manifest }}
+        run: python -I scripts/ci-service.py
+
+  publish:
+    needs: [checks, assemble]
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.assemble.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      github.repository == 'ultimatevegance/jetclash'
+    environment: release-approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      # Only the publisher on main runs with a token. Treat tag files and
+      # downloaded artifacts strictly as data, outside Python's import path.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/release-assets.py
+      - name: Match main publisher to the tested script before exposing the token
+        env:
+          EXPECTED: ${{ needs.checks.outputs.publisher }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          test ! -L scripts/release-assets.py
+          echo "$EXPECTED  scripts/release-assets.py" | sha256sum --check --strict
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.artifact }}
+          merge-multiple: true
+          path: release
+      - run: python -I scripts/release-assets.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA256: ${{ needs.assemble.outputs.manifest }}
+          CANDIDATE_RUN: ${{ needs.assemble.outputs.source-run }}
+          CANDIDATE_ARTIFACT: ${{ needs.assemble.outputs.source-artifact }}

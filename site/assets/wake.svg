@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1200" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="silk" x1="0%" y1="0%" x2="100%" y2="10%">
+      <stop stop-color="#9664ef" stop-opacity=".58"/>
+      <stop offset=".38" stop-color="#eceaff" stop-opacity=".04"/>
+      <stop offset=".65" stop-color="#c9bbff" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#648cff" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#fcfaff" stop-opacity=".46"/>
+      <stop offset=".7" stop-color="#c396ff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="line" d="M-150 300 C160 355 120 782 680 716 S1100 370 1600 345" stroke="url(#silk)"/>
+    <g id="ribbon">
+      <use href="#line"/>
+      <use href="#line" transform="translate(-7 20) skewY(-.53)"/>
+      <use href="#line" transform="translate(-14 40) skewY(-1.06)"/>
+      <use href="#line" transform="translate(-21 60) skewY(-1.59)"/>
+    </g>
+  </defs>
+  <path fill="url(#fold)" d="M-150 300 C160 355 120 782 680 716 S1100 370 1600 345V1120H-150Z"/>
+  <use href="#ribbon" opacity=".76"/>
+  <use href="#ribbon" transform="translate(-28 80) skewY(-2.12)" opacity=".55"/>
+  <use href="#ribbon" transform="translate(-56 161) skewY(-4.24)" opacity=".38"/>
+  <use href="#ribbon" transform="translate(-84 243) skewY(-6.36)" opacity=".24"/>
+  <use href="#ribbon" transform="translate(-112 326) skewY(-8.48)" opacity=".12"/>
+</svg>

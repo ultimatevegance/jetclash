@@ -1,0 +1,12 @@
+[package]
+name = "enhance-oracle"
+edition = "2024"
+version = "0.0.0"
+publish = false
+license = "GPL-3.0-only"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+jetclash-enhance = { path = "../.." }

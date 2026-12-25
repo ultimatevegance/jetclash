@@ -1,0 +1,444 @@
+# JetClash desktop builds
+
+Run from the repository root on the target OS and CPU with Python 3.11+,
+Rust/Cargo 1.100+, the project's native build dependencies and `assets/mark.svg`.
+
+**macOS only:** Use native 64-bit Python and Rust for the same architecture,
+Xcode with Metal, and the system signing and icon tools. Before the first
+test or build, run:
+
+```sh
+python3 scripts/ci-native.py mac-headers
+```
+
+This runs `cargo fetch --locked` for the detected host and creates a `gpui`
+symlink beside `gpui-0.3.0` in Cargo's registry source cache so Metal can
+find the shader headers. It reuses a matching link and stops on a conflict.
+Repeat after clearing or changing the Cargo cache. No CI variables are needed.
+
+**All platforms:**
+
+```sh
+python3 scripts/prepare-engines.py
+python3 scripts/prepare-engines.py --verify
+python3 scripts/package-jetclash.py
+```
+
+On Windows, `py -3` can replace `python3`. For a faster local debug package:
+
+```sh
+python3 scripts/package-jetclash.py --debug
+```
+
+Both profiles publish to **the same output names**. The script invokes
+`cargo build --locked --release --bin jetclash` (omits `--release` for
+debug), reads Cargo's JSON artifact report, and rejects `ui-driver`. Keep
+Cargo's standard `target/release/jetclash` or `target/debug/jetclash` path
+(`.exe` on Windows). A stale executable alone cannot satisfy this check.
+Packaging requires a prepared engine; it never downloads one. The
+[engine preparation guide](../engines/README.md) covers the pins, target
+triples and cache. The preparation and release checks require the same
+DB-IP derived GeoIP snapshot and pinned GeoSite data on every builder.
+
+## Outputs
+
+`<arch>` is `arm64` or `x86_64`. Each ZIP includes the indicated top-level
+directory. Extract the complete directory, retaining Unix executable modes.
+
+| Host | Directory | Archive |
+| --- | --- | --- |
+| macOS | `dist/JetClash.app` | `dist/JetClash-macos-<arch>.zip` |
+| Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-linux-<arch>.zip` |
+| Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-windows-<arch>.zip` |
+
+macOS places `jetclash`, `mihomo` and `jetclash-service` in `Contents/MacOS`.
+The default build embeds the fixed local job definition in the binaries.
+Only the Developer ID build ships a manifest in `Contents/Library/LaunchDaemons`.
+`Contents/Resources/engines` holds `Country.mmdb`, `geoip.dat`, `geosite.dat`,
+`MIHOMO-LICENSE` and `META-RULES-DAT-LICENSE`. On Windows and Linux,
+`engines/` next to the main executable contains these files and Mihomo.
+Native system libraries remain prerequisites. Windows includes
+`jetclash-service.exe` next to `jetclash.exe`. Build the service first:
+the desktop embeds the SHA-256 of the exact service executable. Changing the
+helper, including its signature, requires rebuilding and rechecking the desktop.
+Native packaging ignores `GPUI_SHADERS_DIR` and builds with the Windows SDK.
+Set `GPUI_FXC_PATH` if the compiler is outside the normal SDK path. The build
+checks all 16 Direct3D shader objects from this Cargo invocation, including
+their shader model and exact bytes in the desktop executable. Verify actual
+rendering in an interactive Windows session separately.
+For TUN, install the complete verified directory as `%ProgramFiles%\JetClash`
+with administrator ownership and standard users limited to read and execute.
+Start the desktop without elevation. Installing the service requires UAC
+approval. The [acceptance checklist](TUN.md) covers system integration.
+The Linux ZIP cannot request privileged setup. On a native Linux amd64
+builder, `python3 scripts/package-deb.py` creates the separate system package
+`dist/JetClash-linux-amd64.deb`. Check it with `python3 scripts/package-deb.py
+--verify`. Package installation leaves the TUN grant empty.
+
+The app license and notices are at `Contents/Resources` on macOS or the
+portable directory root elsewhere. Root and asset license/notice text files,
+including `assets/phosphor/LICENSE` when provided, retain their relative
+paths. Before public redistribution, review dependency and data attribution
+requirements and supply corresponding source under the applicable licenses.
+
+Staging occurs in a temporary directory under `dist/`. The script checks the
+six staged engine files against the offline verifier before signing and
+validates the ZIP CRCs before publishing. ZIP entries use sorted paths,
+fixed dates and normalized modes. Identical ZIP bytes require identical
+input bytes, compressor and toolchain; timestamped signatures vary.
+
+## macOS icon
+
+Both architectures copy `packaging/JetClash.icns` offline. Packaging checks
+a combined SHA-256 digest of `assets/mark.svg` and the icon. Verification
+compares the bundled bytes and uses `iconutil` to unpack all ten variants
+(16, 32, 128, 256 and 512 points at 1× and 2×).
+
+Only maintainers changing the artwork need `rsvg-convert` from `librsvg`.
+On macOS, regenerate the icon with its Dock margins using:
+
+```sh
+python3 scripts/package-jetclash.py --regenerate-icon
+```
+
+Review the icon and replace the `ICON_SHA256` line in `scripts/package-jetclash.py`
+with the printed line. Include the updated icon and digest with the SVG change.
+
+## macOS signing and integration
+
+The default package needs no paid certificate. The script signs the verified
+Mihomo, service and application in that order with ad-hoc signatures,
+Hardened Runtime and no timestamp. Both consumers embed the upstream and
+packaged Mihomo digests. The desktop also pins the final service SHA-256.
+Signing again changes the approved identity. Rebuild the full package
+whenever nested code changes.
+
+For TUN, install the trusted app at `/Applications/JetClash.app` on macOS
+13 or later. System authorization installs a separate, root-owned service,
+core and geographic data. The grant covers the active user and this build
+only. An update requires **Repair service** and renewed approval. The app
+checks the system's background permission and verifies both XPC peers.
+Direct `cargo build` does not opt in to this installation method.
+
+To select a Developer ID Application identity explicitly:
+
+```sh
+python3 scripts/package-jetclash.py --developer-id "$DEVELOPER_ID"
+```
+
+This option uses Keychain credentials and Apple's secure timestamp service.
+It selects the separate `SMAppService` job, which requires notarization for
+TUN registration and rejects a failed trust check. Follow the
+[service packaging and acceptance checklist](TUN.md) for both distributions.
+
+`Info.plist` declares `app.justus.JetClash`, URL schemes `jetclash`,
+`clash-verge`, `clash` and alternate viewer support for `.yaml` and `.yml`.
+Handler selection remains with macOS and the user. The script does not
+register handlers, change preferences, install, launch, notarize or upload
+the application.
+
+## Offline package verification
+
+After packaging, keep the output directory and its ZIP together. Run from
+the same checkout on the target OS:
+
+```sh
+python3 scripts/verify-package.py
+```
+
+The verifier defaults to the native Python CPU. Use `--arch arm64` or
+`--arch x86_64` to select an architecture explicitly, and `--dist PATH`
+to check another output directory. It reads the ZIP without extracting
+it, compares entries, bytes and modes with the staged files, and checks
+the expected layout, notices, licenses and complete Geo snapshot.
+Linux and Windows also check the SVG, upstream Mihomo digest and the
+ELF64 or PE32+ machine architecture of both JetClash and Mihomo. On Windows,
+it also checks the service architecture and desktop's embedded service hash.
+
+On macOS it checks the app, core and daemon architectures, the bundle metadata
+against `Cargo.toml` and the packaging script, the launch manifest, ICNS
+decoding, strict signatures and the embedded upstream and signed Mihomo hashes. A re-signed
+core depends on the upstream verification performed before signing.
+For the default candidate, run `python3 scripts/verify-package.py --release`
+to check the local service policy with Security.framework. For a Developer ID
+candidate, use `--release --developer-id "$DEVELOPER_ID"` to verify the stapled
+ticket and Apple trust chain. The two checks reject each other's packages.
+No packaged code is run during static verification.
+
+For a trusted package, `python3 scripts/smoke-package.py` repeats the
+static verification, extracts the ZIP into a fresh temporary directory,
+and verifies the installed files again before launching that copy with
+`--verify-install`. This offline check runs the native engine on random loopback
+ports in a disposable directory. It checks the version, authentication,
+reject-only rules, shutdown and cleanup. It does not open a GUI, contact
+a subscription, start a service or change system routing.
+Windows runs three consecutive rounds with a fresh home for each launch.
+When extraction uses an 8.3 alias, each round covers both that alias
+and the resolved path. The first failure stops the check and reports the verification
+stage and any numeric OS error it can identify, or the exit status.
+It discards raw child diagnostics.
+
+### Native window and single-instance behavior
+
+On a Mac with Metal, sign in at the console as a standard user. Use a
+trusted checkout with the locked Cargo dependencies already cached. The
+check refuses an installed JetClash app, service, launch plist or startup
+script. Close other JetClash instances before testing.
+
+```sh
+python3 -I scripts/smoke-window.py --dist dist
+```
+
+To test a ZIP from a `candidate` run, check out that commit and use the
+ZIP's SHA-256 from the trusted **assemble** job. The directory only needs
+to contain the native `JetClash-macos-<arch>.zip`:
+
+```sh
+python3 -I scripts/smoke-window.py --dist "$ARCHIVE_DIR" --zip-sha256 "$ZIP_SHA256"
+```
+
+The verifier extracts an allowlisted set of files, checks the local
+signature policy and pins the external test process to the desktop and
+service hashes. It launches a temporary copy under `sandbox-exec` with
+loopback networking, a synthetic profile and a private writable directory.
+It observes window metadata without capturing pixels or sending keystrokes.
+The app starts hidden. A second launch must bring back the first window
+and keep the proxy working. The check then forces the app to exit, waits for
+the watchdog to remove the runtime configuration and release both ports,
+reopens the same profile and quits normally. It verifies the saved window
+size, single-instance lock, launch record, archive and network baseline.
+
+The manual `window` job runs the Windows version on a fresh Server 2025
+VM. First it checks failed startup and cleanup on a noninteractive window
+station. GPUI needs a visible station to create a window, so the second
+test uses a private desktop on the console's existing `WinSta0`. It checks
+that this desktop does not receive input, leaves station permissions alone
+and never switches the input desktop. Both launches run at medium integrity.
+The test identifies the window by process, title and client size, hides it
+and requests a normal close through Win32. Both platforms use the
+packaged GPUI executable with ordinary Mihomo. They leave TUN off and
+do not verify visual appearance, real administrator dialogs or a physical
+network connection.
+
+If GPUI rejects the first window, JetClash runs its shutdown hooks and
+preserves the previous window size. An exit status of `20` indicates a
+window creation failure. Where GPUI identifies the failing stage, `21`
+indicates display selection, `22` the DirectX renderer, `23` DirectComposition,
+`24` Direct Manipulation, `25` a headless session and `26` drag-and-drop
+initialization. The application reports a fixed category
+without exposing the underlying platform error or user data.
+
+### Check TUN service status without opening the window
+
+On macOS and Windows, run the installed desktop executable as the original
+standard user. This command uses the same probe as **Settings → Network →
+JetClash TUN service → Check**. It never opens the profile store, requests
+administrator rights, installs software, starts a core or creates a lease.
+On macOS the probe can wake an already approved daemon. **Ready** describes
+the service only. It cannot confirm that a previous session was cleaned up.
+
+```sh
+/Applications/JetClash.app/Contents/MacOS/jetclash --tun-service-status
+```
+
+```powershell
+$app = Join-Path $env:ProgramFiles 'JetClash\jetclash.exe'
+(Start-Process $app -ArgumentList '--tun-service-status' -Wait -PassThru).ExitCode
+```
+
+The command writes one status to standard output when available. Exit codes:
+`0 ready`, `10 not-installed`, `11 approval-required`, `12 needs-repair`,
+`13 unsupported`, `14 untrusted`, `15 incompatible`, `16 relocate`, `17 busy`,
+`18 cancelled`, `19 failed`. Code `1` indicates a command error or an unmet
+wait condition. Append `--wait-for=ready` or `--wait-for=not-installed` to
+observe setup or removal performed separately in the app. In this mode
+only the requested state returns `0`. The command checks for up to a minute,
+allowing the final OS query to finish.
+
+## macOS installation image
+
+```sh
+python3 scripts/package-dmg.py
+```
+
+Use this command only with a trusted native build. It takes the same
+options and runs the offline checks first.
+Use a native build on `macos-15` for Apple Silicon or `macos-15-intel` for
+Intel. It creates a compressed read-only image, runs `hdiutil verify`,
+mounts it read-only without opening Finder, checks the `/Applications`
+link and compares the mounted app with the ZIP. It copies the mounted app
+to a separate temporary directory, detaches the image, then rechecks the
+copy against the ZIP, verifies signatures and runs `--verify-install` there.
+Only a successful check replaces `dist/JetClash-macos-<arch>.dmg`.
+The check never writes to `/Applications`. No desktop session or
+preference changes are required. The image itself is unsigned.
+
+To install, open the DMG, drag `JetClash.app` onto `Applications`, then
+eject the image. A local signature does not establish the publisher's identity.
+Verify the source and expected SHA-256 before first launch. If macOS blocks
+opening a trusted download, review **System Settings → Privacy & Security**
+for an app-specific **Open Anyway** option. Leave Gatekeeper enabled.
+
+Run the offline verification and image fixture tests with
+`python3 packaging/test_verify_package.py`.
+
+## Optional Developer ID distribution
+
+Use a trusted checkout on a dedicated macOS 14+ signing machine for each
+architecture. Prepare and verify the pinned engine, install Xcode, and provide
+one matching Developer ID Application identity and an existing `notarytool`
+Keychain profile. The first command below submits the signed app archive and
+disk image to Apple. The second rechecks the final files without submitting
+anything. Both run the isolated installation check on extracted copies.
+
+```sh
+python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" \
+  --keychain-profile "$NOTARY_PROFILE"
+python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --verify-only
+```
+
+The release builder requires an accepted submission, staples the **app**,
+rebuilds the ZIP and checks distribution policy with `syspolicy_check`. It
+signs the DMG, submits it separately, staples the image and verifies its
+primary signature with `spctl` before mounting it read-only. It checks the
+mounted app against the final ZIP. The three outputs replace the previous
+ones together after verification. Review the printed submission IDs on the
+signing machine if Apple rejects a submission or processing times out.
+
+## GitHub release approval
+
+Pin each protected environment to the approved tag and require a reviewer.
+`MACOS_DISTRIBUTION` in `scripts/release-assets.py` defaults to `local`.
+Only an explicit source change to `developer-id` selects the signing jobs.
+Missing or rejected credentials fail that build.
+
+- `macos-signing` (Developer ID only): set the full `DEVELOPER_ID` variable and environment
+  secrets `MACOS_CERTIFICATE_BASE64` (password-protected PKCS#12),
+  `MACOS_CERTIFICATE_PASSWORD`, `NOTARY_KEY_BASE64` (Base64 of the App Store
+  Connect team `.p8` file), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Use
+  single-line Base64. Keep all key material out of source control, workflow
+  inputs and logs. The signing jobs run after native checks on clean hosted
+  machines, require the tag commit to match `main`, use a temporary signing
+  Keychain and create the notary key file only for each submission.
+- `release-approval`: review the exact assembled artifacts, checksums and
+  [system acceptance records](TUN.md) before allowing the publishing job.
+  It needs no certificate or notary credentials.
+
+Configure these protections before enabling a tag. Manual package checks,
+including `assemble` and `candidate`, use local signatures and no signing credentials.
+
+## Tests
+
+```sh
+python3 scripts/test_prepare_engines.py
+python3 packaging/test_package.py
+```
+
+The packaging tests use dummy inputs and mock external processes, including
+Cargo and signing. They exercise the bundle layout, metadata, signature
+policy, verified staging, profile selection and deterministic ZIPs
+without touching Keychain.
+
+## Release hold (maintainers)
+
+The previous release was withdrawn. Do not recreate that tag or redistribute
+its artifacts. Before approving a new release, verify helper installation,
+administrator approval and denial, TUN routing and DNS, shutdown and crash
+recovery, repair and removal in isolated test environments on the target OSes.
+
+1. Review the new version and release notes. Run **Native CI and release**
+   manually on the candidate branch. Choose `check` for native tests or
+   `package` to also build, verify, smoke-test and hash each package on
+   its runner. Neither mode uploads packages. `assemble` additionally retains
+   CI artifacts for seven days. Manual runs cannot publish a release.
+
+   Choose **`candidate`** to test the assembled files. The **assemble** job
+   prints the SHA-256 of `SHA256SUMS.txt` and all eight asset hashes. Four
+   fresh guests download that same artifact by ID. Each checks every file
+   against the original manifest before and after its test. The macOS
+   guests also verify the original DMGs against their ZIPs. Only the older
+   installation used for upgrade testing is built again. The candidate
+   remains unchanged. Check each guest's `PASS: tested assembled
+   SHA256SUMS.txt` line against the **assemble** output. Record that run,
+   commit, artifact ID and checksums for the interactive tests. If a later
+   build changes any file, repeat the applicable checks on those bytes.
+
+   On the exact candidate commit, use Python 3.12 and an authenticated
+   GitHub CLI to fetch the reviewed files. Use the **assemble** job's
+   artifact ID and the SHA-256 of `SHA256SUMS.txt` itself:
+
+   ```sh
+   python3 -I scripts/review-candidate.py --commit "$COMMIT" --run "$RUN_ID" \
+     --artifact "$ARTIFACT_ID" --manifest-sha256 "$MANIFEST_SHA256"
+   ```
+
+   This reads GitHub metadata, checks the workflow, commit and all ten
+   required jobs, and verifies the outer archive and every file. It writes
+   a new `target/candidates/<artifact-id>/` directory without installing or
+   executing the packages. A failed download leaves no partial release in
+   that directory. Use it for the [Mac window test](#native-window-and-single-instance-behavior).
+   A missing, expired or rerun candidate requires a fresh `candidate` run
+   and new acceptance records.
+
+   The individual [isolated VM checks](TUN.md) use existing administrator
+   rights and publish no artifacts. For `service`, `adapter`, `resolver`,
+   `desktop` and `takeover`, set **`service_candidate`** to
+   `<run-id>:<artifact-id>:<sha256-of-SHA256SUMS.txt>` from the successful
+   candidate on this commit. Each guest verifies the original assembly and
+   uses its exact service, Mihomo and databases with a separate test client.
+   Match the logged ZIP, service and core digests to that candidate. Leaving
+   this input empty builds a new service for development tests. `takeover`
+   still needs its own default-route approval.
+
+   `service` tests upgrades and recovery with TUN off.
+   `installed` extracts two verified release ZIPs built from one commit. A
+   separate test process handles administration while the packaged desktop
+   checks its service and runs the offline core check as a standard user.
+   The second build uses the default release profile. The test verifies
+   same-path upgrade, refusal of the old grant, repair, removal and a clean
+   reinstall. It does not activate TUN or operate any authentication prompts.
+   `window` runs the [Windows window check](#native-window-and-single-instance-behavior).
+   `candidate` repeats `installed` on both Mac architectures and Windows
+   x64, plus `window` on a separate Windows guest.
+   `adapter`, `resolver` and `desktop` route only synthetic ranges. `resolver`
+   also tests system DNS. Only `takeover` may replace VM default routes; it
+   requires the independent `vm_default_route` checkbox. Leave that checkbox
+   clear for every other scope. Check the restored network baseline on all
+   three guests. Record interactive approval, denial and final-package testing
+   separately, including the exact commit and SHA-256 of each distribution.
+2. After the release hold is lifted, review the final notes and pin the
+   exact version in the workflow's tag filter and publisher `RELEASE_REF`.
+   For local signing, run `candidate` on this final commit, check the
+   resulting packages and complete the interactive tests **before tagging**.
+   The candidate, the tag and the tip of `main` must all refer to that same
+   commit. Use an annotated tag with exactly this message, replacing the
+   placeholders with the tested version, numeric IDs and lowercase digest:
+
+   ```text
+   JetClash <version-tag>
+
+   Candidate-Run: <run-id>
+   Candidate-Artifact: <artifact-id>
+   Manifest-SHA256: <sha256-of-SHA256SUMS.txt>
+   ```
+
+   The tag push repeats native tests. The read-only **assemble** job
+   retrieves the original artifact by ID and checks the pinned manifest.
+   It copies the verified files into the tag run for `release-approval`.
+   It cannot rebuild a missing local package. The optional Developer ID
+   path builds and notarizes files on the tag and requires separate review
+   of those final bytes. Leave release creation to the workflow: an
+   existing release or draft for the tag stops publication.
+3. After approval the workflow creates a draft, uploads and verifies the
+   assets, then publishes it. Before creating the draft and again after the
+   upload, it checks `main`, the tag and, for local signing, the original
+   candidate run and artifact. If any check fails, publication stops.
+   Inspect any remaining draft before retrying. The publisher cannot resume
+   an existing draft. Confirm that
+   it belongs to the failed run, is still unpublished and contains no
+   independent work. With the maintainer's approval, delete only that
+   draft in GitHub Releases, keeping the tested tag, then rerun the failed
+   publication job. Never delete or overwrite a public release as a retry.
+4. Confirm that the public release has seven application downloads,
+   `JetClash-engine-sources.tar.gz` and `SHA256SUMS.txt`. Only then enable
+   downloads in the site generator, regenerate all pages and verify the links.

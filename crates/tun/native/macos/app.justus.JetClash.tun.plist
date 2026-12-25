@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>app.justus.JetClash.tun</string>
+    <key>BundleProgram</key>
+    <string>Contents/MacOS/jetclash-service</string>
+    <key>MachServices</key>
+    <dict>
+        <key>app.justus.JetClash.tun</key>
+        <true/>
+        <key>app.justus.JetClash.tun.maintenance</key>
+        <true/>
+    </dict>
+    <key>SpawnConstraint</key>
+    <dict>
+        <!-- Replace before signing the containing application. -->
+        <key>team-identifier</key>
+        <string>$(DEVELOPMENT_TEAM)</string>
+        <key>signing-identifier</key>
+        <string>app.justus.JetClash.tun</string>
+    </dict>
+</dict>
+</plist>

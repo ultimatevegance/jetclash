@@ -1,0 +1,78 @@
+# <img src="docs/jetclash.png" width="40" alt=""> JetClash
+
+English · [简体中文](README.zh-CN.md) · [Website](https://ultimatevegance.github.io/jetclash/) · [Releases](https://github.com/ultimatevegance/jetclash/releases/latest)
+
+JetClash is a native desktop proxy client built with Rust, GPUI, and a bundled stable [Mihomo](https://github.com/MetaCubeX/mihomo) core. Manage subscriptions and profiles, switch proxies in collapsible group cards, preview rule-list impact before updating, and inspect live routes and diagnostics.
+
+![JetClash Overview on macOS in dark mode, with live download and upload charts, proxy controls and the active profile](docs/overview-en.png)
+
+## Downloads
+
+Download signed-checksum release packages for **macOS (Apple Silicon & Intel)**, **Windows x64**, and **Linux x86_64 (DEB & ZIP)** from [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) or the [official website](https://ultimatevegance.github.io/jetclash/).
+
+Developers can also [build from source](#build-from-source) with the pinned stable Mihomo core and GeoData. Keep TUN off in unsigned development builds.
+
+## First connection
+
+1. In **Profiles**, import a trusted subscription URL, node URI list, or local Mihomo YAML file and select the profile.
+2. In **Overview**, choose **Start core** if Mihomo is stopped. Open **Proxies** and select a node in any manual group.
+3. Click the `127.0.0.1:port` address at the bottom of **Overview** to copy your HTTP/SOCKS5 proxy endpoint, or enable **System proxy** on supported desktops.
+4. Open a site, then inspect **Connections** for the matched rule and proxy chain. To verify current OS settings, open **Settings → Network → Inspect system proxy**.
+
+| Profiles | Proxies | Connections |
+| --- | --- | --- |
+| ![Profile management](site/assets/shots/profiles-light-en.webp) | ![Proxy groups](site/assets/shots/proxies-dark-en.webp) | ![Active connections](site/assets/shots/connections-light-en.webp) |
+
+Screenshots show the native app with synthetic data.
+
+### Routing, UI, and diagnostics
+
+- **Proxies:** Browse groups in collapsible accordion cards or split view, sort by default/name/latency, favorite nodes, filter by search, and run concurrent delay tests with automatic single retry on transient timeout. In Rule mode, **Switch parent** can also align the manual parent group when selecting a node.
+- **Profiles & Enhancements:** Track subscription quota with color-coded usage bars (`< 60%` green, `60%–85%` amber, `>= 85%` red), schedule automatic refreshes, and layer global or per-profile YAML merges, JavaScript transforms, rule/proxy sequence edits, and dialer chains without modifying original YAML.
+- **[DNS overrides](docs/dns.md):** In **Settings → Network → DNS override**, customize DNS per profile. Leave fields blank to inherit settings. If the subscription source or provider resolver policies change, review the paused override and save with the switch on to re-approve it.
+- **[Rule library](docs/rule-library.md):** Download and preview 22 curated lists from MetaCubeX, Loyalsoldier, HaGeZi, and gaoyifan. Choose a policy and position, then confirm. Updates are manual and the original YAML stays untouched.
+- **Compare connections:** In Rule mode, select **Compare connections** before applying a rule list. Keep the view open, reconnect to the target, then select **Check new connections** to compare matched rules and proxy chains side by side.
+- **[Connections](docs/network-debugging.md):** Inspect active flows, freeze anonymous summaries, or create/edit a local rule for the **active profile** directly from a row. Connections, Rules, and Logs each preserve their own search filters across page switches.
+- **Overview & Diagnostics:** Use the layout button in **Overview** (or **Settings → Appearance → Overview and sidebar layout**) to show **Public IP** (country flag, IP, location, ASN/ISP), **Sites**, or **System information** cards, or open **Diagnostics** for on-demand latency and streaming/AI unlock tests.
+- **Menu bar & Tray:** Native status bar integration with proxy-mode-colored icon, inline live upload/download speed, color-coded node latencies, quick mode/profile switching, and System Proxy / TUN toggles.
+- **Localization & Themes:** 13 interface languages (including full Arabic/Persian RTL support) and 9 built-in color themes with light, dark, and system appearance modes.
+- **About & Updates:** Click the JetClash logo at the bottom of the sidebar to inspect app and core versions, view release notes, or check for app and core updates.
+
+### Local access and system privileges
+
+- **[Port forwarding](docs/port-forwarding.md):** In **Settings → Network → Port forwarding**, add TCP or UDP forwards to a fixed host and port. New and restored entries start paused. Review the target before enabling: any local process can use the listener on `127.0.0.1`. Check [UDP transport compatibility](docs/port-forwarding.md#choosing-a-udp-proxy) when pinning a node. [UDP on macOS](docs/port-forwarding.md#udp-on-macos) requires a supported proxy over TCP or a direct native IPv6 address.
+- **Backups:** Local and WebDAV archives omit the local controller secret; restoring keeps the current computer’s secret. Keep archives private as they still contain subscription links, proxy credentials, and original YAML.
+- **Access:** The controller secret authenticates Mihomo API calls. It does not restrict access to the proxy listener or local forwards.
+- **System Proxy & TUN:** Run JetClash as a standard user. System Proxy toggles work without repeated privilege prompts. For TUN, approve installation of the isolated JetClash service once, then confirm routing from **Overview**, the tray, or a shortcut. During a TUN session on macOS and Windows, the service runs the bundled Mihomo core with system privileges; stopping the core ends the session cleanly.
+  - **Settings → Network → JetClash TUN service → Check** provides setup, repair, and removal actions. Authorization stays in place until revoked, and restarting the core leaves TUN off until requested.
+  - **TUN status unknown:** Choose **Retry TUN cleanup** in Overview or the tray to verify cleanup before resuming ordinary proxy mode.
+  - **Profiles:** Use trusted profiles. For file or HTTPS proxy providers, refresh the cache in ordinary proxy mode first. JetClash validates nodes and strips harmless third-party client metadata before handing the compiled document to the service.
+  - **macOS 13+:** Place the app at `/Applications/JetClash.app`. Default builds are locally (ad-hoc) signed without Apple notarization. Verify the download source and `SHA256SUMS.txt`, confirm first launch in **Privacy & Security**, approve service installation separately, and allow background operation in **Login Items** if prompted. After replacing the app, run **Repair service**.
+  - **Windows x64:** Copy the full verified package into a protected `%ProgramFiles%\JetClash` directory and approve the service through UAC. Uninstall the service before removing the app.
+  - **Linux x86_64:** Install `JetClash-linux-amd64.deb` for `systemd` + `polkit` TUN support (the portable ZIP supports ordinary proxy mode).
+  - **Validation:** See [platform implementation notes](PORTING.md#desktop-and-system-integration) and the [TUN validation checklist](packaging/TUN.md).
+
+## Build from source
+
+Use Rust 1.100+, Python 3.11+, and the [native dependencies](.github/workflows/ci.yml) for the target OS and CPU. Run the commands from the repository root.
+
+**macOS only:** Use native Python and Rust with Xcode’s Metal tools. Packaging uses the checked-in JetClash icon. Before testing or building, run `python3 scripts/ci-native.py mac-headers` to fetch dependencies and link the GPUI shader headers in Cargo’s cache.
+
+**All platforms** (on Windows, use `py -3` for `python3`):
+
+```sh
+python3 scripts/prepare-engines.py
+python3 scripts/prepare-engines.py --verify
+cargo test --locked --all-features
+python3 scripts/package-jetclash.py
+python3 scripts/verify-package.py
+```
+
+Preparation downloads pinned files. Packaging writes to `dist/`. On macOS, run `python3 scripts/package-dmg.py` after verification to create a DMG. See [engine preparation](engines/README.md) and [packaging](packaging/README.md).
+
+## License and data
+
+JetClash is licensed under [GPL-3.0-only](LICENSE). See [third-party notices](packaging/NOTICES.md) for Mihomo sources and redistribution terms.
+
+- **GeoIP:** [IP Geolocation by DB-IP](https://db-ip.com), Country Lite ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). [v2fly/geoip 202612050636](https://github.com/v2fly/geoip/releases/tag/202612050636) added PRIVATE and TEST ranges. JetClash converts `geoip.dat` to `Country.mmdb`. Both distributed files are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- **GeoSite:** Unmodified `geosite.dat` from [MetaCubeX/meta-rules-dat, 2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8). The generator uses GPLv3; individual data sources may carry additional terms.

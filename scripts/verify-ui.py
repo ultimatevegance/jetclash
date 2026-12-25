@@ -1,0 +1,1304 @@
+#!/usr/bin/env python3
+"""Exercise the native debug build, a disposable profile and loopback Mihomo.
+
+Run `cargo build --locked --features ui-driver` first. No system proxy, TUN,
+external servers, credentials or clipboard are needed. The desktop compositor
+and native titlebar buttons are outside GPUI's captured surface.
+JETCLASH_UI_BINARY can pin a previously built debug driver. --extended needs
+the driver with the offline GitHub rule preview fixture.
+"""
+import argparse
+import base64
+import contextlib
+import hashlib
+import http.server
+import json
+import math
+import mmap
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BINARY = ROOT / "target" / "debug" / ("jetclash.exe" if os.name == "nt" else "jetclash")
+BINARY = Path(os.environ.get("JETCLASH_UI_BINARY") or DEFAULT_BINARY).expanduser().resolve()
+LOCAL = "127.0.0.1"
+# Must match the debug-only, network-free branch of rules::fetch.
+RULE_FIXTURE = b"+.example.invalid\napi.example.invalid\n"
+THEMES = ("default", "sky", "lavender", "mint", "netflix", "uber", "brutalism", "glass", "mouve")
+PAGES = ("proxies", "profiles", "connections", "rules", "logs", "tests", "settings", "home")
+
+
+class Profiles(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.server.paths.append(self.path)
+        if self.path != "/profile":
+            self.send_error(404)
+            return
+        self.server.count += 1
+        if self.server.fail:
+            self.send_error(503)
+            return
+        content = self.server.profile
+        used = (35 + self.server.count) * 2**30
+        self.send_response(200)
+        self.send_header("Content-Type", "text/yaml")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Profile-Title", "base64:" + base64.b64encode("Loopback Lab".encode()).decode())
+        self.send_header("Profile-Update-Interval", "6")
+        self.send_header("Profile-Web-Page-URL", "https://provider.invalid/dashboard")
+        self.send_header("Subscription-Userinfo",
+                         f"upload={3 * 2**30}; download={used}; total={100 * 2**30}; "
+                         f"expire={int(time.time()) + 30 * 86400}")
+        self.end_headers()
+        self.wfile.write(content)
+
+
+def read_exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        block = sock.recv(size - len(data))
+        if not block:
+            raise EOFError
+        data.extend(block)
+    return data
+
+
+class Echo(socketserver.BaseRequestHandler):
+    """Local application protocol: upload size, response size, then bytes."""
+    def handle(self):
+        self.request.settimeout(5)
+        try:
+            while True:
+                up, down = struct.unpack("!II", read_exact(self.request, 8))
+                if max(up, down) > 512 * 1024:
+                    return
+                read_exact(self.request, up)
+                self.request.sendall(bytes(down))
+        except (EOFError, OSError):
+            pass
+
+
+def transfer(port, destination, stop, result, index):
+    # Every connection crosses the app's actual SOCKS listener. Vary both
+    # directions and the concurrency so all three graphs get real samples.
+    started = time.monotonic()
+    try:
+        while not stop.is_set():
+            if index > 0 and math.sin((time.monotonic() - started) / (1.9 + index) + index) < 0:
+                stop.wait(0.2)
+                continue
+            with socket.create_connection((LOCAL, port), timeout=3) as stream:
+                stream.sendall(b"\x05\x01\x00")
+                assert read_exact(stream, 2) == b"\x05\x00"
+                stream.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(LOCAL) + struct.pack("!H", destination))
+                reply = read_exact(stream, 4)
+                assert reply[:2] == b"\x05\x00" and reply[3] in (1, 4), reply
+                read_exact(stream, 6 if reply[3] == 1 else 18)
+                while not stop.is_set():
+                    t = time.monotonic() - started
+                    if index > 0 and math.sin(t / (1.9 + index) + index) < 0:
+                        break
+                    up = int(20 + 13 * math.sin(t / 2.5 + 1) + 5 * math.cos(t / 1.4)) * 1024
+                    down = int(96 + 53 * math.sin(t / 3.6) + 32 * math.sin(t / 1.65)) * 1024
+                    stream.sendall(struct.pack("!II", up, down) + bytes(up))
+                    read_exact(stream, down)
+                    result["bytes"] += up + down
+                    stop.wait(0.2)
+    except (OSError, EOFError, AssertionError) as exc:
+        if not stop.is_set():
+            result["error"] = repr(exc)
+
+
+@contextlib.contextmanager
+def traffic(port, destination):
+    stop = threading.Event()
+    result = {"bytes": 0}
+    threads = [threading.Thread(target=transfer, args=(port, destination, stop, result, i), daemon=True)
+               for i in range(5)]
+    for thread in threads:
+        thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(4)
+    assert "error" not in result and result["bytes"] > 0, result
+    print(f"Transferred {result['bytes']:,} application bytes through the local listener.")
+
+
+class Driver:
+    def __init__(self, home, language, output, executable=BINARY):
+        with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            if image.find(b"GPUI_KIT_DRIVER_SIZE") < 0:
+                raise RuntimeError("Missing UI driver. Run cargo build --locked --features ui-driver.")
+        env = dict(os.environ, HOME=str(home), JETCLASH_HOME=str(home), JETCLASH_LANG=language,
+                    GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1192x770")
+        for key in list(env):
+            if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
+                del env[key]
+        env["NO_PROXY"] = "*"
+        env.pop("GPUI_KIT_DRIVER_FOREGROUND", None)
+        self.process = subprocess.Popen([executable], cwd=ROOT, env=env, text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.output = output
+        self.state = home / "state.json"
+        self.watchdog = threading.Timer(300, self.process.kill)
+        self.watchdog.start()
+
+    def run(self, command):
+        self.process.stdin.write(command + "\n")
+        self.process.stdin.flush()
+        reply = self.process.stdout.readline()
+        if not reply:
+            raise RuntimeError(f"Driver exited ({self.process.poll()}) while running {command!r}. "
+                               "Check the ui-driver build.")
+        data = json.loads(reply)
+        if not data["ok"]:
+            raise RuntimeError(f"{command}: {data}")
+        return data
+
+    def __enter__(self):
+        try:
+            self.run("wait 650")
+        except BaseException:
+            # A failed __enter__ does not invoke __exit__.
+            self.watchdog.cancel()
+            if self.process.poll() is None:
+                self.process.kill()
+            self.process.wait()
+            raise
+        return self
+
+    def __exit__(self, error, *_):
+        try:
+            if self.process.poll() is None:
+                if error:
+                    with contextlib.suppress(Exception):
+                        self.shot("error")
+                self.run("quit")
+            if self.process.wait(timeout=10) and not error:
+                raise RuntimeError("JetClash terminated unexpectedly")
+        finally:
+            self.watchdog.cancel()
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+
+    def click(self, key):
+        return self.run(f"click id:{key}")
+
+    def element(self, key, present=True):
+        data = self.run(f"find id:{key}")
+        if not present:
+            assert data["count"] == 0, key
+            return None
+        assert data["count"] == 1 and data["elements"][0]["visible"], (key, data)
+        return data["elements"][0]
+
+    def wait_visible(self, key, timeout=6):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            data = self.run(f"find id:{key}")
+            if data["count"] == 1 and data["elements"][0]["visible"]:
+                return data["elements"][0]
+            self.run("wait 100")
+        return self.element(key)
+
+    def cancel(self):
+        self.click("cancel")
+        self.run("wait 350")
+        self.element("submit", False)
+
+    def shot(self, name, ms=320):
+        self.run("move 520 46")
+        self.run(f"wait {ms}")
+        path = self.output / f"{name}.png"
+        self.run(f"screenshot {path.relative_to(ROOT)}")
+        assert path.is_file() and path.stat().st_size > 5000, path
+
+    def dismiss(self):
+        if self.run("find id:dismiss")["count"]:
+            self.click("dismiss")
+            self.run("wait 275")
+
+    def close_modal(self):
+        self.run("key escape")
+        self.run("wait 350")
+
+    def preferences(self):
+        return json.loads(self.state.read_text())["preferences"]
+
+    def appearance(self):
+        self.click("settings")
+        self.click("section-3")
+
+    def fields(self, role="text_input"):
+        return [x for x in self.run(f"find role:{role}")["elements"] if "modal" in x["path"]]
+
+    def replace(self, field, value):
+        self.click(field["path"][-1])
+        self.run("key cmd-a" if sys.platform == "darwin" else "key ctrl-a")
+        self.run(f"type {value}")
+
+    def save(self):
+        self.click("submit")
+        # Recovery hashes and runs the packaged executable before committing.
+        # Its completion can take longer than a typical form save in debug.
+        deadline = time.monotonic() + 12
+        while self.run("find id:submit")["count"] and time.monotonic() < deadline:
+            self.run("wait 100")
+        self.element("submit", False)
+        self.run("wait 250")
+        self.dismiss()
+
+
+def launch_preferences(app, enabled):
+    prefs = app.preferences()
+    assert prefs["check_app_on_launch"] == prefs["auto_check_update"] == (not enabled)
+    for key, section in (("auto-check", 2), ("app-on-launch", 0)):
+        app.click(f"section-{section}")
+        assert app.element(key)["checked"] != enabled
+        app.click(key)
+        app.run("wait 400")
+        assert app.element(key)["checked"] == enabled
+        prefs = app.preferences()
+        assert prefs["auto_check_update"] == enabled
+        assert prefs["check_app_on_launch"] == (enabled if section == 0 else not enabled)
+        if enabled:
+            app.shot(key)
+    if enabled:
+        app.click("check-app")
+        app.shot("settings-app-check")
+        app.element("check-version")
+        app.element("open-release", False)
+        app.close_modal()
+
+
+def sidebar(app, collapsed):
+    """Check both layouts against the space reserved for native window controls."""
+    assert app.preferences()["collapsed"] is collapsed
+    about = app.element("about-app")
+    settings = app.element("settings")["bounds"]
+    assert "JetClash" in about["label"]
+    assert about["bounds"]["y"] >= settings["y"] + settings["height"]
+    assert about["bounds"]["x"] == settings["x"]
+    app.element("brand", False)
+    app.element("find-proxy", not collapsed)
+    app.element("quick-search", collapsed)
+    search_key = "quick-search" if collapsed else "find-proxy"
+    search = app.element(search_key)["bounds"]
+    toggle = app.element("collapse")["bounds"]
+    left, right = sorted((search, toggle), key=lambda b: b["x"])
+    assert left["x"] + left["width"] <= right["x"]
+    if sys.platform == "darwin":
+        assert left["x"] >= 88
+    app.click(search_key)
+    app.run("wait 350")
+    assert app.fields()
+    app.close_modal()
+    assert not app.fields()
+
+
+def sidebar_shortcuts(app):
+    modifier = "cmd" if sys.platform == "darwin" else "ctrl"
+    app.run(f"key {modifier}-b")
+    for delay in (30, 60, 80, 180):
+        app.run(f"wait {delay}")
+        button = app.element("collapse")["bounds"]
+        assert button["width"] >= 32 and button["height"] >= 32
+        if sys.platform == "darwin":
+            assert button["x"] >= 88
+    sidebar(app, True)
+    app.run(f"key {modifier}-k")
+    app.run("wait 350")
+    assert app.fields()
+    app.close_modal()
+    app.run(f"key {modifier}-b")
+    app.run("wait 350")
+    assert not app.preferences()["collapsed"]
+    app.element("find-proxy")
+
+
+def about(app, prefix=""):
+    version = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    assert app.element("about-app")["label"].endswith(f"v{version}")
+    app.click("about-app")
+    app.shot(prefix + "about")
+    assert not app.element("release-notes")["checked"]
+    idle = app.element("app-update-status")["label"]
+    assert "GitHub" in idle or prefix
+    # The debug driver returns Unavailable locally. No release link or core probe.
+    app.click("check-version")
+    app.shot(prefix + "app-unavailable")
+    unavailable = app.element("app-update-status")["label"]
+    assert unavailable and "GitHub" not in unavailable
+    app.element("open-release", False)
+    app.click("release-notes")
+    app.shot(prefix + "release-notes")
+    assert app.element("release-notes")["checked"]
+    app.click("release-notes")
+    assert not app.element("release-notes")["checked"]
+    app.click("check-version")
+    app.shot(prefix + "app-retry")
+    assert app.element("app-update-status")["label"] == unavailable
+    app.element("open-release", False)
+    app.element("check-version")
+    app.click("about-core")
+    app.shot(prefix + "about-core", 500)
+    app.element("check-version", False)
+    assert app.element("section-2")["selected"]
+    app.element("auto-check")
+
+
+def language(app, index, expected):
+    app.click("language")
+    app.run("wait 350")
+    assert app.element(f"language-{index}")["selected"] is False
+    app.click(f"language-{index}")
+    app.save()
+    assert app.preferences()["language"] == expected
+
+
+def transparency(app):
+    initial = app.preferences()["glass"]
+    slider, = [x for x in app.run("find role:slider")["elements"] if "glass" in x["path"]]
+    b = slider["bounds"]
+    y = b["y"] + b["height"] / 2
+    start, end = (b["x"] + b["width"] * fraction for fraction in (0.35, 0.88))
+    app.run(f"drag {start} {y} {end} {y} steps=10")
+    app.shot("transparency-drag", 500)
+    # The 0–80 scale may be mirrored in RTL layouts.
+    value = app.preferences()["glass"]
+    assert value != initial and (value < 15 or value > 65), value
+    app.click("reset-glass")
+    app.shot("transparency-reset", 500)
+    assert app.preferences()["glass"] == initial
+
+
+def sites(app, url):
+    original = app.preferences()["test_sites"]
+    app.click("tests")
+    app.click("test-tab-1")
+    app.click("edit-sites")
+    app.click("site-add")
+    app.run("wait 350")
+    name, address = app.fields()
+    app.replace(name, original[-1]["name"])
+    app.replace(address, url)
+    app.save()
+    added = app.preferences()["test_sites"][-1]
+    key = added["id"]
+    assert added == dict(id=key, name=original[-1]["name"], url=url)
+    assert key not in {s["id"] for s in original}
+    app.click(f"site-edit-{key}")
+    app.run("wait 350")
+    name, address = app.fields()
+    assert name["value"] == added["name"] and address["value"] == url
+    added["url"] += "/edited"
+    app.replace(address, added["url"])
+    app.shot("site-edit")
+    app.save()
+    assert app.preferences()["test_sites"] == original + [added]
+    app.click(f"site-up-{key}")
+    app.shot("sites-reordered", 450)
+    assert app.preferences()["test_sites"] == original[:-1] + [added, original[-1]]
+    app.click(f"site-down-{key}")
+    app.run("wait 450")
+    assert app.preferences()["test_sites"] == original + [added]
+    app.click(f"site-delete-{key}")
+    app.run("wait 350")
+    app.save()
+    assert app.preferences()["test_sites"] == original
+    app.click("sites-done")
+
+
+def import_retry(app, server):
+    url = f"http://{LOCAL}:{server.server_port}/profile"
+    server.fail = True
+    app.click("new-profile")
+    app.run("wait 325")
+    app.run(f"type {url}")
+    app.shot("import")
+    app.click("advanced")
+    app.run("wait 350")
+    assert app.element("proxy-0")["selected"]
+    app.click("advanced")
+    app.run("wait 350")
+    for attempt in (1, 2):
+        app.click("submit")
+        app.run("wait 700")
+        app.dismiss()
+        app.element("retry-import")
+        field, = app.fields("multiline_text_input")
+        assert field["value"] == url and server.paths == ["/profile"] * attempt
+        if attempt == 1:
+            app.shot("import-503")
+            app.replace(field, url + "/changed")
+            app.shot("import-edited")
+            app.element("retry-import", False)
+            assert server.paths == ["/profile"]
+            app.dismiss()
+            field, = app.fields("multiline_text_input")
+            assert field["value"] == url + "/changed"
+            app.replace(field, url)
+            app.element("retry-import", False)
+    server.fail = False
+    app.click("retry-import")
+    app.run("wait 1400")
+    app.element("submit", False)
+    app.dismiss()
+    assert server.paths == ["/profile"] * 3
+    source = json.loads(app.state.read_text())["profiles"][-1]["source"]
+    assert source["url"] == url and not source["use_proxy"] and not source["system_proxy"]
+
+
+def overview(app):
+    deadline = time.monotonic() + 6
+    while not re.search(r"[1-9]\d*$", app.element("connection-tab-0")["label"]):
+        if time.monotonic() >= deadline:
+            raise AssertionError("No active loopback connections for overview")
+        app.run("wait 150")
+    app.click("connection-overview")
+    app.wait_visible("overview-group-0")
+    for i, name in enumerate(("app", "host", "rule", "chain")):
+        app.click(f"overview-group-{i}")
+        app.shot(f"overview-{name}")
+        for j in range(4):
+            assert app.element(f"overview-group-{j}")["selected"] == (i == j)
+    app.click("back-connection-overview")
+    app.element("connection-overview")
+    app.element("overview-group-3", False)
+    assert app.element("connection-tab-0")["selected"]
+
+
+def quick_groups(app):
+    # Picking a dashboard group changes only the view. Never click a proxy.
+    before = json.loads(app.state.read_text())["profiles"]
+    assert app.wait_visible("quick-groups")["label"].endswith("Route")
+    app.click("quick-groups")
+    app.shot("quick-groups")
+    groups = {app.element(f"quick-group-{i}")["label"]: i for i in range(2)}
+    app.click(f"quick-group-{groups['Lab']}")
+    app.run("wait 350")
+    assert app.element("quick-groups")["label"].endswith("Lab")
+    app.click("quick-switch")
+    app.run("wait 350")
+    for i in (0, 1, 2, 0):
+        app.click(f"quick-sort-{i}")
+        app.run("wait 150")
+        assert app.element(f"quick-sort-{i}")["selected"]
+        rows = [app.element(f"quick-proxy-{n}") for n in range(2)]
+        order = [r["label"] for r in sorted(rows, key=lambda r: r["bounds"]["y"])]
+        # Latency sorting uses existing readings; both nodes are untested.
+        assert order == (["DIRECT", "REJECT"] if i == 1 else ["REJECT", "DIRECT"]), order
+        if i == 1:
+            app.shot("quick-name")
+    app.close_modal()
+    app.click("quick-groups")
+    app.run("wait 350")
+    app.click(f"quick-group-{groups['Route']}")
+    app.run("wait 350")
+    assert app.element("quick-groups")["label"].endswith("Route")
+    assert json.loads(app.state.read_text())["profiles"] == before
+
+
+def dashboard_cards(app, server):
+    # Only check the cards and their settings. Never run IP or site probes.
+    count = server.count
+    keys = ("home-ip", "home-sites", "home-system")
+    for key in keys:
+        app.element(key, False)
+    for enable in (True, False):
+        app.appearance()
+        app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+        app.run("type layout")
+        app.wait_visible("layout")
+        app.click("layout")
+        app.run("wait 350")
+        for index in range(4, 7):
+            flag = f"flag-{index}"
+            assert app.element(flag)["checked"] != enable
+            app.click(flag)
+            assert app.element(flag)["checked"] == enable
+        app.save()
+        app.click("home")
+        app.run("wait 350")
+        for key in keys:
+            assert app.preferences()[key.replace("-", "_")] == enable
+            app.element(key, enable)
+        if enable:
+            app.shot("dashboard-diagnostics")
+            app.click("home-system")
+            app.wait_visible("dismiss-dialog")
+            app.close_modal()
+            app.run("resize 820 560")
+            app.shot("dashboard-diagnostics-narrow")
+            # At minimum height the last row starts below the viewport.
+            # Verify real wheel input, fully visible targets and a local action.
+            app.run("scroll 440 328 0 -380")
+            app.shot("dashboard-diagnostics-scrolled")
+            for key in keys:
+                bounds = app.element(key)["bounds"]
+                assert 0 <= bounds["y"] < bounds["y"] + bounds["height"] <= 560, bounds
+            app.click("home-system")
+            app.wait_visible("dismiss-dialog")
+            app.close_modal()
+            app.run("resize 1192 770")
+            app.run("wait 350")
+            app.click("tests")
+            for index in (1, 2, 3, 0):
+                app.click(f"path-choice-{index}")
+                assert app.element(f"path-choice-{index}")["selected"]
+                app.click("test-route")
+                app.wait_visible("dismiss-dialog")
+                app.close_modal()
+            app.click("home")
+    assert server.count == count
+
+
+def cancel_settings(app):
+    app.click("settings")
+    app.click("section-4")
+    before = app.preferences()
+    app.click("hotkeys")
+    app.run("wait 350")
+    first = "record-open_or_close_dashboard"
+    second = "record-clash_mode_rule"
+
+    def spacing():
+        # Inline warnings are plain text; the first warning pushes row two
+        # down even if the scroll offset or the modal's origin changes.
+        return app.element(second)["bounds"]["y"] - app.element(first)["bounds"]["y"]
+
+    app.click(first)
+    app.run("key ctrl-alt-p")
+    assert app.element(first)["label"].endswith("Ctrl+Alt+P")
+    gap = spacing()
+    app.click(second)
+    app.run("key ctrl-alt-p")
+    app.shot("hotkey-conflict")
+    assert app.element(second)["label"].endswith("Ctrl+Alt+P")
+    assert spacing() > gap + 5
+    app.click("clear-clash_mode_rule")
+    app.run("wait 200")
+    assert abs(spacing() - gap) < 2
+    app.click(first)
+    assert not app.element(first)["label"].endswith("Ctrl+Alt+P")
+    app.run("key escape")
+    assert app.element(first)["label"].endswith("Ctrl+Alt+P")
+    # A reserved window shortcut must become a conflict, never close the app.
+    app.click(second)
+    app.run("key cmd-w" if sys.platform == "darwin" else "key ctrl-w")
+    assert app.element(second)["label"].endswith("Super+W" if sys.platform == "darwin" else "Ctrl+W")
+    app.click("clear-clash_mode_rule")
+    app.cancel()
+    assert app.preferences() == before
+
+    app.click("section-1")
+    network = json.loads(app.state.read_text())["network"]
+    assert not network["tun"] and not network["dns_enabled"]
+    for key, choice in (("tun-config", "stack"), ("dns", "enhanced-mode")):
+        app.click(key)
+        app.shot(f"form-{key}")
+        assert app.element(f"{choice}-0")["selected"]
+        app.click(f"{choice}-1")
+        assert app.element(f"{choice}-1")["selected"]
+        app.cancel()
+        assert json.loads(app.state.read_text())["network"] == network
+
+
+def port_forwarding(app, sink):
+    """Exercise the forwarding editor and reach only the disposable echo server."""
+    def network():
+        return json.loads(app.state.read_text())["network"]
+
+    previous = network()
+    assert not previous.get("forwards") and not previous["allow_lan"] and not previous["tun"]
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run("type port forwarding")
+    app.wait_visible("forward-add")
+    with socket.socket() as reserved:
+        reserved.bind((LOCAL, 0))
+        reserved.listen()
+        local = reserved.getsockname()[1]
+        dest = sink.server_address[1]
+        app.click("forward-add")
+        app.run("wait 320")
+        assert app.element("forward-protocol-0")["selected"]
+        app.element("choice-hint-1", False)
+        for protocol in (1, 2, 0):
+            app.click(f"forward-protocol-{protocol}")
+            assert app.element(f"forward-protocol-{protocol}")["selected"]
+            if sys.platform == "darwin" and protocol:
+                hint = app.wait_visible("choice-hint-1")["label"]
+                assert all(label in hint for label in ("VLESS", "Shadowsocks", "IPv6"))
+                if protocol == 1:
+                    app.shot("forward-udp")
+            else:
+                app.element("choice-hint-1", False)
+        port, host, target, proxy = app.fields()
+        picker = app.element("forward-picker")
+        rtl = app.output.name in ("ar", "fa")
+        assert (picker["bounds"]["x"] < proxy["bounds"]["x"]) == rtl
+        for field, value in zip((port, host, target, proxy), (local, "bad/host", dest, "Manual")):
+            app.replace(field, str(value))
+        app.click("forward-picker")
+        app.run("type missing-policy")
+        app.run("key enter")
+        assert len(app.fields()) == 5
+        app.run("key escape")
+        assert app.fields()[3]["value"] == "Manual"
+        app.click("forward-picker")
+        app.run("type lAb")
+        app.shot("forward-policy-search")
+        assert app.element("forward-option-0")["label"] == "Lab"
+        app.click("forward-option-0")
+        assert app.fields()[3]["value"] == "Lab"
+        app.click("forward-picker")
+        app.click("forward-option-0")
+        assert not app.fields()[3]["value"]
+        app.click("forward-picker")
+        app.run("key down")
+        app.run("key enter")
+        assert [f["value"] for f in app.fields()] == [str(local), "bad/host", str(dest), "DIRECT"]
+        assert network() == previous
+        app.click("submit")
+        app.wait_visible("dialog-error")
+        assert network() == previous
+        app.replace(host, LOCAL)
+        app.shot("forward-edit")
+        app.save()
+        draft = dict(enabled=False, protocol="tcp", local_port=local, target_host=LOCAL,
+                     target_port=dest, proxy="DIRECT")
+        assert network() == dict(previous, forwards=[draft])
+        assert not app.element("forward-toggle-0")["checked"]
+        app.click("forward-toggle-0")
+        app.run("wait 320")
+        app.click("submit")
+        app.wait_visible("dialog-error")
+        app.shot("forward-conflict")
+        app.cancel()
+        assert network() == dict(previous, forwards=[draft])
+    app.click("forward-edit-0")
+    app.run("wait 320")
+    assert [f["value"] for f in app.fields()] == [str(local), LOCAL, str(dest), "DIRECT"]
+    app.cancel()
+    app.click("forward-toggle-0")
+    app.shot("forward-enable")
+    app.cancel()
+    assert not app.element("forward-toggle-0")["checked"]
+    app.click("forward-toggle-0")
+    app.run("wait 320")
+    app.save()
+    assert app.element("forward-toggle-0")["checked"]
+    assert network() == dict(previous, forwards=[dict(draft, enabled=True)])
+    with socket.create_connection((LOCAL, local), timeout=3) as stream:
+        stream.sendall(struct.pack("!II", 4, 12) + b"test")
+        assert read_exact(stream, 12) == bytes(12)
+    app.run("resize 820 560")
+    app.shot("forward-list-narrow")
+    if sys.platform == "darwin":
+        # Replacing the live TCP listener with direct IPv4 UDP must fail
+        # before disturbing the original listener or committing the edit.
+        app.click("forward-edit-0")
+        app.run("wait 320")
+        app.click("forward-protocol-2")
+        app.wait_visible("choice-hint-1")
+        app.shot("forward-udp-narrow")
+        app.click("submit")
+        message = app.wait_visible("dialog-error")["label"]
+        assert "macOS" in message and "IPv6" in message
+        app.shot("forward-udp-rejected")
+        app.cancel()
+        assert network() == dict(previous, forwards=[dict(draft, enabled=True)])
+        with socket.create_connection((LOCAL, local), timeout=3) as stream:
+            stream.sendall(struct.pack("!II", 4, 12) + b"test")
+            assert read_exact(stream, 12) == bytes(12)
+    app.click("forward-edit-0")
+    app.run("wait 320")
+    app.run("scroll 410 300 0 -380")
+    app.wait_visible("forward-picker")
+    app.click("forward-picker")
+    app.shot("forward-policy-narrow")
+    assert app.element("forward-option-1")["selected"]
+    assert app.element("forward-option-2")["label"] == "REJECT"
+    app.click("forward-option-2")
+    assert app.fields()[3]["value"] == "REJECT"
+    app.cancel()
+    assert network() == dict(previous, forwards=[dict(draft, enabled=True)])
+    app.click("forward-toggle-0")
+    app.shot("forward-pause-narrow")
+    app.save()
+    assert not app.element("forward-toggle-0")["checked"]
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        assert probe.connect_ex((LOCAL, local)) != 0
+    app.click("forward-delete-0")
+    app.run("wait 320")
+    app.cancel()
+    assert network() == dict(previous, forwards=[draft])
+    app.click("forward-delete-0")
+    app.run("wait 320")
+    app.save()
+    assert network() == previous
+    app.element("forward-edit-0", False)
+    app.click("clear-query")
+    app.run("resize 1192 770")
+    app.run("wait 320")
+
+
+def forwarding_lifecycle(language):
+    """Run only synthetic loopback forwarding checks across two native launches."""
+    parent = ROOT / "target" / "ui"
+    parent.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix=f"forwarding-{language}-", dir=parent))
+    print(f"Forwarding screenshots: {output.relative_to(ROOT)}", flush=True)
+
+    def search(app, query):
+        mod = "cmd" if sys.platform == "darwin" else "ctrl"
+        app.run(f"key {mod}-f")
+        app.run(f"key {mod}-a")
+        app.run(f"type {query}")
+        app.run("wait 200")
+
+    def core(app, running):
+        deadline = time.monotonic() + 12
+        while app.element("run")["checked"] != running:
+            assert time.monotonic() < deadline, f"Expected core running={running}"
+            app.run("wait 150")
+        app.dismiss()
+
+    def closed(port):
+        # Binding proves the port is free without sending data to an unknown listener.
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((LOCAL, port))
+            probe.listen()
+
+    def echo(port):
+        with socket.create_connection((LOCAL, port), timeout=3) as stream:
+            stream.sendall(struct.pack("!II", 4, 12) + b"test")
+            assert read_exact(stream, 12) == bytes(12)
+
+    def confirm(app, key):
+        app.click(key)
+        app.run("wait 320")
+        app.save()
+
+    with (tempfile.TemporaryDirectory(dir=output) as temp,
+          socketserver.ThreadingTCPServer((LOCAL, 0), Echo) as sink):
+        home = Path(temp) / "home"
+        home.mkdir(mode=0o700)
+        executable = Path(temp) / DEFAULT_BINARY.name
+        shutil.copy(BINARY, executable)
+        state = home / "state.json"
+        profile = dict(id=str(uuid.uuid4()), name="Loopback", source=None, updated=int(time.time()),
+                       yaml=(ROOT / "assets/local.yaml").read_text())
+        with socket.socket() as mixed, socket.socket() as first, socket.socket() as second:
+            for sock in (mixed, first, second):
+                sock.bind((LOCAL, 0))
+                sock.listen()
+            mixed_port, a, b = (sock.getsockname()[1] for sock in (mixed, first, second))
+        state.write_text(json.dumps(dict(
+            format=1, profiles=[profile], active=profile["id"],
+            network=dict(mixed_port=mixed_port, allow_lan=False, tun=False),
+            preferences=dict(start_core=True, check_app_on_launch=False, auto_check_update=False))))
+        dest = sink.server_address[1]
+        draft = dict(enabled=False, protocol="tcp", local_port=a, target_host=LOCAL,
+                     target_port=dest, proxy="DIRECT")
+        other = dict(draft, local_port=b, proxy="Route")
+
+        def check(*expected):
+            network = json.loads(state.read_text())["network"]
+            assert network["forwards"] == list(expected), network["forwards"]
+            assert not network["tun"] and not network["allow_lan"]
+
+        sink.daemon_threads = True
+        threading.Thread(target=sink.serve_forever, daemon=True).start()
+        try:
+            with Driver(home, language, output, executable) as app:
+                app.click("settings")
+                app.click("section-2")
+                core(app, True)
+                app.click("run")
+                core(app, False)
+                search(app, "port forwarding")
+                for item in (draft, other):
+                    app.click("forward-add")
+                    app.run("wait 320")
+                    port, host, target, proxy = app.fields()
+                    app.replace(port, str(item["local_port"]))
+                    app.replace(host, LOCAL)
+                    app.replace(target, str(dest))
+                    app.click("forward-picker")
+                    assert app.element("forward-option-1")["label"] == "DIRECT"
+                    assert app.element("forward-option-2")["label"] == "REJECT"
+                    app.element("forward-option-3", False)
+                    app.run("type Route")
+                    app.element("forward-option-0", False)
+                    app.run("key escape")
+                    app.replace(proxy, item["proxy"])
+                    assert app.fields()[3]["value"] == item["proxy"]
+                    if item is other:
+                        app.shot("manual-stopped")
+                    app.save()
+                check(draft, other)
+                app.click("clear-query")
+                app.click("section-2")
+                core(app, False)
+                app.click("run")
+                core(app, True)
+                search(app, "port forwarding")
+                check(draft, other)
+                for i, port in enumerate((a, b)):
+                    assert not app.element(f"forward-toggle-{i}")["checked"]
+                    closed(port)
+                confirm(app, "forward-toggle-0")
+                confirm(app, "forward-toggle-1")
+                active = dict(draft, enabled=True)
+                check(active, dict(other, enabled=True))
+                echo(a)
+                echo(b)
+                app.shot("both-active")
+                search(app, f"{LOCAL}:{b}")
+                app.element("forward-delete-0", False)
+                assert f"{LOCAL}:{b}" in app.element("forward-delete-1")["label"]
+                app.shot("filtered-second")
+                confirm(app, "forward-delete-1")
+                check(active)
+                closed(b)
+                echo(a)
+                search(app, "port forwarding")
+                app.element("forward-toggle-1", False)
+                assert app.element("forward-toggle-0")["checked"]
+                confirm(app, "forward-toggle-0")
+                check(draft)
+                closed(a)
+            with Driver(home, language, output, executable) as app:
+                app.click("settings")
+                app.click("section-2")
+                core(app, True)
+                search(app, "port forwarding")
+                check(draft)
+                assert not app.element("forward-toggle-0")["checked"]
+                app.element("forward-toggle-1", False)
+                closed(a)
+                closed(b)
+                app.shot("paused-after-relaunch")
+        finally:
+            sink.shutdown()
+    print("Native forwarding lifecycle passed.")
+
+
+def batch_profiles(app):
+    before = json.loads(app.state.read_text())
+    assert len(before["profiles"]) == 2 and before["profiles"][1]["id"] == before["active"]
+    app.click("profile-manage")
+    app.element("profile-select-1", False)
+    app.element("profile-delete-selected", False)
+    app.click("profile-select-0")
+    app.element("profile-delete-selected")
+    app.click("profile-select-0")
+    app.element("profile-delete-selected", False)
+    app.click("profile-select-all")
+    assert app.element("profile-delete-selected")["label"].endswith("(1)")
+    app.click("profile-delete-selected")
+    app.shot("batch-confirm")
+    app.element("submit")
+    app.cancel()
+    app.click("profile-selection-cancel")
+    app.element("profile-select-0", False)
+    app.element("profile-delete-selected", False)
+    app.element("profile-manage")
+    after = json.loads(app.state.read_text())
+    assert after["profiles"] == before["profiles"] and after["active"] == before["active"]
+
+
+def rule_library(app, server):
+    initial = json.loads(app.state.read_text())
+    original = initial["profiles"][1]
+    assert original["id"] == initial["active"]
+    assert original["source"]["url"] == f"http://{LOCAL}:{server.server_port}/profile"
+    assert original["yaml"].encode() == server.profile
+
+    def profile():
+        state = json.loads(app.state.read_text())
+        assert state["active"] == original["id"]
+        assert state["profiles"][0] == initial["profiles"][0]
+        current = state["profiles"][1]
+        assert current["id"] == original["id"] and current["yaml"] == original["yaml"]
+        return current
+
+    def confirm(action):
+        app.click(f"library-{action}")
+        app.run("wait 350")
+        app.element("submit")
+        app.save()
+        app.wait_visible("library-category-1")
+
+    app.click("rules")
+    app.click("rule-tab-2")
+    assert app.element("rule-tab-2")["selected"]
+    app.click("library-category-2")
+    app.element("library-github", False)
+    app.click("library-category-3")
+    app.element("library-gitlab")
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run("type github")
+    app.shot("library-search")
+    app.element("library-gitlab", False)
+    assert app.element("library-github")["label"] == "GitHub"
+    app.click("library-github")
+    app.wait_visible("library-policies")
+    app.element("library-apply", False)
+    app.click("library-back")
+    app.click("clear-query")
+    app.click("library-github")
+    app.wait_visible("library-policies")
+    app.click("library-policies")
+    assert app.wait_visible("library-policy-2")["label"] == "Route"
+    app.click("library-policy-2")
+    assert app.element("library-policies")["label"] == "Route"
+    app.click("library-placement-1")
+    assert app.element("library-placement-1")["selected"]
+    assert app.element("library-route-0")["selected"]
+    app.shot("library-policy")
+    # Only this source has an offline driver fixture. Discard a late result
+    # before retrying; a cancelled request must never make Apply available.
+    app.click("library-download")
+    app.click("library-cancel")
+    app.run("wait 650")
+    app.element("library-download")
+    app.element("library-copy-digest", False)
+    app.element("library-apply", False)
+    app.click("library-download")
+    app.wait_visible("library-apply")
+    app.element("library-copy-digest")
+    app.shot("library-preview")
+    app.click("library-apply")
+    app.shot("library-confirm")
+    app.cancel()
+    assert profile() == original
+    confirm("apply")
+    binding, = profile()["rule_library"]
+    assert binding["enabled"] and binding["target"] == "Route" and binding["placement"] == "first"
+    snapshot = binding["snapshot"]
+    assert snapshot["source"] == "github"
+    assert snapshot["body"].encode() == RULE_FIXTURE
+    assert hashlib.sha256(RULE_FIXTURE).hexdigest() == snapshot["sha256"]
+    app.click("library-category-1")
+    app.shot("library-installed")
+    app.element("library-github")
+
+    app.click("profiles")
+    count = server.count
+    app.click("update-1")
+    deadline = time.monotonic() + 12
+    while profile()["source"]["usage"] == original["source"]["usage"] and time.monotonic() < deadline:
+        app.run("wait 150")
+    app.dismiss()
+    refreshed = profile()
+    assert server.count == count + 1 and server.paths == ["/profile"] * server.count
+    assert refreshed["source"]["usage"]["download"] > original["source"]["usage"]["download"]
+    assert refreshed["rule_library"] == [binding]
+
+    app.click("rules")
+    app.click("rule-tab-2")
+    app.click("library-category-1")
+    for action, enabled in (("disable", False), ("apply", True), ("remove", None)):
+        app.click("library-github")
+        app.wait_visible("library-apply")
+        app.element("library-copy-digest")
+        app.element("library-disable", action != "apply")
+        if action == "apply":
+            app.shot("library-disabled")
+        confirm(action)
+        expected = [] if enabled is None else [dict(binding, enabled=enabled)]
+        assert profile().get("rule_library", []) == expected
+    app.element("library-github", False)
+    app.click("library-category-0")
+    app.click("rule-tab-0")
+
+
+def smoke(app, server, sink, seconds, themes, narrow, extended=False):
+    import_retry(app, server)
+    state = json.loads(app.state.read_text())
+    assert state["profiles"][-1]["id"] == state["active"]
+    source = state["profiles"][-1]["source"]
+    assert source["usage"]["total"] == 100 * 2**30
+    assert source["interval"] == 360 and source["refreshed"] > 0
+    assert app.preferences()["design_theme"] == "mouve"
+    assert not state["network"]["tun"] and not state["network"]["allow_lan"]
+    app.click("profiles")
+    app.shot("subscription")
+    app.click("website-1")
+    app.shot("website")
+    app.close_modal()
+    app.click("expand-1")
+    app.shot("actions")
+    app.click("share")
+    app.shot("masked")
+    app.click("share-reveal")
+    app.element("share-reveal", False)
+    app.element("share-hide")
+    app.click("share-hide")
+    app.element("share-copy", False)
+    app.click("share-reveal")
+    app.element("share-copy")
+    app.close_modal()
+    app.element("share-close", False)
+    app.click("expand-1")
+    app.run("wait 170")
+    app.click("structured")
+    app.shot("editor", 550)
+    app.element("structured-add")
+    app.close_modal()
+    app.element("structured-close", False)
+    server.fail = True
+    app.click("update-1")
+    app.run("wait 600")
+    app.dismiss()
+    app.shot("retry")
+    assert server.count == 4 and json.loads(app.state.read_text())["profiles"][-1]["source"] == source
+    server.fail = False
+    app.click("update-all")
+    app.run("wait 1200")
+    app.dismiss()
+    refreshed = json.loads(app.state.read_text())["profiles"][-1]["source"]
+    assert server.count == 5 and refreshed["refreshed"] > source["refreshed"]
+    assert refreshed["usage"]["download"] > source["usage"]["download"]
+    if extended:
+        batch_profiles(app)
+        cancel_settings(app)
+        port_forwarding(app, sink)
+        rule_library(app, server)
+    sites(app, source["url"])
+    app.appearance()
+    app.shot("appearance")
+    transparency(app)
+    if themes:
+        for i, theme in enumerate(THEMES):
+            app.click(f"theme-{i}")
+            app.shot(f"picker-{theme}")
+            assert app.preferences()["design_theme"] == theme, theme
+            assert app.element(f"theme-{i}")["selected"]
+        for key in ("vibrant-palette", "window-blur"):
+            field = key.replace("-", "_")
+            before = app.preferences()[field]
+            app.click(key)
+            app.run("wait 350")
+            assert app.preferences()[field] != before
+            app.click(key)
+            app.run("wait 350")
+            assert app.preferences()[field] == before
+    app.click("home")
+    app.run("wait 350")
+    mixed = state["network"]["mixed_port"]
+    runtime = (app.state.parent / "runtime" / "config.yaml").read_text()
+    assert re.search(rf"^mixed-port:\s*{mixed}\s*$", runtime, re.MULTILINE)
+    if extended:
+        quick_groups(app)
+        dashboard_cards(app, server)
+    with traffic(mixed, sink.server_address[1]):
+        app.shot("mouve", seconds * 1000)
+        sidebar(app, False)
+        app.click("collapse")
+        app.shot("collapsed")
+        sidebar(app, True)
+        app.click("about-app")
+        app.wait_visible("check-version")
+        app.close_modal()
+        app.click("collapse")
+        app.run("wait 320")
+        for key in PAGES:
+            app.click(key)
+            app.shot(key)
+            assert app.element(key)["selected"], key
+            if extended and key == "connections":
+                overview(app)
+        app.appearance()
+        app.click("theme-7")
+        app.click("home")
+        app.shot("glass")
+        app.appearance()
+        app.click("theme-8")
+        app.click("appearance-light")
+        app.click("home")
+        app.shot("light")
+        app.appearance()
+        app.click("appearance-dark")
+        if narrow:
+            app.run("resize 820 560")
+            app.shot("narrow-appearance")
+            for key in PAGES:
+                app.click(key)
+                app.shot(f"narrow-{key}")
+                assert app.element(key)["selected"], key
+            sidebar(app, False)
+            sidebar_shortcuts(app)
+            about(app, "narrow-")
+    app.click("logs")
+    app.click("pause-logs")
+    app.run("wait 400")
+    assert app.preferences()["log_paused"]
+
+
+def recover_stopped(home, language, output, executable):
+    state = home / "state.json"
+    data = json.loads(state.read_text())
+    data["preferences"]["start_core"] = False
+    state.write_text(json.dumps(data))
+    slots = home / "core-updates"
+    slots.mkdir(mode=0o700, exist_ok=True)
+    selection = slots / "selection.json"
+    selection.write_bytes(b"truncated")
+    selection.chmod(0o600)
+    with Driver(home, language, output, executable) as app:
+        app.click("settings")
+        app.click("section-2")
+        assert not app.element("run")["checked"]
+        app.click("reset-core")
+        app.shot("core-recovery")
+        app.click("cancel")
+        app.run("wait 320")
+        assert selection.read_bytes() == b"truncated"
+        app.click("reset-core")
+        app.run("wait 320")
+        app.save()
+        assert json.loads(selection.read_bytes())["current"] == "Bundled"
+        assert not app.element("run")["checked"]
+        app.element("reset-core", False)
+        assert json.loads(state.read_text())["profiles"] == data["profiles"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lang", choices="zh-CN en zh-TW ja ko de es ru id tr ar fa tt".split(), default="zh-CN")
+    parser.add_argument("--seconds", type=int, default=6, help="Loopback history to collect, 1–70 seconds")
+    parser.add_argument("--themes", action="store_true", help="Exercise all nine presets")
+    parser.add_argument("--narrow", action="store_true", help="Also inspect pages at 820x560")
+    parser.add_argument("--forwarding-only", action="store_true",
+                        help="Only test two loopback forwards, core stop/start and app relaunch")
+    parser.add_argument("--extended", action="store_true",
+                        help="Also exercise dashboard, overview, forms, local forwarding, batch selection and offline rules")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Verification needs Python assertions; disable -O and PYTHONOPTIMIZE")
+    if args.forwarding_only:
+        forwarding_lifecycle(args.lang)
+        return
+    if not 1 <= args.seconds <= 70:
+        parser.error("Use --seconds 1 to 70")
+    output = ROOT / "target" / "ui" / args.lang
+    output.mkdir(parents=True, exist_ok=True)
+    with (tempfile.TemporaryDirectory(dir=output) as temp,
+          http.server.ThreadingHTTPServer((LOCAL, 0), Profiles) as server,
+          socketserver.ThreadingTCPServer((LOCAL, 0), Echo) as sink):
+        sink.daemon_threads = True
+        server.count = 0
+        server.paths = []
+        server.fail = False
+        server.profile = (ROOT / "assets/local.yaml").read_bytes()
+        if args.extended:
+            # A second policy on a reserved domain makes ordering observable
+            # while keeping all loopback traffic on the original route.
+            server.profile = server.profile.replace(
+                b"\nrules:\n", b"\n  - name: Lab\n    type: select\n"
+                b"    proxies: [REJECT, DIRECT]\nrules:\n  - DOMAIN,lab.invalid,Lab\n", 1)
+        home = Path(temp) / "home"
+        home.mkdir(mode=0o700)
+        # Cargo replaces target/debug/jetclash during concurrent builds.
+        # Pin all launches to the same driver, including the launch with
+        # both update preferences enabled in the temporary profile.
+        executable = Path(temp) / DEFAULT_BINARY.name
+        shutil.copy(BINARY, executable)
+        if args.extended:
+            # Reject stale drivers before any UI launch: their download button
+            # could still reach the upstream catalog.
+            with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                if image.find(RULE_FIXTURE) < 0:
+                    parser.error("--extended requires a debug ui-driver build with the offline rule fixture")
+        choice, tag = (2, "zh-CN") if args.lang == "en" else (1, "en")
+        for service in (server, sink):
+            threading.Thread(target=service.serve_forever, daemon=True).start()
+        try:
+            # Trigger the port-conflict notice using our own loopback socket.
+            # Settings must remain clickable on the left and on the RTL right.
+            with socket.socket() as occupied:
+                occupied.bind((LOCAL, 0))
+                occupied.listen()
+                # Exercise a missing modification time beside a freshly downloaded profile.
+                starter = dict(id=str(uuid.uuid4()), name="Local · DIRECT", source=None,
+                               updated=0, yaml=(ROOT / "assets/local.yaml").read_text())
+                seed = dict(format=1, profiles=[starter], active=starter["id"],
+                            network=dict(mixed_port=occupied.getsockname()[1], allow_lan=False, tun=False),
+                            preferences=dict(design_theme="mouve", accent="8451C9"))
+                (home / "state.json").write_text(json.dumps(seed))
+                with Driver(home, args.lang, output, executable) as app:
+                    app.wait_visible("dismiss")
+                    app.appearance()
+                    app.dismiss()
+                    app.click("appearance-dark")
+                    app.run("wait 450")
+                    about(app)
+                    launch_preferences(app, True)
+                    language(app, choice, tag)
+            state = json.loads(app.state.read_text())
+            with socket.socket() as listener:
+                listener.bind((LOCAL, 0))
+                state["network"]["mixed_port"] = listener.getsockname()[1]
+            state["preferences"]["live_interval_ms"] = 500
+            app.state.write_text(json.dumps(state))
+            with Driver(home, args.lang, output, executable) as app:
+                assert app.preferences()["language"] == tag
+                app.click("settings")
+                app.click("section-0")
+                app.click("language")
+                app.shot("language-restart")
+                assert app.element(f"language-{choice}")["selected"]
+                app.close_modal()
+                language(app, 0, "system")
+                launch_preferences(app, False)
+                app.click("home")
+                smoke(app, server, sink, args.seconds, args.themes, args.narrow, args.extended)
+            with Driver(home, args.lang, output, executable) as app:
+                prefs = app.preferences()
+                assert prefs["appearance"] == "dark" and prefs["design_theme"] == "mouve"
+                assert prefs["log_paused"] and not prefs["collapsed"]
+                assert prefs["language"] == "system"
+                assert not prefs["check_app_on_launch"] and not prefs["auto_check_update"]
+                app.element("refresh-current")
+            recover_stopped(home, args.lang, output, executable)
+        finally:
+            server.shutdown()
+            sink.shutdown()
+    if shutil.which("magick"):
+        for path in output.glob("*.png"):
+            if path.stem.endswith("-small"):
+                continue
+            # The native macOS GPUI surface is captured with premultiplied alpha.
+            bg = "#f1eef7" if path.stem == "light" else "#110e17"
+            subprocess.run(["magick", path, "-resize", "50%", "-alpha", "disassociate", "-alpha", "on",
+                            "-background", bg, "-alpha", "remove", path.with_stem(path.stem + "-small")],
+                           check=True)
+    print(f"Native checks passed. Screenshots: {output.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

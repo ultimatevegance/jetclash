@@ -1,0 +1,519 @@
+"""Offline fixtures: synthetic artifacts and an in-memory GitHub API."""
+
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+R = runpy.run_path(str(ROOT / "scripts/release-assets.py"))
+TAG = "v0.1.0"
+SHA = "a" * 40
+CARGO = f'[package]\nversion="{TAG[1:]}"\n'
+
+
+class NativeTests(unittest.TestCase):
+    def test_local_mac_headers(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        target = "aarch64-apple-darwin"
+        calls = []
+        with patch.dict(os.environ, clear=True), patch.dict(native["main"].__globals__, mac_headers=calls.append), \
+                patch("sys.argv", ["ci-native.py", "mac-headers"]), patch("sys.platform", "darwin"), \
+                patch("sys.version_info", (3, 11)), patch("os.chdir"), \
+                patch("runpy.run_path", return_value={"native_target": lambda: target,
+                                                       "host": lambda: (target,)}) as scripts:
+            native["main"]()
+            self.assertEqual(calls, [target])
+            with self.assertRaisesRegex(ValueError, "Python 3.12"):
+                native["check_host"](target)
+            scripts.return_value["host"] = lambda: ("x86_64-apple-darwin",)
+            with self.assertRaisesRegex(ValueError, "matching hosts"):
+                native["main"]()
+            self.assertEqual(calls, [target])
+
+    @unittest.skipIf(os.name == "nt", "macOS header preparation uses Unix symlinks")
+    def test_mac_header_link_is_reusable_and_preserves_conflicts(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        target = "x86_64-apple-darwin"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CARGO_HOME=tmp), \
+                patch("subprocess.run") as run:
+            source = Path(tmp) / "registry/src/index.crates.io-test/gpui-0.3.0"
+            (source / "src").mkdir(parents=True)
+            (source / "src/gpui.rs").touch()
+            link = source.with_name("gpui")
+            native["mac_headers"](target)
+            run.assert_called_once_with(["cargo", "fetch", "--locked", "--target", target], check=True)
+            native["mac_headers"](target)
+            self.assertTrue(link.is_symlink() and link.samefile(source))
+            link.unlink()
+            link.mkdir()
+            with self.assertRaisesRegex(ValueError, "shader header"):
+                native["mac_headers"](target)
+            self.assertTrue(link.is_dir())
+
+    def test_missing_lock_stops_before_commands(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_bytes((ROOT / "Cargo.toml").read_bytes())
+            with patch.dict(native["crates"].__globals__, ROOT=root):
+                for path in ("Cargo.lock", "crates/backup/Cargo.lock"):
+                    with self.assertRaisesRegex(ValueError, "lockfile") as exc:
+                        native["crates"]()
+                    self.assertIn(str(root / path), str(exc.exception))
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).touch()
+            run.assert_not_called()
+
+    def test_real_core_exact_filter_must_run(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        names = [
+            "rules::tests::library_real_core_preserves_last_known_good_rules_on_failure",
+            "rules::tests::library_stops_uncommitted_rules_when_the_rollback_file_cannot_be_restored",
+            "runtime::mihomo::tests::quarantined_stop_retries_process_even_if_proxy_restore_fails",
+            "runtime::mihomo::tests::udp_staging_conflict_preserves_the_first_live_flow",
+            "runtime::mihomo::routing::tests::forwarding_waits_for_mode_and_selection_commits",
+            "runtime::mihomo::routing::tests::nested_selection_commits_once_and_restores_dashboard_choices",
+            "runtime::mihomo::dns::tests::listener_changes_replace_the_child_and_failed_saves_restore_both_sockets",
+        ]
+        tun_names = [
+            "runtime::mihomo::tunnel::tests::failed_tun_preparation_and_handoff_preserve_proxy_and_live_route",
+            "runtime::mihomo::tunnel::tests::missing_cleanup_receipts_survive_process_exit_and_rollback",
+            "runtime::mihomo::tunnel::tests::unknown_and_unapproved_tun_can_always_be_revoked",
+        ]
+        names.extend(tun_names)
+        snapshot = "runtime::mihomo::providers::tests::snapshot_reload_preserves_live_choices_or_restores_the_previous_plan"
+        for host in ["darwin", "win32"]:
+            with patch("subprocess.run") as run, patch("sys.platform", host):
+                run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names)
+                with self.assertRaisesRegex(ValueError, snapshot):
+                    native["real_core"]()
+                run.return_value.stdout += f"test {snapshot} ... ok\n"
+                native["real_core"]()
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--exact") + 1:args.index("--test-threads=1")], [*names,snapshot])
+        with patch("subprocess.run") as run, patch("sys.platform", "linux"):
+            for missing in names:
+                run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names if n != missing)
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                    native["real_core"]()
+            run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in names)
+            native["real_core"]()
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index("--exact") + 1:args.index("--test-threads=1")], names)
+            for flag in ("--ignored", "--lib", "--locked", "--all-features"):
+                self.assertIn(flag, args)
+            self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_service_core_requires_platform_specific_isolated_cases(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        suspended = "windows::child::tests::suspended_child_inherits_the_lock_and_dies_with_the_job"
+        for platform, hosted, cases in [
+            ("darwin", True, ["isolated::a_proxy_snapshot_is_filtered_and_replaced_only_by_a_checked_reload",
+                        "isolated::another_owners_listener_never_completes_a_partial_start",
+                        "isolated::disabled_start_private_relay_reload_and_stop",
+                        "isolated::inherited_lock_and_crash_journal_outlive_the_original_supervisor",
+                        "isolated::inline_outbound_formats_and_same_name_replacements",
+                        "isolated::partial_reload_revokes_the_session_even_after_http_success"]),
+            ("win32", False, [suspended]),
+            ("win32", True, [suspended,
+                "windows::isolated::clean_runner_passes_read_only_network_preflight",
+                "windows::isolated::disabled_core_checks_its_private_pipe_and_listener_before_and_after_reload"]),
+        ]:
+            with self.subTest(platform=platform, hosted=hosted), patch("sys.platform", platform), \
+                    patch.dict(os.environ, GITHUB_ACTIONS=str(hosted).lower()), patch("subprocess.run") as run:
+                for missing in cases:
+                    run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in cases if n != missing)
+                    with self.assertRaisesRegex(ValueError, missing):
+                        native["service_core"]()
+                run.return_value.stdout = "".join(f"test {n} ... ok\n" for n in cases)
+                native["service_core"]()
+                args = run.call_args.args[0]
+                self.assertEqual(args[args.index("--exact") + 1:args.index("--test-threads=1")], cases)
+                self.assertEqual(args[args.index("--bin") + 1], "jetclash-service")
+                self.assertEqual(args[args.index("--manifest-path") + 1], "crates/tun/Cargo.toml")
+                self.assertTrue(run.call_args.kwargs["check"])
+        with patch("sys.platform", "linux"), patch("subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "No service-owned core"):
+                native["service_core"]()
+            run.assert_not_called()
+
+    def test_notice_inputs_use_selected_upstream_cache(self):
+        notices = runpy.run_path(str(ROOT / "scripts/dependency-notices.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "upstream"
+            cache.mkdir()
+            (root / "Cargo.lock").write_text('[[package]]\nname="example"\nversion="1"\n'
+                                             'source="registry+test"\nchecksum="expected"\n')
+            (cache / "example-1.crate").touch()
+            vendor = runpy.run_path(str(ROOT / "scripts/engine-sources.py"))["VENDOR_SHA"]
+            def read(path, digest):
+                if path.name.endswith(".crate"):
+                    self.assertEqual((path, digest), (cache / "example-1.crate", "expected"))
+                    return {"Cargo.toml": b'[package]\nname="example"\nversion="1"\nlicense="MIT"'}
+                self.assertEqual((path, digest), (cache / "vendor.tar.gz", vendor))
+                return {"modules.txt": b"# fixture"}
+
+            with patch.dict(notices["generate"].__globals__, ROOT=root, CARGO=root, read_archive=read), \
+                    patch("runpy.run_path", return_value={"VENDOR_SHA": vendor}):
+                self.assertIn("# fixture", list(notices["generate"](cache)))
+
+    def test_independent_packages_share_only_target_directory(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        with patch("subprocess.run") as run:
+            native["crates"]()
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(commands), 24)  # Eight independent crates, including jetclash-tun.
+        for action in ("fmt", "test", "clippy"):
+            selected = [args for args in commands if args[1] == action]
+            self.assertEqual({args[args.index("--manifest-path") + 1] for args in selected},
+                             {p.relative_to(ROOT).as_posix() for p in ROOT.glob("crates/*/Cargo.toml")})
+            if action != "fmt":
+                for args in selected:
+                    self.assertIn("--locked", args)
+                    self.assertIn("--all-features", args)
+                    self.assertNotIn("--ignored", args)
+
+    def test_native_overrides_rejected(self):
+        native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
+        with patch("sys.version_info", (3, 12)), patch.dict(os.environ, CARGO_BUILD_TARGET="other"):
+            with self.assertRaisesRegex(ValueError, "override"):
+                native["check_host"]("other")
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        self.incoming = work / "incoming"
+        self.incoming.mkdir()
+        self.folder = work / "release"
+        dist = work / "dist"
+        dist.mkdir()
+        for target, names in R["GROUPS"].items():
+            for name in names:
+                (dist / name).write_bytes(b"\x00\xff\r\n" + name.encode())
+            R["stage"](dist, self.incoming / ("native-" + target), target)
+        self.calls = []
+        self.history = []
+        self.tag_sha = SHA
+        self.main_sha = SHA
+        self.run = "123456"
+        self.artifact = "654321"
+        self.annotation = {"tag": TAG, "message": ""}
+        self.candidate_source = Mock(return_value="sha256:" + "d" * 64)
+        self.publisher = (ROOT / "scripts/release-assets.py").read_bytes().decode()
+        self.draft = {"draft": True, "tag_name": TAG, "assets": [], "id": 42, "prerelease": False}
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
+                                     GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
+                                     GITHUB_REF="refs/tags/" + TAG, CANDIDATE_RUN=self.run,
+                                     CANDIDATE_ARTIFACT=self.artifact))
+        self.enterContext(patch.dict(R["publish"].__globals__, api=self.api, RELEASE_REF="refs/tags/" + TAG,
+                                     text_at=self.text_at, candidate_source=self.candidate_source))
+
+    def text_at(self, path, sha):
+        self.assertEqual(sha, SHA)
+        return {"Cargo.toml": CARGO, f"docs/releases/{TAG}.md": "版本 + $()",
+                "scripts/release-assets.py": self.publisher}[path]
+
+    def api(self, endpoint, method="GET", *, payload=None, upload=None):
+        self.calls.append((method, endpoint))
+        if endpoint == "releases?per_page=100&page=1":
+            return self.history
+        if endpoint == "git/ref/heads/main":
+            return {"object": {"type": "commit", "sha": self.main_sha}}
+        if endpoint == "git/ref/tags/" + TAG:
+            return {"object": {"type": "tag", "sha": "b" * 40}}
+        if endpoint == "git/tags/" + "b" * 40:
+            return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha})
+        if endpoint == "releases" and method == "POST":
+            self.assertTrue(payload["draft"])
+            self.assertEqual(payload["body"], "版本 + $()")
+            return self.draft
+        if upload:
+            self.assertEqual(method, "POST")
+            self.assertEqual(endpoint, "releases/42/assets?name=" + upload.name)
+            data = upload.read_bytes()
+            self.draft["assets"].append({"name": upload.name, "size": len(data), "state": "uploaded",
+                                         "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+            return self.draft["assets"][-1]
+        self.assertEqual(endpoint, "releases/42")
+        if method == "PATCH":
+            self.assertEqual(payload, {"draft": False})
+            return dict(self.draft, draft=False)
+        self.assertEqual(method, "GET")
+        return self.draft
+
+    def assemble(self):
+        os.environ["MANIFEST_SHA256"] = R["assemble"](self.incoming, self.folder)
+        self.annotation["message"] = (f"JetClash {TAG}\n\nCandidate-Run: {self.run}\n"
+                                      f"Candidate-Artifact: {self.artifact}\n"
+                                      f"Manifest-SHA256: {os.environ['MANIFEST_SHA256']}\n")
+
+    def test_unbound_candidate_is_never_published(self):
+        self.assemble()
+        message = self.annotation["message"]
+        for bad in ("", message + "\n", message + "extra", message.replace(TAG, "v0.0.1"),
+                    message.replace(self.run, "0"), message.replace(self.run, "01"),
+                    message.replace(self.run, "123\nrun=234"), message.replace(self.artifact, "other"),
+                    message.replace(os.environ["MANIFEST_SHA256"], "A" * 64)):
+            with self.subTest(bad=bad), patch.dict(self.annotation, message=bad), \
+                    self.assertRaisesRegex(ValueError, "annotation"):
+                R["publish"](self.folder)
+        for key, other in (("CANDIDATE_RUN", "987"), ("CANDIDATE_ARTIFACT", ""),
+                           ("CANDIDATE_ARTIFACT", "456")):
+            with patch.dict(os.environ, {key: other}), self.assertRaisesRegex(ValueError, "Candidate changed"):
+                R["publish"](self.folder)
+        with patch.dict(self.annotation, message=message.replace(os.environ["MANIFEST_SHA256"], "c" * 64)), \
+                self.assertRaisesRegex(ValueError, "Candidate changed"):
+            R["publish"](self.folder)
+        with patch.dict(self.annotation, tag="v0.0.2"), self.assertRaisesRegex(ValueError, "annotated"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_annotation_cannot_switch_during_upload_even_on_the_same_commit(self):
+        self.assemble()
+        def changed(endpoint, *args, **kwargs):
+            if kwargs.get("upload"):
+                self.annotation["message"] = self.annotation["message"].replace(self.run, "777")
+            return self.api(endpoint, *args, **kwargs)
+
+        with patch.dict(R["publish"].__globals__, api=changed), self.assertRaisesRegex(ValueError, "changed"):
+            R["publish"](self.folder)
+        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+    def test_lightweight_tag_is_insufficient_for_local_distribution(self):
+        self.assemble()
+        def lightweight(endpoint, *args, **kwargs):
+            if endpoint == "git/ref/tags/" + TAG:
+                return {"object": {"type": "commit", "sha": SHA}}
+            return self.api(endpoint, *args, **kwargs)
+
+        with patch.dict(R["publish"].__globals__, api=lightweight):
+            with self.assertRaisesRegex(ValueError, "annotated"):
+                R["publish"](self.folder)
+            self.assertEqual({method for method, _ in self.calls}, {"GET"})
+            with patch.dict(R["publish"].__globals__, MACOS_DISTRIBUTION="developer-id"):
+                R["publish"](self.folder)
+                self.assertEqual(self.calls[-1], ("PATCH", "releases/42"))
+        self.candidate_source.assert_not_called()
+
+    def test_tag_uses_only_the_verified_candidate_without_regenerating_any_files(self):
+        self.assemble()
+        before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+        manifest = os.environ["MANIFEST_SHA256"]
+        with patch.dict(os.environ, CANDIDATE_MANIFEST=manifest):
+            self.assertEqual(R["release_assembly"](self.incoming, self.folder), manifest)
+            self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
+            with patch.dict(os.environ, GITHUB_REF="refs/heads/main"), \
+                    self.assertRaisesRegex(ValueError, "Unexpected promotion"):
+                R["release_assembly"](self.incoming, self.folder)
+            with patch.dict(R["publish"].__globals__, MACOS_DISTRIBUTION="developer-id"), \
+                    self.assertRaisesRegex(ValueError, "Unexpected promotion"):
+                R["release_assembly"](self.incoming, self.folder)
+        for bad in ("", "0" * 64):
+            with patch.dict(os.environ, CANDIDATE_MANIFEST=bad), self.assertRaisesRegex(ValueError, "differs"):
+                R["release_assembly"](self.incoming, self.folder)
+        with patch.dict(os.environ, CANDIDATE_MANIFEST=manifest):
+            (self.folder / "JetClash-macos-arm64.dmg").write_bytes(b"rebuilt")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                R["release_assembly"](self.incoming, self.folder)
+            (self.folder / R["SUMS"]).write_bytes(R["sums"](self.folder, R["ASSETS"]))
+            with self.assertRaisesRegex(ValueError, "differs"):
+                R["release_assembly"](self.incoming, self.folder)
+            (self.folder / R["SUMS"]).unlink()
+            with self.assertRaisesRegex(ValueError, "missing"):
+                R["release_assembly"](self.incoming, self.folder)
+            self.assertFalse((self.folder / R["SUMS"]).exists())
+
+    def test_manual_assembly_still_uses_the_native_jobs(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                        CANDIDATE_MANIFEST=""):
+            digest = R["release_assembly"](self.incoming, self.folder)
+            self.assertEqual(digest, R["verify"](self.folder, R["ASSETS"]))
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                R["select_candidate"]()
+        self.assertFalse(self.calls)
+
+    def test_version(self):
+        self.assertEqual(R["version_tag"](CARGO, "refs/heads/main"), TAG)
+        for bad in ("v0.0.2", TAG + "\n", TAG + "-rc1", "v00.0.1", TAG + "/path"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                R["version_tag"](CARGO, "refs/tags/" + bad)
+        with self.assertRaises(ValueError):
+            R["version_tag"](CARGO.replace(TAG[1:], TAG[1:] + "+dev"), "refs/heads/main")
+
+    def test_macos_distribution_is_fixed_by_the_approved_source(self):
+        ref = "refs/tags/" + TAG
+        select = R["macos_distribution"]
+        self.assertEqual(select(ref), "local")
+        with patch.dict(os.environ, DEVELOPER_ID="present", MACOS_DISTRIBUTION="developer-id"):
+            self.assertEqual(select(ref), "local")
+        with patch.dict(select.__globals__, MACOS_DISTRIBUTION="developer-id"):
+            self.assertEqual(select(ref), "developer-id")
+            self.assertEqual(select("refs/heads/main"), "local")
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+                with self.assertRaisesRegex(ValueError, "tag push"):
+                    select(ref)
+        with patch.dict(select.__globals__, MACOS_DISTRIBUTION="auto"):
+            with self.assertRaisesRegex(ValueError, "distribution"):
+                select(ref)
+        with patch.dict(select.__globals__, RELEASE_REF=None):
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                select(ref)
+        with self.assertRaisesRegex(ValueError, "branch"):
+            select("refs/pull/10/merge")
+
+    def test_other_tag_cannot_publish_even_with_matching_manifest(self):
+        self.assemble()
+        os.environ["GITHUB_REF"] = "refs/tags/v0.0.2"
+        with patch.dict(R["publish"].__globals__, text_at=lambda *_: '[package]\nversion="0.0.2"'):
+            with self.assertRaisesRegex(ValueError, "tag push"):
+                R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_withdrawn_release_cannot_be_republished(self):
+        self.assemble()
+        os.environ["GITHUB_REF"] = "refs/tags/v0.0.1"
+        for configured in [None, R["RELEASE_REF"], os.environ["GITHUB_REF"]]:
+            with patch.dict(R["publish"].__globals__, RELEASE_REF=configured):
+                with self.assertRaisesRegex(ValueError, "tag push"):
+                    R["publish"](self.folder)
+        with self.assertRaisesRegex(ValueError, "Withdrawn"):
+            R["version_tag"]('[package]\nversion="0.0.1"\n', "refs/heads/main")
+        self.assertFalse(self.calls)
+
+    def test_publisher_drift_fails_before_draft(self):
+        self.assemble()
+        self.publisher += "\n"
+        with self.assertRaisesRegex(ValueError, "Publisher differs"):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_draft_then_publish(self):
+        self.assemble()
+        self.assertEqual(len(list(self.folder.iterdir())), 9)
+        self.assertIn("JetClash-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
+        for path in self.folder.iterdir():
+            if path.name != R["SUMS"]:
+                self.assertEqual(path.read_bytes(), b"\x00\xff\r\n" + path.name.encode())
+        R["publish"](self.folder)
+        self.assertEqual(self.candidate_source.call_args_list, [call(self.run, self.artifact, SHA)] * 2)
+        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
+
+    def test_candidate_must_still_be_valid_after_approval_and_after_upload(self):
+        self.assemble()
+        self.candidate_source.side_effect = ValueError("expired")
+        with self.assertRaisesRegex(ValueError, "expired"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+        self.candidate_source.side_effect = ["sha256:" + "d" * 64, ValueError("rerun")]
+        with self.assertRaisesRegex(ValueError, "rerun"):
+            R["publish"](self.folder)
+        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+    def test_publisher_rejects_empty_large_or_linked_manifests(self):
+        self.assemble()
+        path = self.folder / R["SUMS"]
+        original = path.read_bytes()
+        for data in (b"", b"0" * 4096):
+            path.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "Invalid release manifest"):
+                R["publish"](self.folder)
+        path.unlink()
+        other = self.incoming / "other"
+        other.write_bytes(original)
+        path.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "Invalid release manifest"):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_corrupt_native_upload(self):
+        next(self.incoming.rglob("*.zip")).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.assemble()
+
+    def test_missing_debian_package_blocks_assembly(self):
+        next(self.incoming.rglob("*.deb")).unlink()
+        with self.assertRaisesRegex(ValueError, "missing release files"):
+            self.assemble()
+
+    def test_unexpected_asset(self):
+        (next(self.incoming.iterdir()) / "extra").touch()
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            self.assemble()
+
+    def test_replaced_manifest_and_asset(self):
+        self.assemble()
+        next(self.folder.glob("*.zip")).write_bytes(b"changed")
+        (self.folder / R["SUMS"]).write_bytes(R["sums"](self.folder, R["ASSETS"]))
+        with self.assertRaisesRegex(ValueError, "Manifest"):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_dispatch_cannot_publish(self):
+        self.assemble()
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        with self.assertRaises(ValueError):
+            R["publish"](self.folder)
+        self.assertFalse(self.calls)
+
+    def test_existing_release_or_draft(self):
+        self.assemble()
+        for draft in (False, True):
+            self.history = [{"tag_name": TAG, "draft": draft}]
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_moved_tag(self):
+        self.assemble()
+        self.tag_sha = "c" * 40
+        with self.assertRaisesRegex(ValueError, "Tag moved"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_main_must_still_match_before_draft_and_after_upload(self):
+        self.assemble()
+        self.main_sha = "d" * 40
+        with self.assertRaisesRegex(ValueError, "Main moved"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+        self.main_sha = SHA
+
+        def moved(endpoint, *args, **kwargs):
+            if kwargs.get("upload"):
+                self.main_sha = "e" * 40
+            return self.api(endpoint, *args, **kwargs)
+
+        with patch.dict(R["publish"].__globals__, api=moved), self.assertRaisesRegex(ValueError, "Main moved"):
+            R["publish"](self.folder)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+    def test_bad_remote_asset_stays_draft(self):
+        self.assemble()
+        real_api = self.api
+
+        def corrupt(endpoint, *args, **kwargs):
+            response = real_api(endpoint, *args, **kwargs)
+            if endpoint == "releases/42":
+                response["assets"][-1]["digest"] = "sha256:" + "0" * 64
+            return response
+
+        with patch.dict(R["publish"].__globals__, api=corrupt):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                R["publish"](self.folder)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+
+if __name__ == "__main__":
+    unittest.main()

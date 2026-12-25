@@ -1,0 +1,486 @@
+//! Connection snapshots and traffic series for the native host.
+use crate::controller::{Connection, Connections};
+use std::collections::{HashMap, VecDeque};
+
+const HISTORY_LIMIT: usize = 500;
+const RAW_MS: u64 = 10 * 60 * 1000;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const BATCH: usize = 5;
+// Bound memory even if a caller sends observations faster than the host's
+// 250 ms display cadence. At normal rates the time cutoffs apply first.
+const MAX_RAW: usize = RAW_MS as usize / 250;
+const MAX_AVERAGES: usize = DAY_MS as usize / 250 / BATCH;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Sample {
+    pub timestamp_ms: u64,
+    pub up: u64,
+    pub down: u64,
+    /// Count at this observation, independent of the retained closed history.
+    pub connections: u64,
+}
+
+#[derive(Default)]
+pub struct Metrics {
+    live: Connections,
+    /// Newest closures first, including the last observed byte totals.
+    pub history: Vec<Connection>,
+    pub up: u64,
+    pub down: u64,
+    previous_ms: Option<u64>,
+    active: HashMap<String, Active>,
+    traffic: Traffic,
+}
+
+struct Active {
+    index: usize,
+    speed: (u64, u64),
+}
+
+impl Metrics {
+    /// The order of this snapshot is also used by the per-connection speed index.
+    pub fn live(&self) -> &Connections {
+        &self.live
+    }
+
+    /// Accept snapshots in timestamp order. A late or duplicate delivery
+    /// cannot overwrite the baseline or produce a zero-length interval.
+    pub fn observe(&mut self, timestamp_ms: u64, live: Connections) {
+        if self.previous_ms.is_some_and(|last| timestamp_ms <= last) {
+            return;
+        }
+        let elapsed = self.previous_ms.map_or(0, |last| timestamp_ms - last);
+        self.up = rate(live.upload, self.live.upload, elapsed);
+        self.down = rate(live.download, self.live.download, elapsed);
+        self.previous_ms = Some(timestamp_ms);
+        self.replace_live(live, elapsed);
+        self.traffic.push(Sample {
+            timestamp_ms,
+            up: self.up,
+            down: self.down,
+            connections: self.live.items.len() as u64,
+        });
+    }
+
+    fn replace_live(&mut self, live: Connections, elapsed: u64) {
+        if self.live.items.is_empty() && live.items.is_empty() {
+            self.live = live;
+            return;
+        }
+
+        // Match by ID before moving any indices. A snapshot can arrive in a
+        // completely different order even if all connections are still open.
+        // For repeated IDs the last row supplies the counters on both sides.
+        let repeated_ids = self.active.len() != self.live.items.len();
+        let mut next = vec![None; self.live.items.len()];
+        let mut added = Vec::with_capacity(live.items.len().saturating_sub(self.active.len()));
+        for (index, row) in live.items.iter().enumerate() {
+            if let Some(entry) = self.active.get(&row.id) {
+                next[entry.index] = Some(index);
+            } else {
+                added.push(index);
+            }
+        }
+
+        // Reuse surviving keys and make room for new ones before inserting.
+        if added.len() == live.items.len() {
+            self.active.clear();
+            if self.live.items.len() >= HISTORY_LIMIT {
+                self.history.clear();
+            }
+        } else {
+            self.active.retain(|_, entry| {
+                let Some(index) = next[entry.index] else {
+                    return false;
+                };
+                let old = &self.live.items[entry.index];
+                let new = &live.items[index];
+                entry.index = index;
+                entry.speed = (
+                    rate(new.upload, old.upload, elapsed),
+                    rate(new.download, old.download, elapsed),
+                );
+                true
+            });
+        }
+        self.active.extend(added.into_iter().map(|index| {
+            (
+                live.items[index].id.clone(),
+                Active {
+                    index,
+                    speed: (0, 0),
+                },
+            )
+        }));
+
+        // Preserve the previous snapshot's reverse order within each batch.
+        let old_len = self.history.len();
+        for (old, index) in self.live.items.drain(..).zip(next).rev() {
+            if index.is_none()
+                && self.history.len() - old_len < HISTORY_LIMIT
+                && (!repeated_ids || !self.active.contains_key(&old.id))
+            {
+                self.history.push(old);
+            }
+        }
+        if self.history.len() > old_len {
+            self.history.rotate_left(old_len);
+            self.history.truncate(HISTORY_LIMIT);
+        }
+        self.live = live;
+    }
+
+    /// Close the previous core's active rows, retaining the chart and recent
+    /// closures. The next snapshot establishes a fresh zero-speed baseline.
+    pub fn stop(&mut self) {
+        self.replace_live(Connections::default(), 0);
+        self.previous_ms = None;
+        self.up = 0;
+        self.down = 0;
+        self.traffic.pending.clear();
+    }
+
+    /// Clear only closed connections, without interrupting traffic sampling.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Upload and download in bytes per second for an active connection.
+    pub fn speed(&self, id: &str) -> (u64, u64) {
+        self.active.get(id).map_or((0, 0), |entry| entry.speed)
+    }
+
+    /// Chronological samples in `(latest - seconds, latest]`, capped at
+    /// `width` points. A one-pixel chart shows the latest reading.
+    pub fn series(&self, seconds: u64, width: usize) -> Vec<Sample> {
+        self.traffic.series(seconds.saturating_mul(1000), width)
+    }
+}
+
+fn rate(new: u64, old: u64, elapsed_ms: u64) -> u64 {
+    if elapsed_ms == 0 {
+        return 0;
+    }
+    let per_second = u128::from(new.saturating_sub(old)) * 1000 / u128::from(elapsed_ms);
+    u64::try_from(per_second).unwrap_or(u64::MAX)
+}
+
+#[derive(Default)]
+struct Traffic {
+    raw: VecDeque<Sample>,
+    averages: VecDeque<Sample>,
+    pending: Vec<Sample>,
+}
+
+impl Traffic {
+    fn push(&mut self, point: Sample) {
+        let now = point.timestamp_ms;
+        if self.raw.back().is_some_and(|last| last.timestamp_ms >= now) {
+            // After stop(), a new core may use a new clock origin.
+            *self = Self::default();
+        }
+        self.raw.push_back(point);
+        self.pending.push(point);
+        if self.pending.len() == BATCH {
+            let mean = |field: fn(&Sample) -> u64| {
+                let sum: u128 = self.pending.iter().map(|s| u128::from(field(s))).sum();
+                (sum / BATCH as u128) as u64
+            };
+            self.averages.push_back(Sample {
+                timestamp_ms: mean(|s| s.timestamp_ms),
+                up: mean(|s| s.up),
+                down: mean(|s| s.down),
+                connections: mean(|s| s.connections),
+            });
+            self.pending.clear();
+        }
+
+        for (queue, age, limit) in [
+            (&mut self.raw, RAW_MS, MAX_RAW),
+            (&mut self.averages, DAY_MS, MAX_AVERAGES),
+        ] {
+            while queue.len() > limit || queue.front().is_some_and(|s| now - s.timestamp_ms >= age)
+            {
+                queue.pop_front();
+            }
+        }
+    }
+
+    fn series(&self, range_ms: u64, width: usize) -> Vec<Sample> {
+        let Some(&latest) = self.raw.back() else {
+            return Vec::new();
+        };
+        if width == 0 || range_ms == 0 {
+            return Vec::new();
+        }
+        if width == 1 {
+            return vec![latest];
+        }
+        let now = latest.timestamp_ms;
+        let range_ms = range_ms.min(DAY_MS);
+        let expired = |s: &Sample| now - s.timestamp_ms >= range_ms;
+        let raw_start = self.raw.partition_point(expired);
+        let (start, end) = if range_ms > RAW_MS {
+            (
+                self.averages.partition_point(expired),
+                self.averages
+                    .partition_point(|s| now - s.timestamp_ms >= RAW_MS),
+            )
+        } else {
+            (0, 0)
+        };
+        let count = end - start + self.raw.len() - raw_start;
+        if count <= width {
+            return self
+                .averages
+                .range(start..end)
+                .chain(self.raw.range(raw_start..))
+                .copied()
+                .collect();
+        }
+
+        // Sample uniformly in time, not by index: old points represent five
+        // readings each. Binary searches avoid scanning a full day per frame.
+        let first = if start < end {
+            self.averages[start]
+        } else {
+            self.raw[raw_start]
+        };
+        let span = u128::from(now - first.timestamp_ms);
+        let mut result = Vec::with_capacity(width);
+        result.push(first);
+        for i in 1..width {
+            let target = first.timestamp_ms + (span * i as u128 / (width - 1) as u128) as u64;
+            let before = |s: &Sample| s.timestamp_ms < target;
+            let sample = if start < end && target <= self.averages[end - 1].timestamp_ms {
+                self.averages[self.averages.partition_point(before)]
+            } else {
+                self.raw[self.raw.partition_point(before)]
+            };
+            if result.last() != Some(&sample) {
+                result.push(sample);
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(upload: u64, download: u64, ids: &[&str]) -> Connections {
+        Connections {
+            upload,
+            download,
+            items: ids
+                .iter()
+                .map(|&id| Connection {
+                    id: id.into(),
+                    upload,
+                    download,
+                    ..Connection::default()
+                })
+                .collect(),
+            ..Connections::default()
+        }
+    }
+
+    #[test]
+    fn rates_use_elapsed_time_and_full_precision_counters() {
+        let mut m = Metrics::default();
+        let base = (1 << 60) + 1;
+        m.observe(0, snapshot(base, 500, &["a", "b"]));
+        assert_eq!((m.up, m.down), (0, 0));
+        m.observe(500, snapshot(base + 3, 700, &["b", "new", "a"]));
+        assert_eq!(m.live.upload, base + 3);
+        assert_eq!((m.up, m.down), (6, 400));
+        assert_eq!(m.speed("a"), (6, 400));
+        assert_eq!(m.speed("new"), (0, 0));
+        m.observe(2000, snapshot(4, 1000, &["a"]));
+        assert_eq!(m.speed("a"), (0, 200));
+        assert_eq!((m.up, m.down), (0, 200));
+        m.observe(2001, snapshot(u64::MAX, 0, &["a"]));
+        assert_eq!((m.up, m.down), (u64::MAX, 0));
+        assert_eq!(rate(u64::MAX, 0, 1000), u64::MAX);
+    }
+
+    #[test]
+    fn reordered_rows_keep_their_own_rates_and_reopened_ids_start_fresh() {
+        let rows = |data: &[(&str, u64, u64)]| Connections {
+            items: data
+                .iter()
+                .map(|&(id, upload, download)| Connection {
+                    id: id.into(),
+                    upload,
+                    download,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Connections::default()
+        };
+        let mut m = Metrics::default();
+        m.observe(0, rows(&[("a", 3, 7), ("b", 9, 4), ("c", 5, 1)]));
+        m.observe(500, rows(&[("c", 10, 8), ("d", 14, 2), ("a", 4, 11)]));
+        assert_eq!(m.speed("a"), (2, 8));
+        assert_eq!(m.speed("c"), (10, 14));
+        assert_eq!(m.speed("d"), (0, 0));
+        assert_eq!(m.history[0].id, "b");
+        m.observe(1500, rows(&[("d", 20, 3), ("b", 100, 110)]));
+        assert_eq!(m.speed("d"), (6, 1));
+        for id in ["a", "b", "c"] {
+            assert_eq!(m.speed(id), (0, 0), "stale rate for {id}");
+        }
+        assert_eq!(
+            m.history
+                .iter()
+                .map(|r| (r.id.as_str(), r.download))
+                .collect::<Vec<_>>(),
+            [("a", 11), ("c", 8), ("b", 4)]
+        );
+    }
+
+    #[test]
+    fn repeated_id_in_a_snapshot_cannot_close_an_active_connection() {
+        let mut m = Metrics::default();
+        let mut before = snapshot(1, 2, &["a", "b", "a"]);
+        before.items[0].upload = 100;
+        m.observe(0, before);
+        let mut after = snapshot(4, 7, &["a", "a"]);
+        after.items[0].download = 200;
+        m.observe(1000, after);
+        assert_eq!(m.speed("a"), (3, 5));
+        assert_eq!(m.history.len(), 1);
+        assert_eq!(m.history[0].id, "b");
+    }
+
+    #[test]
+    fn history_tracks_disappearance_and_stop_without_restart_spikes() {
+        let mut m = Metrics::default();
+        m.observe(1000, snapshot(7, 8, &["a", "b", "c"]));
+        m.observe(2000, snapshot(17, 28, &["b"]));
+        assert_eq!(m.history[0].id, "c");
+        assert_eq!(m.history[1].id, "a");
+        assert_eq!(m.history[1].upload, 7);
+        assert_eq!(m.speed("b"), (10, 20));
+        m.stop();
+        m.stop();
+        assert!(m.live.items.is_empty());
+        assert_eq!((m.live.upload, m.live.download, m.up, m.down), (0, 0, 0, 0));
+        assert_eq!(m.speed("b"), (0, 0));
+        assert_eq!(m.history.len(), 3);
+        assert_eq!(
+            m.series(30, 100)
+                .iter()
+                .map(|s| s.connections)
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
+        assert_eq!(m.history[0].id, "b");
+        m.observe(3000, snapshot(9999, 10000, &["b"]));
+        assert_eq!((m.up, m.down), (0, 0));
+        assert_eq!(m.speed("b"), (0, 0));
+        m.clear_history();
+        assert!(m.history.is_empty());
+        assert_eq!(m.live.items.len(), 1);
+        assert_eq!(m.series(30, 100).len(), 3);
+        assert_eq!(m.series(30, 1)[0].connections, 1);
+    }
+
+    #[test]
+    fn large_closure_batches_keep_last_500_in_reverse_order() {
+        let mut m = Metrics::default();
+        let batch = |start| Connections {
+            items: (start..start + 600)
+                .map(|n: usize| Connection {
+                    id: n.to_string(),
+                    ..Connection::default()
+                })
+                .collect(),
+            ..Connections::default()
+        };
+        m.observe(1, batch(0));
+        m.observe(2, snapshot(0, 0, &["a"]));
+        assert_eq!(m.history.len(), 500);
+        assert_eq!(m.history[0].id, "599");
+        assert_eq!(m.history[499].id, "100");
+        m.observe(3, Connections::default());
+        assert_eq!(m.history[0].id, "a");
+        assert_eq!(m.history[499].id, "101");
+        m.observe(4, batch(600));
+        m.observe(5, snapshot(12, 18, &["other"]));
+        assert_eq!(m.history.len(), 500);
+        assert_eq!(m.history[0].id, "1199");
+        assert_eq!(m.history[499].id, "700");
+    }
+
+    #[test]
+    fn raw_and_average_boundaries_match_sampler() {
+        let mut m = Metrics::default();
+        for i in 0..=602 {
+            m.observe(i * 1000, snapshot(i * (i + 1) / 2, i * 10, &[]));
+        }
+        let raw = m.series(600, usize::MAX);
+        assert_eq!(raw.len(), 600);
+        assert_eq!(raw[0].timestamp_ms, 3000);
+        let long = m.series(1800, usize::MAX);
+        assert_eq!(
+            long[0],
+            Sample {
+                timestamp_ms: 2000,
+                up: 2,
+                down: 8,
+                connections: 0,
+            }
+        );
+        assert_eq!(&long[1..], raw);
+        assert_eq!(m.series(30, 100).len(), 30);
+        assert!(m.series(30, 0).is_empty());
+        assert!(m.series(0, 1).is_empty());
+        assert_eq!(m.series(30, 1), [raw[599]]);
+    }
+
+    #[test]
+    fn full_day_chart_is_bounded_and_keeps_endpoints() {
+        let mut m = Metrics::default();
+        for i in 0..=87_000 {
+            m.observe(i * 1000, snapshot(i, i * 2, &[]));
+        }
+        let all = m.series(u64::MAX, usize::MAX);
+        assert_eq!(all[0].timestamp_ms, 602_000);
+        assert_eq!(all.len(), 85_800 / 5 + 600);
+        for seconds in [30, 60, 300, 1800, 3600, 86400] {
+            let points = m.series(seconds, 21);
+            assert!(points.len() <= 21);
+            assert_eq!(points.last(), all.last());
+            assert!(
+                points
+                    .windows(2)
+                    .all(|p| p[0].timestamp_ms < p[1].timestamp_ms)
+            );
+        }
+        assert_eq!(m.series(86400, 2), [all[0], *all.last().unwrap()]);
+    }
+
+    #[test]
+    fn late_samples_cannot_corrupt_baseline_and_new_core_can_reset_clock() {
+        let mut m = Metrics::default();
+        m.observe(1000, snapshot(1, 2, &[]));
+        for t in [900, 1000] {
+            m.observe(t, snapshot(9000, 9000, &[]));
+        }
+        m.observe(2000, snapshot(11, 22, &["previous"]));
+        assert_eq!((m.up, m.down), (10, 20));
+        m.stop();
+        m.observe(0, snapshot(23, 25, &[]));
+        assert_eq!(
+            m.series(30, 10),
+            [Sample {
+                timestamp_ms: 0,
+                up: 0,
+                down: 0,
+                connections: 0,
+            }]
+        );
+    }
+}

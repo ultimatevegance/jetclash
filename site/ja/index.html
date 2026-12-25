@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ja" dir="ltr" data-root="../" data-publication="release">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetClash — 通信の経路を、自分で選ぶ</title>
+<meta name="description" content="Rust と GPUI で構築されたネイティブデスクトップ向けプロキシクライアント。ブラウザエンジンを使わずに高速起動し、プロキシ切替やルール比較、経路確認を軽快に行えます。">
+<meta property="og:title" content="JetClash — 通信の経路を、自分で選ぶ">
+<meta property="og:description" content="Rust と GPUI で構築されたネイティブデスクトップ向けプロキシクライアント。ブラウザエンジンを使わずに高速起動し、プロキシ切替やルール比較、経路確認を軽快に行えます。">
+<meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
+<meta property="og:url" content="https://ultimatevegance.github.io/jetclash/ja/">
+<link rel="canonical" href="https://ultimatevegance.github.io/jetclash/ja/">
+<link rel="alternate" hreflang="x-default" href="https://ultimatevegance.github.io/jetclash/">
+<link rel="alternate" hreflang="en" href="https://ultimatevegance.github.io/jetclash/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://ultimatevegance.github.io/jetclash/zh-CN/">
+<link rel="alternate" hreflang="zh-TW" href="https://ultimatevegance.github.io/jetclash/zh-TW/">
+<link rel="alternate" hreflang="ja" href="https://ultimatevegance.github.io/jetclash/ja/">
+<link rel="alternate" hreflang="ko" href="https://ultimatevegance.github.io/jetclash/ko/">
+<link rel="alternate" hreflang="de" href="https://ultimatevegance.github.io/jetclash/de/">
+<link rel="alternate" hreflang="es" href="https://ultimatevegance.github.io/jetclash/es/">
+<link rel="alternate" hreflang="ru" href="https://ultimatevegance.github.io/jetclash/ru/">
+<link rel="alternate" hreflang="id" href="https://ultimatevegance.github.io/jetclash/id/">
+<link rel="alternate" hreflang="tr" href="https://ultimatevegance.github.io/jetclash/tr/">
+<link rel="alternate" hreflang="ar" href="https://ultimatevegance.github.io/jetclash/ar/">
+<link rel="alternate" hreflang="fa" href="https://ultimatevegance.github.io/jetclash/fa/">
+<link rel="alternate" hreflang="tt" href="https://ultimatevegance.github.io/jetclash/tt/">
+<link rel="icon" href="../assets/jetclash.png">
+<script src="../assets/preferences.js"></script>
+<link rel="stylesheet" href="../assets/site.css">
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<script defer src="../assets/site.js"></script>
+</head>
+<body id="top">
+<header>
+  <a class="brand" href="#top"><img src="../assets/jetclash.png" width="36" height="36" alt="">JetClash</a>
+  <nav><a href="#features">機能</a><a href="#download">ダウンロード</a><a href="#help">ヘルプ</a><a href="https://github.com/ultimatevegance/jetclash">GitHub ↗</a></nav>
+  <div class="tools">
+    <label class="language">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <span dir="auto"></span>
+      <select id="language" aria-label="言語"><option lang="en" dir="auto" value="en">English</option><option lang="zh-CN" dir="auto" value="zh-CN">简体中文</option><option lang="zh-TW" dir="auto" value="zh-TW">繁體中文</option><option lang="ja" dir="auto" value="ja" selected>日本語</option><option lang="ko" dir="auto" value="ko">한국어</option><option lang="de" dir="auto" value="de">Deutsch</option><option lang="es" dir="auto" value="es">Español</option><option lang="ru" dir="auto" value="ru">Русский</option><option lang="id" dir="auto" value="id">Bahasa Indonesia</option><option lang="tr" dir="auto" value="tr">Türkçe</option><option lang="ar" dir="auto" value="ar">العربية</option><option lang="fa" dir="auto" value="fa">فارسی</option><option lang="tt" dir="auto" value="tt">Татарча</option></select>
+    </label>
+    <label class="theme">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <g class="system"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4 0v-4"/></g>
+        <g class="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+        <path class="dark" d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/>
+      </svg>
+      <select id="theme" aria-label="外観"><option value="system">システムに合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select>
+    </label>
+  </div>
+</header>
+<main>
+  <noscript><nav class="fallback" aria-label="言語"><a lang="en" dir="auto" href="../en/">English</a> <a lang="zh-CN" dir="auto" href="../zh-CN/">简体中文</a> <a lang="zh-TW" dir="auto" href="../zh-TW/">繁體中文</a> <a lang="ja" dir="auto" href="../ja/">日本語</a> <a lang="ko" dir="auto" href="../ko/">한국어</a> <a lang="de" dir="auto" href="../de/">Deutsch</a> <a lang="es" dir="auto" href="../es/">Español</a> <a lang="ru" dir="auto" href="../ru/">Русский</a> <a lang="id" dir="auto" href="../id/">Bahasa Indonesia</a> <a lang="tr" dir="auto" href="../tr/">Türkçe</a> <a lang="ar" dir="auto" href="../ar/">العربية</a> <a lang="fa" dir="auto" href="../fa/">فارسی</a> <a lang="tt" dir="auto" href="../tt/">Татарча</a></nav></noscript>
+  <div class="hero">
+    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.2" dir="ltr">JetClash v1.0.2 <span>→</span></a>
+    <h1>通信の経路を、自分で選ぶ</h1>
+    <p>Rust と GPUI で構築されたネイティブデスクトップ向けプロキシクライアント。ブラウザエンジンを使わずに高速起動し、プロキシ切替やルール比較、経路確認を軽快に行えます。</p>
+    <div class="actions">
+      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-arm64.dmg">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
+        <span>macOS 版をダウンロード<small dir="ltr">Apple Silicon · DMG</small></span>
+      </a>
+      <a class="more" href="#download">すべてのダウンロード ↓</a>
+    </div>
+  </div>
+  <div class="preview">
+    <div class="switch">
+      <button data-shot="home" data-caption="リアルタイムの送受信グラフ、システムプロキシと TUN の切替、グループ操作、有効プロファイルを一覧表示。" aria-pressed="true">概要</button>
+      <button data-shot="profiles" data-caption="サブスクリプション、ノード URI、ローカル YAML を管理。3 段階の残量カラー、自動更新、拡張変換に対応。" aria-pressed="false">プロファイル</button>
+      <button data-shot="proxies" data-caption="折りたたみカードと分割表示でグループを整理。並列遅延測定、タイムアウト自動再試行、お気に入り、検索に対応。" aria-pressed="false">プロキシ</button>
+      <button data-shot="connections" data-caption="接続ごとに一致ルール・プロキシ経路・通信量を確認し、一覧の行から直接ローカルルールを作成できます。" aria-pressed="false">接続</button>
+      <button data-shot="impact" data-caption="ルール更新前に影響を受ける接続先をプレビューし、適用後の新しい接続で実際の経路を検証できます。" aria-pressed="false">ルールの差分</button>
+    </div>
+    <button disabled class="frame" aria-label="画面を拡大" aria-haspopup="dialog">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="../assets/shots/home-dark-en.webp">
+        <img src="../assets/shots/home-light-en.webp" alt="JetClash · 概要" width="2384" height="1542" fetchpriority="high">
+      </picture>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+    </button>
+    <p class="shot-caption">リアルタイムの送受信グラフ、システムプロキシと TUN の切替、グループ操作、有効プロファイルを一覧表示。</p>
+    <dialog aria-label="画面を拡大">
+      <form method="dialog"><button aria-label="閉じる">×</button></form>
+      <div tabindex="0"><picture><img alt=""></picture></div>
+    </dialog>
+    <div class="stack">
+      <span class="pill" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo</span>
+      <span class="pill" dir="ltr">macOS · Windows · Linux</span>
+      <span class="pill">13 言語 · 9 テーマ · オープンソース</span>
+    </div>
+  </div>
+  <section id="features">
+    <div class="section-head">
+      <h2>毎日の軽快さと確かな制御のために</h2>
+      <p>Web ビューに頼らない GPU ネイティブ描画と、見通しのよいルーティング検証・安全なシステム連携を両立。</p>
+    </div>
+    <div class="feature-grid">
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8Z"/></svg></div>
+        <h3>Rust と GPUI のネイティブ性能</h3>
+        <p>GPU で直接描画するため起動が速く省メモリ。数千件の接続やルール一覧でも滑らかにスクロールできます。</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3V6m0 0a3 3 0 1 0-3-3m3 3a3 3 0 0 1-3-3"/></svg></div>
+        <h3>折りたたみプロキシと自動再測定</h3>
+        <p>展開式カードまたは分割表示でプロキシを管理。遅延・名前順ソート、お気に入り、一時的なタイムアウトの自動再試行に対応。</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg></div>
+        <h3>プロファイル管理と残量カラー</h3>
+        <p>使用率に応じた 3 色バーでサブスクリプション残量をひと目で把握。定期更新、プロファイル別 DNS 上書き、YAML/JS 変換も備えます。</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Zm-2.5 9.2 1.8 1.8 3.7-4"/></svg></div>
+        <h3>システムプロキシと承認制 TUN</h3>
+        <p>システムプロキシは毎回の認証なしで切替可能。TUN は初回のみ管理者承認で分離サービスを導入し、異常時の復旧にも対応します。</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg></div>
+        <h3>メニューバー表示と診断機能</h3>
+        <p>モード別に色分けされたアイコン、インライン速度表示、色付き遅延一覧に加え、グローバル IP・サイト応答・動画解放診断を搭載。</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
+        <h3>ポート転送・バックアップ・テーマ</h3>
+        <p>ノード指定のローカル TCP/UDP 転送、シークレット除外のローカル／WebDAV バックアップ、13 言語・9 テーマに対応。</p>
+      </article>
+    </div>
+  </section>
+  <section id="rule-changes">
+    <div>
+      <h2>ルールリストを更新すると何が変わりますか？</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.2/docs/rule-library.md">ルールライブラリガイド ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>GitHub のルールリストを更新する前に、現在の接続先のうち、リストに追加されるものと除外されるものを確認できます。上位のルールが優先される場合もあります。</li>
+        <li>更新を適用したら、新しい接続を開始します。適用されたルールと経由した各プロキシを比較し、変更を元に戻したり、件数だけを共有したりできます。</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        ルールの差分 <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
+  <section id="download">
+    <div><h2>ダウンロード</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
+    <div>
+      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-arm64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>macOS <span>Intel</span></strong><a aria-label="macOS Intel DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-x86_64.dmg">DMG</a><a aria-label="macOS Intel ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">Visual C++ v14 ランタイム（x64）が必要です</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-windows-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">glibc 2.38 以降が必要です</small></strong><a aria-label="Linux amd64 DEB" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-linux-amd64.deb">DEB</a><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-linux-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Mihomo · GeoData <span>GPL-3.0 · CC BY-SA 4.0</span><small dir="ltr">JetClash-engine-sources.tar.gz</small></strong><a aria-label="JetClash-engine-sources.tar.gz" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-engine-sources.tar.gz">tar.gz</a></div>
+      <p>Intel Mac、Windows、Linux 版には x86-64-v2 対応の CPU が必要です。</p><p>macOS アプリはアドホック署名のみで、Apple の公証を受けていません。</p>
+    </div>
+  </section>
+  <section id="help">
+    <h2>ヘルプ</h2>
+    <div>
+      <details open><summary>最初に何をすればいいですか？</summary><p>信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。「概要」下部のアドレスをアプリの HTTP または SOCKS5 プロキシに設定します。対応アプリではシステムプロキシも使えます。Linux でのシステムプロキシ連携は GNOME（D-Bus セッション、dconf、GIO 対応のシステム Python）および KDE Plasma（D-Bus セッションと kreadconfig/kwriteconfig）に対応しています。</p></details>
+      <details><summary>サブスクリプションは付属しますか？</summary><p>JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。</p></details>
+      <details><summary>システムプロキシと TUN の違いは？</summary><p>システムプロキシはその設定に従うアプリにのみ適用されます。TUN は分離されたシステムサービス経由で仮想ネットワークインターフェイスを作成し、macOS・Windows・Linux で初回のみ管理者の承認が必要です。</p></details>
+      <details><summary>プロファイルごとに何を設定できますか？</summary><p>プロキシ選択、DNS 上書き、ルールスナップショット、マージ／スクリプト拡張をプロファイルごとに保存できます。「概要」では下位グループの選択もたどれます。</p></details>
+      <details><summary>このサイトは何を保存しますか？</summary><p>言語と外観の設定をこのブラウザにのみ保存します。追跡やアクセス解析は行いません。</p></details>
+    </div>
+  </section>
+</main>
+<footer>
+  <a href="#top" dir="ltr">JetClash ↑</a>
+  <div class="footer-links" dir="ltr">
+    <a href="https://github.com/ultimatevegance/jetclash/releases">Releases ↗</a>
+    <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.2/LICENSE">GPL-3.0 ↗</a>
+    <a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a>
+  </div>
+</footer>
+</body>
+</html>

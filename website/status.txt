@@ -1,0 +1,13 @@
+en|In development|View source|Release status|Downloads are paused while we finish and test TUN service installation, administrator approval and network recovery.
+zh-CN|开发中|查看源码|发布状态|已暂停下载。我们正在完善并验证 TUN 服务的安装、管理员授权和网络恢复流程。
+zh-TW|開發中|查看原始碼|發布狀態|已暫停下載。我們正在完善並驗證 TUN 服務的安裝、管理員授權及網路復原流程。
+ja|開発中|ソースコードを見る|リリース状況|TUN サービスのインストール、管理者による承認、ネットワーク復旧の実装と検証が完了するまで、ダウンロードを一時停止しています。
+ko|개발 중|소스 코드 보기|출시 현황|TUN 서비스 설치, 관리자 승인 및 네트워크 복구 기능을 완성하고 검증할 때까지 다운로드를 일시 중단합니다.
+de|In Entwicklung|Quellcode ansehen|Veröffentlichung|Downloads sind vorübergehend ausgesetzt. Wir arbeiten noch an der Installation des TUN-Dienstes, der Freigabe durch die Systemverwaltung und der Wiederherstellung der Netzwerkeinstellungen und testen diese Abläufe.
+es|En desarrollo|Ver código fuente|Estado de la versión|Las descargas están en pausa mientras completamos y probamos la instalación del servicio TUN, la autorización del administrador y la restauración de la configuración de red.
+ru|В разработке|Исходный код|Статус выпуска|Загрузки приостановлены. Мы дорабатываем и проверяем установку службы TUN, подтверждение прав администратора и восстановление настроек сети.
+id|Dalam pengembangan|Lihat kode sumber|Status rilis|Unduhan dijeda sementara kami menyelesaikan dan menguji pemasangan layanan TUN, persetujuan administrator, dan pemulihan pengaturan jaringan.
+tr|Geliştiriliyor|Kaynak kodunu gör|Sürüm durumu|TUN hizmetinin kurulumunu, yönetici onayını ve ağ ayarlarının geri yüklenmesini tamamlayıp test edene kadar indirmelere ara verdik.
+ar|قيد التطوير|عرض الشيفرة المصدرية|حالة الإصدار|أوقفنا التنزيل مؤقتًا إلى أن ننتهي من تطوير واختبار تثبيت خدمة TUN وموافقة المسؤول واستعادة إعدادات الشبكة.
+fa|در حال توسعه|مشاهدهٔ کد منبع|وضعیت انتشار|دانلود موقتاً متوقف شده است تا نصب سرویس TUN، تأیید مدیر سیستم و بازیابی تنظیمات شبکه را تکمیل و آزمایش کنیم.
+tt|Эшләнә|Чыганак кодын карау|Чыгарылыш хәле|TUN хезмәтен урнаштыру, администратор рөхсәтен алу һәм челтәр көйләүләрен торгызу эшләрен тәмамлап тикшергәнче, йөкләп алу вакытлыча туктатылды.

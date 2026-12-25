@@ -1,0 +1,672 @@
+[
+  [
+    "HTTP://me:p%3Aa@node.test:8080?tls&skip_cert_verify=false&ip-version=no#Hello%20World",
+    {
+      "type": "http",
+      "name": "Hello World",
+      "server": "node.test",
+      "port": 8080,
+      "username": "me",
+      "password": "p:a",
+      "tls": true,
+      "skip-cert-verify": false,
+      "ip-version": "dual"
+    }
+  ],
+  [
+    "https://node.test?fingerprint=abc&tls=1",
+    {
+      "type": "http",
+      "name": "HTTP node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "fingerprint": "abc",
+      "tls": true
+    }
+  ],
+  [
+    "socks://[::1]:1080?udp&ip_version=ipv6",
+    {
+      "type": "socks5",
+      "name": "SOCKS5 ::1:1080",
+      "server": "::1",
+      "port": 1080,
+      "udp": true,
+      "ip-version": "ipv6"
+    }
+  ],
+  [
+    "socks5://demo@node.test?tls=0&udp=",
+    {
+      "type": "socks5",
+      "name": "SOCKS5 node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "username": "demo",
+      "tls": false,
+      "udp": true
+    }
+  ],
+  [
+    "anytls://a:b@node.test?alpn=h2,%20h3,&hpkp=foo&fp=chrome&insecure&udp=0&idle_session_timeout=30s&min-idle-session=2",
+    {
+      "type": "anytls",
+      "name": "AnyTLS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "udp": false,
+      "password": "b",
+      "alpn": [
+        "h2",
+        "h3"
+      ],
+      "fingerprint": "foo",
+      "client-fingerprint": "chrome",
+      "skip-cert-verify": true,
+      "idle-session-timeout": 30,
+      "min-idle-session": 2
+    }
+  ],
+  [
+    "hy://node.test?auth=test&upmbps=10&downmbps=35&peer=abc&insecure=1&obfsParam=test&fast_open&recv_window=23&disable_mtu_discovery",
+    {
+      "type": "hysteria",
+      "name": "Hysteria node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "auth-str": "test",
+      "up": "10",
+      "down": "35",
+      "sni": "abc",
+      "skip-cert-verify": true,
+      "obfs": "test",
+      "fast-open": true,
+      "recv-window": 23,
+      "disable-mtu-discovery": true,
+      "protocol": "udp"
+    }
+  ],
+  [
+    "hysteria://node.test:9000/?protocol=faketcp&mport=9000-9005&alpn=h3,h2&ca_str=test&fingerprint=abc",
+    {
+      "type": "hysteria",
+      "name": "Hysteria node.test:9000",
+      "server": "node.test",
+      "port": 9000,
+      "protocol": "faketcp",
+      "ports": "9000-9005",
+      "alpn": [
+        "h3",
+        "h2"
+      ],
+      "ca-str": "test",
+      "fingerprint": "abc"
+    }
+  ],
+  [
+    "hy2://pw%2B@node.test?obfs=none&peer=abc&fastopen&pinSHA256=foo",
+    {
+      "type": "hysteria2",
+      "name": "Hysteria2 node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "password": "pw+",
+      "sni": "abc",
+      "tfo": true,
+      "fingerprint": "foo"
+    }
+  ],
+  [
+    "hysteria2://pass@node.test?insecure=false&obfs=salamander&obfs_password=abc&mport=443-444&sni=test",
+    {
+      "type": "hysteria2",
+      "name": "Hysteria2 node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "password": "pass",
+      "sni": "test",
+      "obfs": "salamander",
+      "ports": "443-444",
+      "obfs-password": "abc",
+      "skip-cert-verify": false
+    }
+  ],
+  [
+    "tuic://id:p%40ss@node.test?alpn=h3&reduce_rtt&heartbeat_interval=15&allow_insecure=1&udp_relay_mode=native&congestion_controller=bbr&max_open_streams=10",
+    {
+      "type": "tuic",
+      "name": "TUIC node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "password": "p@ss",
+      "uuid": "id",
+      "alpn": [
+        "h3"
+      ],
+      "reduce-rtt": true,
+      "heartbeat-interval": 15,
+      "skip-cert-verify": true,
+      "udp-relay-mode": "native",
+      "congestion-controller": "bbr",
+      "max-open-streams": 10
+    }
+  ],
+  [
+    "wg://test%3D@node.test:51820?address=10.0.0.2/32,::1/128&publickey=x&reserved=3,1,2&allowed_ips=0.0.0.0/0,::/0&dns=1.1.1.1,8.8.8.8&mtu=1320&remote_dns_resolve",
+    {
+      "type": "wireguard",
+      "name": "WireGuard node.test:51820",
+      "server": "node.test",
+      "port": 51820,
+      "private-key": "test=",
+      "udp": true,
+      "ip": "10.0.0.2",
+      "ipv6": "::1",
+      "public-key": "x",
+      "reserved": [
+        3,
+        1,
+        2
+      ],
+      "allowed-ips": [
+        "0.0.0.0/0",
+        "::/0"
+      ],
+      "dns": [
+        "1.1.1.1",
+        "8.8.8.8"
+      ],
+      "mtu": 1320,
+      "remote-dns-resolve": true
+    }
+  ],
+  [
+    "wireguard://abc@node.test?ip=10.1.2.3&public-key=test&pre_shared_key=demo&udp=0",
+    {
+      "type": "wireguard",
+      "name": "WireGuard node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "private-key": "abc",
+      "udp": false,
+      "ip": "10.1.2.3",
+      "public-key": "test",
+      "pre-shared-key": "demo"
+    }
+  ],
+  [
+    "trojan://p%3Aass@node.test?type=ws&host=s.test&path=%2Ffoo&fp=test&alpn=h2,http%2F1.1&skip-cert-verify&encryption=ss;aes;test#%E6%B5%8B%E8%AF%95",
+    {
+      "type": "trojan",
+      "name": "测试",
+      "server": "node.test",
+      "port": 443,
+      "password": "p:ass",
+      "network": "ws",
+      "alpn": [
+        "h2",
+        "http/1.1"
+      ],
+      "skip-cert-verify": true,
+      "fingerprint": "test",
+      "ss-opts": {
+        "enabled": true,
+        "method": "aes",
+        "password": "test"
+      },
+      "ws-opts": {
+        "headers": {
+          "Host": "s.test"
+        },
+        "path": "/foo"
+      }
+    }
+  ],
+  [
+    "trojan://demo@node.test:8443?type=grpc&path=hello&sni=test&client-fingerprint=safari",
+    {
+      "type": "trojan",
+      "name": "Trojan node.test:8443",
+      "server": "node.test",
+      "port": 8443,
+      "password": "demo",
+      "network": "grpc",
+      "sni": "test",
+      "client-fingerprint": "safari",
+      "grpc-opts": {
+        "grpc-service-name": "hello"
+      }
+    }
+  ],
+  [
+    "ss://YWVzLTEyOC1nY206dGVzdEBbOjoxXTo4Mg#node",
+    {
+      "name": "node",
+      "type": "ss",
+      "server": "::1",
+      "port": 82,
+      "cipher": "aes-128-gcm",
+      "password": "test"
+    }
+  ],
+  [
+    "ss://Y2hhY2hhMjAtcG9seTEzMDU6YTpi@node.test:123/?plugin=obfs-local%3Bobfs%3Dtls%3Bobfs-host%3Ds.test&uot&tfo=1",
+    {
+      "name": "SS node.test:123",
+      "type": "ss",
+      "server": "node.test",
+      "port": 123,
+      "cipher": "chacha20-ietf-poly1305",
+      "password": "a:b",
+      "plugin": "obfs",
+      "plugin-opts": {
+        "mode": "tls",
+        "host": "s.test"
+      },
+      "udp-over-tcp": true,
+      "tfo": true
+    }
+  ],
+  [
+    "ss://aes-256-gcm:demo@node.test:123?plugin=v2ray-plugin;host=s.test;path=/x;tls",
+    {
+      "name": "SS node.test:123",
+      "type": "ss",
+      "server": "node.test",
+      "port": 123,
+      "cipher": "aes-256-gcm",
+      "password": "demo",
+      "plugin": "v2ray-plugin",
+      "plugin-opts": {
+        "mode": "websocket",
+        "host": "s.test",
+        "path": "/x",
+        "tls": true
+      }
+    }
+  ],
+  [
+    "ss://other:demo@node.test:123?v2ray-plugin=eyJ0bHMiOnRydWV9",
+    {
+      "name": "SS node.test:123",
+      "type": "ss",
+      "server": "node.test",
+      "port": 123,
+      "cipher": "auto",
+      "password": "demo",
+      "plugin": "v2ray-plugin",
+      "plugin-opts": {
+        "tls": true
+      }
+    }
+  ],
+  [
+    "ssr://Wzo6MV06ODA4MDpvcmlnaW46YWVzLTEyOC1jZmI6cGxhaW46Y0dGemN3Lz9yZW1hcmtzPUlHUmxiVzhnJnByb3RvcGFyYW09WVNCaQ",
+    {
+      "name": "demo",
+      "type": "ssr",
+      "server": "::1",
+      "port": 8080,
+      "protocol": "origin",
+      "cipher": "aes-128-cfb",
+      "obfs": "plain",
+      "password": "pass",
+      "protocol-param": "ab"
+    }
+  ],
+  [
+    "ssr://bm9kZS50ZXN0OjgwMDA6YXV0aF9zaGExX3Y0OnJjNC1tZDU6dGxzMS4yX3RpY2tldF9hdXRoOmNIYw",
+    {
+      "name": "node.test",
+      "type": "ssr",
+      "server": "node.test",
+      "port": 8000,
+      "protocol": "auth_sha1_v4",
+      "cipher": "rc4-md5",
+      "obfs": "tls1.2_ticket_auth",
+      "password": "pw"
+    }
+  ],
+  [
+    "vless://id@node.test:443?security=reality&pbk=demo&sid=00&fp=firefox&flow=xtls-rprx-vision&encryption=none&allowInsecure=false",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "encryption": "",
+      "tls": true,
+      "flow": "xtls-rprx-vision",
+      "client-fingerprint": "firefox",
+      "skip-cert-verify": false,
+      "reality-opts": {
+        "public-key": "demo",
+        "short-id": "00"
+      },
+      "network": "tcp"
+    }
+  ],
+  [
+    "vless://id@node.test:443?type=ws&security=tls&host=a.test&path=%2Fsocket&flow=not_valid&remarks=demo",
+    {
+      "type": "vless",
+      "name": "demo",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "tls": true,
+      "servername": "a.test",
+      "network": "ws",
+      "ws-opts": {
+        "headers": {
+          "Host": "a.test"
+        },
+        "path": "/socket",
+        "v2ray-http-upgrade": true,
+        "v2ray-http-upgrade-fast-open": true
+      }
+    }
+  ],
+  [
+    "vless://id@node.test:443?type=websocket&obfsParam=%7B%22Host%22%3A%22abc%22%7D",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "network": "ws",
+      "ws-opts": {
+        "headers": {
+          "Host": "abc"
+        }
+      }
+    }
+  ],
+  [
+    "vless://id@node.test:443?type=grpc&path=svc&security=tls&peer=node.test",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "tls": true,
+      "servername": "node.test",
+      "network": "grpc",
+      "grpc-opts": {
+        "grpc-service-name": "svc"
+      }
+    }
+  ],
+  [
+    "vless://id@node.test:443?type=xhttp&path=/abc&mode=auto&host=host.test",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "network": "xhttp",
+      "xhttp-opts": {
+        "host": "host.test",
+        "path": "/abc",
+        "mode": "auto"
+      }
+    }
+  ],
+  [
+    "vless://id@node.test:443?type=h2&host=host.test&security=tls",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "tls": true,
+      "servername": "host.test",
+      "network": "h2",
+      "h2-opts": {
+        "host": "host.test"
+      }
+    }
+  ],
+  [
+    "vless://id@node.test:443?headerType=http&path=/home&security=tls&host=test",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "tls": true,
+      "servername": "test",
+      "network": "http",
+      "http-opts": {
+        "path": [
+          "/home"
+        ],
+        "headers": {
+          "Host": [
+            "test"
+          ]
+        }
+      }
+    }
+  ],
+  [
+    "vless://YXV0bzppZEBub2RlLnRlc3Q6NDQz?tls=1&pbk=key&type=sw&path=/path",
+    {
+      "type": "vless",
+      "name": "VLESS node.test:443",
+      "server": "node.test",
+      "port": 443,
+      "uuid": "id",
+      "tls": true,
+      "reality-opts": {
+        "public-key": "key"
+      },
+      "network": "ws",
+      "ws-opts": {
+        "path": "/path"
+      }
+    }
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiJ0ZXN0IiwibmV0Ijoid3MiLCJob3N0IjoidGVzdCIsInRscyI6InRscyIsInZlcmlmeV9jZXJ0IjpmYWxzZSwiYWlkIjozLCJwcyI6IiBEZW1vICJ9",
+    {
+      "name": "Demo",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "test",
+      "tls": true,
+      "skip-cert-verify": true,
+      "alterId": 3,
+      "network": "ws",
+      "ws-opts": {
+        "headers": {
+          "Host": "test"
+        }
+      },
+      "servername": "test"
+    }
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiJ0ZXN0IiwibmV0IjoiaHR0cCIsImhvc3QiOlsieiIsImEiXSwicGF0aCI6WyIvMyIsIi8xIl0sImFpZCI6bnVsbCwic2N5IjpudWxsfQ",
+    {
+      "name": "VMess node.test:443",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "test",
+      "tls": false,
+      "alterId": 0,
+      "network": "http",
+      "http-opts": {
+        "path": [
+          "/3",
+          "/1"
+        ],
+        "headers": {
+          "Host": [
+            "z",
+            "a"
+          ]
+        }
+      }
+    }
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiJ0ZXN0IiwibmV0IjoiZ3JwYyIsInBhdGgiOiJzZXJ2aWNlIiwidGxzIjoxLCJzbmkiOiJzLnRlc3QiLCJhaWQiOiIyeCJ9",
+    {
+      "name": "VMess node.test:443",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "test",
+      "tls": true,
+      "alterId": 2,
+      "servername": "s.test",
+      "network": "grpc",
+      "grpc-opts": {
+        "grpc-service-name": "service"
+      }
+    }
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiJ0ZXN0IiwibmV0IjoiaDIiLCJob3N0Ijoie1wiSG9zdFwiOlwidGVzdFwifSIsInRscyI6dHJ1ZX0",
+    {
+      "name": "VMess node.test:443",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "test",
+      "tls": true,
+      "alterId": 0,
+      "network": "h2",
+      "h2-opts": {
+        "host": "test"
+      },
+      "servername": "test"
+    }
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiJ0ZXN0IiwibmV0IjoiaHR0cHVwZ3JhZGUiLCJ2ZXJpZnlfY2VydCI6bnVsbH0",
+    {
+      "name": "VMess node.test:443",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "test",
+      "tls": false,
+      "alterId": 0,
+      "network": "ws",
+      "ws-opts": {
+        "v2ray-http-upgrade": true,
+        "v2ray-http-upgrade-fast-open": true
+      }
+    }
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiNDQzIiwiaWQiOiJ0ZXN0IiwibmV0Ijoid3MiLCJob3N0IjpudWxsLCJwYXRoIjpudWxsfQ",
+    {
+      "name": "VMess node.test:443",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "test",
+      "tls": false,
+      "alterId": 0
+    }
+  ],
+  [
+    "vmess://YXV0bzpkZW1vQG5vZGUudGVzdDo0NDM?remarks=hello&tls=1&obfs=websocket&obfsParam=abc&path=/demo",
+    {
+      "name": "hello",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "demo",
+      "tls": true,
+      "alterId": 0,
+      "network": "ws",
+      "ws-opts": {
+        "path": "/demo",
+        "headers": {
+          "Host": "abc"
+        }
+      },
+      "servername": "abc"
+    }
+  ],
+  [
+    "vmess://RGVtbyA9IHZtZXNzLCBub2RlLnRlc3QsIDQ0MywgYXV0bywgImlkIiwgb2Jmcz13c3MsIG9iZnMtaGVhZGVyPSJIb3N0OiBzLnRlc3QiLCBvYmZzLXBhdGg9Ii93cyIsIHVkcC1yZWxheT10cnVlLCB0bHMtdmVyaWZpY2F0aW9uPWZhbHNl",
+    {
+      "name": "Demo",
+      "type": "vmess",
+      "server": "node.test",
+      "port": 443,
+      "cipher": "auto",
+      "uuid": "id",
+      "tls": true,
+      "udp": true,
+      "skip-cert-verify": true,
+      "network": "ws",
+      "ws-opts": {
+        "path": "/ws",
+        "headers": {
+          "Host": "s.test"
+        }
+      }
+    }
+  ],
+  [
+    "ss://no-server",
+    null
+  ],
+  [
+    "ss://a:b@node.test:99999",
+    null
+  ],
+  [
+    "ss://a:b@node.test:80?plugin=unknown",
+    null
+  ],
+  [
+    "vless://id@node.test",
+    null
+  ],
+  [
+    "vless://id@node.test:0",
+    null
+  ],
+  [
+    "vmess://broken",
+    null
+  ],
+  [
+    "vmess://eyJhZGQiOiJub2RlLnRlc3QiLCJwb3J0IjoiOTAwNzE5OTI1NDc0MDk5MyIsImlkIjoidGVzdCJ9",
+    null
+  ],
+  [
+    "trojan://node.test",
+    null
+  ],
+  [
+    "tuic://abc@node.test",
+    null
+  ],
+  [
+    "other://node.test",
+    null
+  ]
+]

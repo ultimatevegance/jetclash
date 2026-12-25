@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "jetclash-updates"
+version = "1.0.2"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+url = "2"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }

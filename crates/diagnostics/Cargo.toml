@@ -1,0 +1,24 @@
+[package]
+name = "jetclash-diagnostics"
+version = "1.0.2"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "On-demand JetClash network diagnostics"
+publish = false
+
+[dependencies]
+anyhow = "1"
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "gzip"] }
+serde_json = "1"
+sysinfo = { version = "0.31.4", default-features = false, features = ["network", "system"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security"] }
+
+[workspace]

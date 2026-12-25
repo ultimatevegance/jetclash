@@ -1,0 +1,78 @@
+# <img src="docs/jetclash.png" width="40" alt=""> JetClash
+
+[English](README.md) · 简体中文 · [官网](https://ultimatevegance.github.io/jetclash/) · [发布下载](https://github.com/ultimatevegance/jetclash/releases/latest)
+
+JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/MetaCubeX/mihomo) 核心打造的原生桌面代理客户端。轻松管理订阅配置、在可折叠策略组卡片中切换节点，在更新规则集前预览连接影响，并在更新后核对实际命中的规则与代理链。
+
+![JetClash 的 macOS 深色概览窗口，展示实时下载与上传曲线、代理控制和当前订阅](docs/overview-zh.png)
+
+## 下载与安装
+
+前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/) 下载 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包，并可使用附带的 `SHA256SUMS.txt` 校验完整性。
+
+开发者也可以直接 [从源码构建](#从源码构建)（未签名的开发构建请保持 TUN 关闭）。
+
+## 首次连接
+
+1. 在 **订阅管理** 中导入可信的订阅地址、节点 URI 列表或本地 Mihomo YAML 文件，选中要使用的配置。
+2. 如果 Mihomo 尚未运行，在 **概览** 中点击 **启动内核**。打开 **代理节点**，在手动策略组中选择节点。
+3. 点击 **概览** 底部的 `127.0.0.1:端口` 复制 HTTP/SOCKS5 本地代理地址，或在支持的桌面环境中直接开启 **系统代理**。
+4. 访问网站后，在 **连接** 页面查看命中的规则与完整代理链。如需核对系统代理状态，可前往 **设置 → 网络与代理 → 检查系统代理状态**。
+
+| 订阅管理 | 代理节点 | 连接 |
+| --- | --- | --- |
+| ![管理配置](site/assets/shots/profiles-light-zh.webp) | ![选择代理组与节点](site/assets/shots/proxies-dark-zh.webp) | ![查看活动连接](site/assets/shots/connections-light-zh.webp) |
+
+截图来自原生应用，使用合成数据。
+
+### 路由、界面与诊断
+
+- **代理节点：** 支持可折叠策略组卡片与分栏视图，支持按默认/名称/延迟排序、收藏常用节点、搜索过滤以及并发测速（超时自动单次重试，减少抖动误判）。在规则模式下，开启「联动父组」后，选择子节点时还可同步切换手动父组。
+- **订阅管理与增强：** 订阅流量进度与余量按三档颜色区分（`< 60%` 绿、`60%–85%` 琥珀、`>= 85%` 红），支持定时自动更新，以及全局与单配置级别的 YAML 合并、JavaScript 脚本、规则/节点序列编辑和链式代理，且不改动原始 YAML。
+- **[DNS 覆写](docs/dns.md)：** 在「设置 → 网络与代理 → DNS 覆写」中按配置单独编辑 DNS，留空即沿用原设置。当订阅来源或解析策略发生变更时，覆写会自动暂停，核对后重新保存即可确认。
+- **[规则库](docs/rule-library.md)：** 内置来自 MetaCubeX、Loyalsoldier、HaGeZi 和 gaoyifan 的 22 份精选规则集，可手动下载、预览、选择策略与插入位置后应用，原始 YAML 保持不变。
+- **对比连接：** 在规则模式下，应用规则集前点击「对比当前连接」，保持页面打开并重建目标连接后即可查看新旧命中规则与代理链差异，并支持一键撤销。
+- **[连接](docs/network-debugging.md)：** 实时查看活动连接、导出匿名汇总报告，或直接从任意连接行为**当前配置**新建/编辑本地规则。连接、规则和日志的搜索条件在切换页面时独立保留。
+- **概览与网络检测：** 通过**概览**顶部布局按钮（或「设置 → 外观 → 概览卡片与侧栏顺序」）一键显示 **公网 IP**（国旗、IP、地理位置与 ASN/运营商）、**常用站点测速** 与 **系统信息** 卡片，或在 **网络检测** 页面按需运行站点延迟与流媒体/AI 解锁检测。
+- **菜单栏与托盘：** 状态栏图标随代理模式变色，支持菜单栏单行实时网速显示、分色节点延迟列表、快捷切换模式/配置与一键开关系统代理及 TUN。
+- **多语言与主题：** 内置 13 种界面语言（含完整阿拉伯语/波斯语 RTL 排版）和 9 套精选配色主题，支持浅色、深色与跟随系统外观。
+- **关于与更新：** 点击侧栏底部的 JetClash 图标即可查看应用与内核版本、阅读更新日志并检查应用与内核更新。
+
+### 本地访问与系统权限
+
+- **[端口转发](docs/port-forwarding.md)：** 在「设置 → 网络与代理 → 端口转发」中添加 TCP 或 UDP 转发至指定主机和端口。新增和恢复的条目默认暂停。启用前请核对目标：仅监听 `127.0.0.1`，本机任意进程均可访问。固定节点转发时请确认 [UDP 传输兼容性](docs/port-forwarding.md#choosing-a-udp-proxy)；[macOS 上的 UDP 转发](docs/port-forwarding.md#udp-on-macos) 需要支持的 TCP 传输节点或直连原生 IPv6 地址。
+- **备份：** 本地和 WebDAV 备份均会自动剔除控制器密钥，恢复时保留本机现有密钥。备份文件仍包含订阅链接、节点凭据和原始 YAML，请妥善保管。
+- **访问控制：** 控制器密钥用于验证 Mihomo API 请求，不会限制本机对代理端口或转发端口的访问。
+- **系统代理与 TUN：** 以普通用户身份运行 JetClash。系统代理开关无需反复弹窗授权；开启 TUN 时，首次由管理员授权安装隔离的 JetClash 服务，后续即可在**概览**、托盘或快捷键中一键启停。macOS 和 Windows 开启 TUN 期间，服务会以系统权限运行内置 Mihomo 核心，停止内核即自动结束接管。
+  - 在「设置 → 网络与代理 → JetClash TUN 服务」点击「检查」，可按需安装、修复或卸载服务。服务授权长期有效直至主动撤销，重启内核时 TUN 默认保持关闭。
+  - **TUN 状态未知：** 在概览或托盘中选择「重试清理 TUN」，确认恢复后再启动内核回到普通代理模式。
+  - **配置兼容：** 仅使用可信配置。文件或 HTTPS 代理集请先在普通代理模式下刷新缓存；编译 TUN 配置时会自动过滤无害的第三方客户端元数据字段并校验节点。
+  - **macOS 13 及以上：** 将应用移至 `/Applications/JetClash.app`。默认安装包采用本地签名（未经过 Apple 公证），首次打开前请核对来源和 `SHA256SUMS.txt`，在「隐私与安全性」中放行；安装服务时按提示授权并在「登录项」允许后台运行。替换应用版本后请运行「修复服务」。
+  - **Windows x64：** 将完整校验后的安装包放入受保护的 `%ProgramFiles%\JetClash` 目录，并通过 UAC 授权服务。卸载应用前请先卸载服务。
+  - **Linux x86_64：** 使用 `JetClash-linux-amd64.deb` 系统包可获得基于 `systemd` + `polkit` 的 TUN 支持（便携 ZIP 版支持普通代理模式）。
+  - **验证范围：** 详见[平台实现与验收说明](PORTING.md#desktop-and-system-integration)及[TUN 验收清单](packaging/TUN.md)。
+
+## 从源码构建
+
+请在目标系统和架构上准备 Rust 1.100+、Python 3.11+ 和[原生构建依赖](.github/workflows/ci.yml)。以下命令均在仓库根目录运行。
+
+**仅 macOS：** 使用与本机架构一致的 Python 和 Rust，并准备 Xcode 的 Metal 工具。打包直接使用仓库中的 JetClash 图标。测试或构建前，先运行 `python3 scripts/ci-native.py mac-headers`，获取依赖并在 Cargo 缓存中为 GPUI 着色器头文件创建符号链接。
+
+**所有平台**（Windows 可将 `python3` 替换为 `py -3`）：
+
+```sh
+python3 scripts/prepare-engines.py
+python3 scripts/prepare-engines.py --verify
+cargo test --locked --all-features
+python3 scripts/package-jetclash.py
+python3 scripts/verify-package.py
+```
+
+准备脚本会下载锁定校验的文件。打包结果写入 `dist/`。在 macOS 上，校验后运行 `python3 scripts/package-dmg.py` 即可生成 DMG。详见[内核准备](engines/README.md)和[打包说明](packaging/README.md)。
+
+## 许可与数据来源
+
+JetClash 采用 [GPL-3.0-only](LICENSE) 许可。Mihomo 源码获取方式和再分发条款见[第三方声明](packaging/NOTICES.md)。
+
+- **GeoIP：** [IP Geolocation by DB-IP](https://db-ip.com)，Country Lite（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。[v2fly/geoip 202612050636](https://github.com/v2fly/geoip/releases/tag/202612050636) 添加了 PRIVATE 和 TEST 地址段。JetClash 将 `geoip.dat` 转换为 `Country.mmdb`。随包分发的两个文件均采用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 许可。
+- **GeoSite：** `geosite.dat` 原样取自 [MetaCubeX/meta-rules-dat，2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8)。生成器采用 GPLv3 许可，各数据源可能另有条款。

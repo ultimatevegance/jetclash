@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="tr" dir="ltr" data-root="../" data-publication="release">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetClash — Trafiğinize siz yön verin.</title>
+<meta name="description" content="Rust ve GPUI ile geliştirilmiş yerel bir masaüstü proxy istemcisi. Tarayıcı motoru yükü olmadan proxy değiştirin, kural listelerini karşılaştırın ve canlı rotaları inceleyin.">
+<meta property="og:title" content="JetClash — Trafiğinize siz yön verin.">
+<meta property="og:description" content="Rust ve GPUI ile geliştirilmiş yerel bir masaüstü proxy istemcisi. Tarayıcı motoru yükü olmadan proxy değiştirin, kural listelerini karşılaştırın ve canlı rotaları inceleyin.">
+<meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
+<meta property="og:url" content="https://ultimatevegance.github.io/jetclash/tr/">
+<link rel="canonical" href="https://ultimatevegance.github.io/jetclash/tr/">
+<link rel="alternate" hreflang="x-default" href="https://ultimatevegance.github.io/jetclash/">
+<link rel="alternate" hreflang="en" href="https://ultimatevegance.github.io/jetclash/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://ultimatevegance.github.io/jetclash/zh-CN/">
+<link rel="alternate" hreflang="zh-TW" href="https://ultimatevegance.github.io/jetclash/zh-TW/">
+<link rel="alternate" hreflang="ja" href="https://ultimatevegance.github.io/jetclash/ja/">
+<link rel="alternate" hreflang="ko" href="https://ultimatevegance.github.io/jetclash/ko/">
+<link rel="alternate" hreflang="de" href="https://ultimatevegance.github.io/jetclash/de/">
+<link rel="alternate" hreflang="es" href="https://ultimatevegance.github.io/jetclash/es/">
+<link rel="alternate" hreflang="ru" href="https://ultimatevegance.github.io/jetclash/ru/">
+<link rel="alternate" hreflang="id" href="https://ultimatevegance.github.io/jetclash/id/">
+<link rel="alternate" hreflang="tr" href="https://ultimatevegance.github.io/jetclash/tr/">
+<link rel="alternate" hreflang="ar" href="https://ultimatevegance.github.io/jetclash/ar/">
+<link rel="alternate" hreflang="fa" href="https://ultimatevegance.github.io/jetclash/fa/">
+<link rel="alternate" hreflang="tt" href="https://ultimatevegance.github.io/jetclash/tt/">
+<link rel="icon" href="../assets/jetclash.png">
+<script src="../assets/preferences.js"></script>
+<link rel="stylesheet" href="../assets/site.css">
+<noscript><style>.tools,.switch,.frame svg,.show-impact{display:none}.frame{pointer-events:none}.fallback{justify-content:center;flex-wrap:wrap;gap:0 18px;padding:20px}</style></noscript>
+<script defer src="../assets/site.js"></script>
+</head>
+<body id="top">
+<header>
+  <a class="brand" href="#top"><img src="../assets/jetclash.png" width="36" height="36" alt="">JetClash</a>
+  <nav><a href="#features">Özellikler</a><a href="#download">İndir</a><a href="#help">Yardım</a><a href="https://github.com/ultimatevegance/jetclash">GitHub ↗</a></nav>
+  <div class="tools">
+    <label class="language">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+      <span dir="auto"></span>
+      <select id="language" aria-label="Dil"><option lang="en" dir="auto" value="en">English</option><option lang="zh-CN" dir="auto" value="zh-CN">简体中文</option><option lang="zh-TW" dir="auto" value="zh-TW">繁體中文</option><option lang="ja" dir="auto" value="ja">日本語</option><option lang="ko" dir="auto" value="ko">한국어</option><option lang="de" dir="auto" value="de">Deutsch</option><option lang="es" dir="auto" value="es">Español</option><option lang="ru" dir="auto" value="ru">Русский</option><option lang="id" dir="auto" value="id">Bahasa Indonesia</option><option lang="tr" dir="auto" value="tr" selected>Türkçe</option><option lang="ar" dir="auto" value="ar">العربية</option><option lang="fa" dir="auto" value="fa">فارسی</option><option lang="tt" dir="auto" value="tt">Татарча</option></select>
+    </label>
+    <label class="theme">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <g class="system"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4 0v-4"/></g>
+        <g class="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+        <path class="dark" d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/>
+      </svg>
+      <select id="theme" aria-label="Görünüm"><option value="system">Sistem</option><option value="light">Açık</option><option value="dark">Koyu</option></select>
+    </label>
+  </div>
+</header>
+<main>
+  <noscript><nav class="fallback" aria-label="Dil"><a lang="en" dir="auto" href="../en/">English</a> <a lang="zh-CN" dir="auto" href="../zh-CN/">简体中文</a> <a lang="zh-TW" dir="auto" href="../zh-TW/">繁體中文</a> <a lang="ja" dir="auto" href="../ja/">日本語</a> <a lang="ko" dir="auto" href="../ko/">한국어</a> <a lang="de" dir="auto" href="../de/">Deutsch</a> <a lang="es" dir="auto" href="../es/">Español</a> <a lang="ru" dir="auto" href="../ru/">Русский</a> <a lang="id" dir="auto" href="../id/">Bahasa Indonesia</a> <a lang="tr" dir="auto" href="../tr/">Türkçe</a> <a lang="ar" dir="auto" href="../ar/">العربية</a> <a lang="fa" dir="auto" href="../fa/">فارسی</a> <a lang="tt" dir="auto" href="../tt/">Татарча</a></nav></noscript>
+  <div class="hero">
+    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.2" dir="ltr">JetClash v1.0.2 <span>→</span></a>
+    <h1>Trafiğinize siz yön verin.</h1>
+    <p>Rust ve GPUI ile geliştirilmiş yerel bir masaüstü proxy istemcisi. Tarayıcı motoru yükü olmadan proxy değiştirin, kural listelerini karşılaştırın ve canlı rotaları inceleyin.</p>
+    <div class="actions">
+      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-arm64.dmg">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
+        <span>macOS için indir<small dir="ltr">Apple Silicon · DMG</small></span>
+      </a>
+      <a class="more" href="#download">Tüm indirmeler ↓</a>
+    </div>
+  </div>
+  <div class="preview">
+    <div class="switch">
+      <button data-shot="home" data-caption="Canlı yükleme ve indirme grafikleri, sistem proxy’si ve TUN anahtarları, hızlı grup seçimi ve etkin profil durumu." aria-pressed="true">Genel bakış</button>
+      <button data-shot="profiles" data-caption="Abonelikleri, düğüm URI listelerini ve yerel YAML dosyalarını üç kademeli kota renkleri, zamanlanmış yenileme ve geliştirmelerle yönetin." aria-pressed="false">Profiller</button>
+      <button data-shot="proxies" data-caption="Açılır kapanır grup kartları veya bölünmüş görünümle eşzamanlı gecikme testi, zaman aşımında otomatik yeniden deneme, favoriler ve arama." aria-pressed="false">Proxy’ler</button>
+      <button data-shot="connections" data-caption="Her bağlantı için eşleşen kuralı, tam proxy zincirini ve canlı trafiği inceleyin veya doğrudan satırdan yerel kural oluşturun." aria-pressed="false">Bağlantılar</button>
+      <button data-shot="impact" data-caption="Bir kural listesini uygulamadan önce hangi etkin hedeflerin eklenip çıkarılacağını görün, ardından yeni bağlantılarla rotayı doğrulayın." aria-pressed="false">Kural değişiklikleri</button>
+    </div>
+    <button disabled class="frame" aria-label="Ekran görüntüsünü büyüt" aria-haspopup="dialog">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="../assets/shots/home-dark-en.webp">
+        <img src="../assets/shots/home-light-en.webp" alt="JetClash · Genel bakış" width="2384" height="1542" fetchpriority="high">
+      </picture>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+    </button>
+    <p class="shot-caption">Canlı yükleme ve indirme grafikleri, sistem proxy’si ve TUN anahtarları, hızlı grup seçimi ve etkin profil durumu.</p>
+    <dialog aria-label="Ekran görüntüsünü büyüt">
+      <form method="dialog"><button aria-label="Kapat">×</button></form>
+      <div tabindex="0"><picture><img alt=""></picture></div>
+    </dialog>
+    <div class="stack">
+      <span class="pill" dir="ltr">Rust <i>·</i> GPUI <i>·</i> Mihomo</span>
+      <span class="pill" dir="ltr">macOS · Windows · Linux</span>
+      <span class="pill">13 dil · 9 tema · Açık kaynak</span>
+    </div>
+  </div>
+  <section id="features">
+    <div class="section-head">
+      <h2>Günlük hız ve tam kontrol için üretildi</h2>
+      <p>Tarayıcı kabuğu olmadan yerel GPU işleme, net yönlendirme incelemesi ve güvenli sistem entegrasyonu bir arada.</p>
+    </div>
+    <div class="feature-grid">
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8Z"/></svg></div>
+        <h3>Yerel Rust ve GPUI</h3>
+        <p>Doğrudan GPU üzerinde işlenir; anında açılış, düşük bellek kullanımı ve binlerce bağlantı ile kural arasında akıcı kaydırma sunar.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3v12m0 0a3 3 0 1 0 3 3m-3-3a3 3 0 0 1 3-3h6a3 3 0 0 0 3-3V6m0 0a3 3 0 1 0-3-3m3 3a3 3 0 0 1-3-3"/></svg></div>
+        <h3>Katlanabilir proxy’ler ve akıllı test</h3>
+        <p>Grupları açılır kartlarda veya bölünmüş görünümde gezin, gecikme veya ada göre sıralayın, sık düğümleri yıldızlayın ve zaman aşımlarını otomatik yenileyin.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg></div>
+        <h3>Profiller, kota renkleri ve geliştirmeler</h3>
+        <p>Üç renkli kullanım çubukları kalan kotayı bir bakışta gösterir; zamanlanmış güncelleme, profil bazlı DNS ve YAML/JS dönüştürmeleri içerir.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6l-8-3Zm-2.5 9.2 1.8 1.8 3.7-4"/></svg></div>
+        <h3>Sistem proxy’si ve yetkili TUN</h3>
+        <p>Tekrarlanan izin pencereleri olmadan sistem proxy’sini açıp kapatın ya da izole TUN hizmetini tek seferde onaylayıp güvenli kurtarmayla tüm trafiği yönlendirin.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg></div>
+        <h3>Menü çubuğu durumu ve tanılama</h3>
+        <p>Moda göre renklenen simge, tek satır canlı hız ve renkli gecikme değerlerinin yanında genel IP, site gecikmesi ve medya erişim kontrolleri.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
+        <h3>Port yönlendirme, yedekleme ve temalar</h3>
+        <p>Yerel TCP/UDP yönlendirmelerini belirli düğümlere sabitleyin, gizli anahtar içermeyen yerel veya WebDAV yedekleri alın ve 13 dil ile 9 tema arasından seçin.</p>
+      </article>
+    </div>
+  </section>
+  <section id="rule-changes">
+    <div>
+      <h2>Kural listesi güncellendiğinde ne değişir?</h2>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.2/docs/rule-library.md">Kural kitaplığı kılavuzu ↗</a>
+    </div>
+    <div>
+      <ol>
+        <li>GitHub’daki bir kural listesini güncellemeden önce etkin bağlantıların hedeflerinden hangilerinin listeye ekleneceğini veya listeden çıkarılacağını görün. Önceki kurallar hâlâ öncelikli olabilir.</li>
+        <li>Güncellemeyi uyguladıktan sonra yeni bir bağlantı açın. Eşleşen kuralı ve rotadaki her proxy’yi karşılaştırın, değişikliği geri alın veya yalnızca sayıları paylaşın.</li>
+      </ol>
+      <button class="show-impact" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg>
+        Kural değişiklikleri <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </section>
+  <section id="download">
+    <div><h2>İndirmeler</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a></div>
+    <div>
+      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-arm64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>macOS <span>Intel</span></strong><a aria-label="macOS Intel DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-x86_64.dmg">DMG</a><a aria-label="macOS Intel ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-macos-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">Visual C++ v14 (x64) çalışma zamanı gerekir</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-windows-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">glibc 2.38 veya üzeri gerekir</small></strong><a aria-label="Linux amd64 DEB" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-linux-amd64.deb">DEB</a><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-linux-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Mihomo · GeoData <span>GPL-3.0 · CC BY-SA 4.0</span><small dir="ltr">JetClash-engine-sources.tar.gz</small></strong><a aria-label="JetClash-engine-sources.tar.gz" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.2/JetClash-engine-sources.tar.gz">tar.gz</a></div>
+      <p>Intel işlemcili Mac, Windows ve Linux sürümleri için x86-64-v2 destekli işlemci gerekir.</p><p>macOS uygulaması ad hoc imzalıdır ve Apple’ın noter onayından geçmemiştir.</p>
+    </div>
+  </section>
+  <section id="help">
+    <h2>Yardım</h2>
+    <div>
+      <details open><summary>Nasıl başlarım?</summary><p>Güvenilir bir profil veya abonelik içe aktarın, gerekirse çekirdeği başlatın ve bir proxy seçin. Genel bakış’ın altındaki adresi uygulamanızın HTTP veya SOCKS5 proxy ayarlarına kopyalayın ya da uygulama destekliyorsa sistem proxy’sini açın. Linux’ta sistem proxy’si GNOME (D-Bus oturumu, dconf ve GIO destekli sistem Python’u) ile KDE Plasma’yı (D-Bus oturumu ve kreadconfig/kwriteconfig) destekler.</p></details>
+      <details><summary>Abonelik dahil mi?</summary><p>JetClash kendi profillerinizi yönetir. Abonelik veya proxy sunucusu sağlamaz.</p></details>
+      <details><summary>Sistem proxy’si ile TUN arasındaki fark nedir?</summary><p>Sistem proxy’sini yalnızca sistem ayarlarına uyan uygulamalar kullanır. TUN, izole bir sistem hizmeti üzerinden sanal ağ arayüzüyle trafiği yönlendirir ve macOS, Windows ve Linux’ta tek seferlik yönetici onayı gerektirir.</p></details>
+      <details><summary>Her profil için neleri ayarlayabilirim?</summary><p>Her profil için proxy seçimlerini, DNS geçersiz kılmalarını, kural kitaplığı anlık görüntülerini ve birleştirme veya betik geliştirmelerini ayrı saklayabilirsiniz.</p></details>
+      <details><summary>Bu site ne saklar?</summary><p>Dil ve görünüm tercihleriniz yalnızca bu tarayıcıda saklanır. Site izleme veya analiz araçları kullanmaz.</p></details>
+    </div>
+  </section>
+</main>
+<footer>
+  <a href="#top" dir="ltr">JetClash ↑</a>
+  <div class="footer-links" dir="ltr">
+    <a href="https://github.com/ultimatevegance/jetclash/releases">Releases ↗</a>
+    <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.2/LICENSE">GPL-3.0 ↗</a>
+    <a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a>
+  </div>
+</footer>
+</body>
+</html>

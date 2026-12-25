@@ -1,0 +1,11 @@
+[package]
+name = "jetclash-i18n"
+version = "1.0.2"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
