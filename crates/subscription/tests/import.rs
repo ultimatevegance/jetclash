@@ -572,4 +572,18 @@ fn fallback_ua_and_resilient_headers() {
     };
     assert!(fetch(&format!("http://127.0.0.1:{port3}/sub"), &custom).is_err());
     assert_eq!(reqs3.join().unwrap().len(), 1);
+
+    // Broken YAML on 200 OK (non-HTML) fails immediately without extra UA retries.
+    let (port4, reqs4) = serve(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/yaml\r\nConnection: close\r\n\r\nproxies: ["
+            .to_vec(),
+    ]);
+    assert!(
+        fetch(
+            &format!("http://127.0.0.1:{port4}/sub"),
+            &Options::default()
+        )
+        .is_err()
+    );
+    assert_eq!(reqs4.join().unwrap().len(), 1);
 }

@@ -502,6 +502,22 @@ enum FetchOutcome {
     Final(anyhow::Error),
 }
 
+fn looks_like_html(headers: &HeaderMap, text: &str) -> bool {
+    if headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"))
+    {
+        return true;
+    }
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    head.get(..15)
+        .is_some_and(|s| s.eq_ignore_ascii_case("<!doctype html>"))
+        || head
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("<html"))
+}
+
 fn fetch_and_parse(
     current: Url,
     name: Option<String>,
@@ -532,11 +548,17 @@ fn fetch_and_parse(
     let name = name.or_else(|| profile_name(h, &final_url));
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) => text,
-        Err(_) => return FetchOutcome::Retryable(anyhow!("subscription is not UTF-8")),
+        Err(_) => return FetchOutcome::Final(anyhow!("subscription is not UTF-8")),
     };
     let yaml = match normalize(text) {
         Ok(yaml) => yaml,
-        Err(err) => return FetchOutcome::Retryable(err),
+        Err(err) => {
+            return if looks_like_html(h, text) {
+                FetchOutcome::Retryable(err)
+            } else {
+                FetchOutcome::Final(err)
+            };
+        }
     };
     FetchOutcome::Ok(Downloaded {
         yaml,
