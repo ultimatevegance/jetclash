@@ -670,6 +670,47 @@ fn level_name(level: Level) -> &'static str {
     }
 }
 
+fn build_diagnostics_bytes(
+    root: &std::path::Path,
+    summary: String,
+    view_logs: String,
+) -> std::io::Result<Vec<u8>> {
+    const MAX_DISK_LOG_BYTES: usize = 16 * 1024 * 1024;
+    let mut entries = Vec::new();
+    entries.push(("summary.txt".to_owned(), summary.into_bytes()));
+    if !view_logs.is_empty() {
+        entries.push(("current-view.log".to_owned(), view_logs.into_bytes()));
+    }
+    entries.extend(jetclash::runtime::log::collect_recent_logs(
+        root,
+        MAX_DISK_LOG_BYTES,
+    ));
+    jetclash_backup::encode_bundle(&entries).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "diagnostics encode failed")
+    })
+}
+
+fn build_and_write_diagnostics(
+    root: &std::path::Path,
+    summary: String,
+    view_logs: String,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let bytes = build_diagnostics_bytes(root, summary, view_logs)?;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(&bytes)?;
+    file.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 impl JetClash {
     fn log_text(&self) -> String {
         use std::fmt::Write;
@@ -688,6 +729,150 @@ impl JetClash {
             }
         }
         text
+    }
+
+    fn all_log_text(&self) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for r in &self.logs {
+            let _ = writeln!(
+                text,
+                "{} [{:?}] {}",
+                timestamp(r.time, "%Y-%m-%d %H:%M:%S %z"),
+                r.level,
+                r.message
+            );
+        }
+        text
+    }
+
+    fn diagnostics_summary(&self) -> String {
+        use std::fmt::Write;
+        let net = &self.state.network;
+        let pref = &self.state.preferences;
+        let active_kind = if self.state.active().source.is_some() {
+            "subscription"
+        } else {
+            "local"
+        };
+        let core_selected = self
+            .core_version
+            .as_ref()
+            .map_or("unavailable", |s| s.current.as_str());
+        let tun_state = if tun::unknown(&self.core) {
+            "unknown"
+        } else if tun::active(&self.core) {
+            "active"
+        } else {
+            "inactive"
+        };
+        let tun_service = self
+            .tun_service
+            .status
+            .map_or_else(|| "unchecked".to_owned(), |s| format!("{s:?}"));
+        let mut out = String::new();
+        let _ = writeln!(out, "JetClash Diagnostics Report");
+        let _ = writeln!(
+            out,
+            "Generated: {}",
+            timestamp(jetclash::data::now(), "%Y-%m-%d %H:%M:%S %z")
+        );
+        let _ = writeln!(out, "App version: v{}", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(
+            out,
+            "Platform: {} {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let _ = writeln!(out, "Core running: {}", self.core.running);
+        let _ = writeln!(
+            out,
+            "Core version: running={} selected={} bundled={}",
+            if self.core.version.is_empty() {
+                "none"
+            } else {
+                self.core.version.as_str()
+            },
+            core_selected,
+            update::BUNDLED
+        );
+        let _ = writeln!(
+            out,
+            "Controller available: {}",
+            self.core.running && !self.core.control_unavailable
+        );
+        let _ = writeln!(
+            out,
+            "Local proxy active: {}",
+            self.core.usable_port().is_some()
+        );
+        let _ = writeln!(out, "Proxy mode: {:?}", net.mode);
+        let _ = writeln!(out, "Allow LAN: {}", net.allow_lan);
+        let _ = writeln!(
+            out,
+            "System proxy: active={} pac={} recovery_needed={}",
+            self.core.system, net.pac, self.core.recovery
+        );
+        let _ = writeln!(
+            out,
+            "TUN: state={} stack={} service={}",
+            tun_state, net.tun_stack, tun_service
+        );
+        let _ = writeln!(
+            out,
+            "Profiles: count={} active_kind={}",
+            self.state.profiles.len(),
+            active_kind
+        );
+        let _ = writeln!(
+            out,
+            "Log policy: retention_days={} max_mib={} max_files={} app_level={} core_level={}",
+            pref.log_retention,
+            pref.log_max_mib,
+            pref.log_max_files,
+            pref.log_app_level.key(),
+            net.log_level
+        );
+        let _ = writeln!(out, "In-memory log entries: {}", self.logs.len());
+        out
+    }
+
+    pub(super) fn export_diagnostics(&self, cx: &mut Context<Self>) {
+        let directory = directories::UserDirs::new()
+            .map(|dirs| dirs.download_dir().unwrap_or(dirs.home_dir()).to_owned())
+            .unwrap_or_default();
+        let suggested = format!(
+            "JetClash-diagnostics-{}.zip",
+            timestamp(jetclash::data::now(), "%Y%m%d-%H%M%S")
+        );
+        let path = cx.prompt_for_new_path(&directory, Some(&suggested));
+        let summary = self.diagnostics_summary();
+        let view_logs = self.all_log_text();
+        let root = self.root.clone();
+        cx.spawn(async move |view, cx| {
+            let result = match path.await {
+                Ok(Ok(None)) => return,
+                Ok(Ok(Some(path))) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            build_and_write_diagnostics(&root, summary, view_logs, &path)
+                        })
+                        .await
+                }
+                _ => Err(std::io::ErrorKind::Other.into()),
+            };
+            let _ = view.update(cx, |app, cx| {
+                let message = match &result {
+                    Ok(()) => t("Diagnostics exported"),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        t("File exists. Choose a new name.")
+                    }
+                    Err(_) => t("Export failed. Check folder permissions."),
+                };
+                app.notify(message.into(), result.is_err(), cx);
+            });
+        })
+        .detach();
     }
 
     fn save_log_view(&self, cx: &mut Context<Self>) {
@@ -802,6 +987,24 @@ impl JetClash {
                     action("export-logs", t("Export"), Some(Icon::Export), false, p)
                         .on_click(cx.listener(|app, _, _, cx| app.save_log_view(cx))),
                 )
+            })
+            .child(if width > 820. {
+                action(
+                    "export-diagnostics",
+                    t("Export diagnostics"),
+                    Some(Icon::Archive),
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|app, _, _, cx| app.export_diagnostics(cx)))
+            } else {
+                tool(
+                    "export-diagnostics",
+                    t("Export diagnostics"),
+                    Icon::Archive,
+                    p,
+                )
+                .on_click(cx.listener(|app, _, _, cx| app.export_diagnostics(cx)))
             })
             .when(total > 0, |s| {
                 s.child(
@@ -2103,5 +2306,33 @@ mod tests {
             super::matching_rules_with_meta(&rules, &regex.compile("["), true).len,
             0
         );
+    }
+
+    #[test]
+    fn diagnostics_bundle_writes_zip_with_summary_and_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = jetclash::runtime::log::Journal::new(dir.path());
+        let prefs = jetclash::data::Preferences::default();
+        let rows = [jetclash::runtime::log::Record::new(
+            jetclash::runtime::log::Level::Info,
+            "diagnostics probe line",
+        )];
+        journal.write(&rows, &prefs).unwrap();
+
+        let out = dir.path().join("JetClash-diagnostics.zip");
+        super::build_and_write_diagnostics(
+            dir.path(),
+            "JetClash Diagnostics Report\n".into(),
+            "12:00:00 [Info] live line\n".into(),
+            &out,
+        )
+        .unwrap();
+        let data = std::fs::read(&out).unwrap();
+        assert!(data.starts_with(b"PK\x03\x04"));
+        // Refuses to clobber an existing archive.
+        let err =
+            super::build_and_write_diagnostics(dir.path(), "again".into(), String::new(), &out)
+                .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
     }
 }

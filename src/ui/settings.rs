@@ -545,6 +545,12 @@ impl JetClash {
                     setting!("keys", Keyboard, t("Window shortcuts"), "");
                     setting!("system-info", Info, t("System information"), "");
                     setting!("log-folder", Log, t("Show log folder"), "");
+                    setting!(
+                        "export-diagnostics",
+                        Archive,
+                        t("Export diagnostics"),
+                        "ZIP"
+                    );
                     setting!("data-folder", Folder, t("Show data folder"), "");
                 }
                 Section::Data => {
@@ -815,6 +821,7 @@ impl JetClash {
             }
             "data-folder" => cx.reveal_path(&self.root),
             "log-folder" => cx.reveal_path(&self.root.join("logs")),
+            "export-diagnostics" => self.export_diagnostics(cx),
             "copy-env" => self.copy_env(cx),
             #[cfg(windows)]
             "uwp" => self.open_uwp(w, cx),

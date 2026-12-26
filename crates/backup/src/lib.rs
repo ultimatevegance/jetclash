@@ -8,6 +8,7 @@ mod dav;
 mod local;
 mod verge;
 
+pub use archive::{encode_bundle, gunzip_bounded, gunzip_prefix, gzip_file};
 pub use credentials::{forget_password, load_password, save_password};
 pub use verge::{VergeData, read_verge};
 
