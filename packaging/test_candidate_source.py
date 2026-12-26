@@ -19,7 +19,7 @@ REVIEW = runpy.run_path(str(ROOT / "scripts/review-candidate.py"))
 R = REVIEW["R"]
 SHA = "a" * 40
 RUN, ARTIFACT = "12345", "67890"
-TAG = "v1.0.2"
+TAG = "v1.0.3"
 BRANCH = "feat/authorized-tun"
 
 

@@ -72,16 +72,25 @@ impl Import {
         let Some((scheme, _)) = link.split_once("://") else {
             return local(name, &text);
         };
+        let scheme_lower = scheme.to_ascii_lowercase();
         if link.contains(['\r', '\n'])
             || !matches!(
-                scheme.to_ascii_lowercase().as_str(),
-                "jetclash" | "clash" | "clash-verge" | "https" | "http"
+                scheme_lower.as_str(),
+                "jetclash"
+                    | "clash"
+                    | "clash-verge"
+                    | "clashmeta"
+                    | "mihomo"
+                    | "flclash"
+                    | "sub"
+                    | "https"
+                    | "http"
             )
         {
             return local(name, &text);
         }
         // A proxy URI with userinfo is a node, never a subscription request.
-        if matches!(scheme, "http" | "https") && web_url(link).is_err() {
+        if matches!(scheme_lower.as_str(), "http" | "https") && web_url(link).is_err() {
             return local(name, &text);
         }
         let (url, hint) = parse_link(link)?;
@@ -186,7 +195,7 @@ pub(crate) fn download_cancellable(
     let options = Options {
         user_agent: {
             let ua = source.user_agent.trim();
-            if ua.is_empty() || matches!(ua, "JetClash/1.0.0" | "JetClash/1.0.1") {
+            if ua.is_empty() || matches!(ua, "JetClash/1.0.0" | "JetClash/1.0.1" | "clash.meta") {
                 Options::default().user_agent
             } else {
                 ua.to_owned()

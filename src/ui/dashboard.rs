@@ -995,7 +995,7 @@ impl JetClash {
                     .hover(move |s| s.bg(p.soft))
                     .child(dot(color, 7.))
                     .child(text(label, 12., p.dim).truncate())
-                    .when(running && width > 710., |s| {
+                    .when(running && width > 820., |s| {
                         s.child(
                             text(format!("Mihomo {}", core.version), 12., p.muted)
                                 .whitespace_nowrap(),
@@ -1019,20 +1019,123 @@ impl JetClash {
                 }),
             );
         }
-        strip = strip
-            .child(
-                tool(
-                    "toggle-core",
-                    power,
-                    if busy { Icon::Clock } else { Icon::Power },
-                    p,
-                )
-                .size(px(28.))
-                .when(!busy, |s| {
-                    s.on_click(cx.listener(|app, _, w, cx| app.setting("run", w, cx)))
-                }),
+        strip = strip.child(
+            tool(
+                "toggle-core",
+                power,
+                if busy { Icon::Clock } else { Icon::Power },
+                p,
             )
-            .child(spacer());
+            .size(px(28.))
+            .when(!busy, |s| {
+                s.on_click(cx.listener(|app, _, w, cx| app.setting("run", w, cx)))
+            }),
+        );
+        let status_pill = |id: &'static str,
+                           text_label: &'static str,
+                           hint: &'static str,
+                           dot_color: Rgba,
+                           fg: Rgba,
+                           bg: Rgba| {
+            p.hit(id, hint)
+                .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                .h(px(24.))
+                .px(px(9.))
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded(px(p.radius.pill))
+                .bg(bg)
+                .child(dot(dot_color, 6.))
+                .child(
+                    text(text_label, 11.5, fg)
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap(),
+                )
+        };
+        if running && core.usable_port().is_some() {
+            let show_inactive = width > 660.;
+            let sys_on = core.system;
+            let sys_label = if self.state.network.pac {
+                "PAC"
+            } else {
+                t("System proxy")
+            };
+            let tun_on = tun::active(core);
+            let tun_bad = tun::unknown(core);
+            let show_sys = core.recovery || sys_on || show_inactive;
+            let show_tun = tun_on || tun_bad || (tun::MANAGED && show_inactive);
+            if show_sys || show_tun {
+                strip = strip.child(div().h(px(13.)).w(px(1.)).flex_shrink_0().bg(p.line));
+            }
+            if core.recovery {
+                strip = strip.child(
+                    status_pill(
+                        "status-sysproxy",
+                        t("Restore system proxy"),
+                        t("Proxy recovery needed"),
+                        p.amber,
+                        p.amber,
+                        p.amber.alpha(0.14),
+                    )
+                    .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                    .when(!busy, |s| {
+                        s.hover(move |s| s.bg(p.amber.alpha(0.22)))
+                            .on_click(cx.listener(|app, _, w, cx| app.setting("recover", w, cx)))
+                    }),
+                );
+            } else if show_sys {
+                strip = strip.child(
+                    status_pill(
+                        "status-sysproxy",
+                        sys_label,
+                        t("System proxy"),
+                        if sys_on { p.green } else { p.muted },
+                        if sys_on { p.green } else { p.muted },
+                        if sys_on { p.green.alpha(0.14) } else { p.soft },
+                    )
+                    .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                    .when(!busy, |s| {
+                        s.hover(move |s| s.bg(if sys_on { p.green.alpha(0.22) } else { p.hover }))
+                            .on_click(cx.listener(|app, _, w, cx| app.setting("system", w, cx)))
+                    }),
+                );
+            }
+            if tun_bad {
+                strip = strip.child(
+                    status_pill(
+                        "status-tun",
+                        "TUN ?",
+                        tun::retry_label(),
+                        p.amber,
+                        p.amber,
+                        p.amber.alpha(0.14),
+                    )
+                    .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                    .when(!busy, |s| {
+                        s.hover(move |s| s.bg(p.amber.alpha(0.22)))
+                            .on_click(cx.listener(|app, _, w, cx| app.retry_tun_cleanup(w, cx)))
+                    }),
+                );
+            } else if show_tun {
+                strip = strip.child(
+                    status_pill(
+                        "status-tun",
+                        "TUN",
+                        t("TUN mode"),
+                        if tun_on { p.green } else { p.muted },
+                        if tun_on { p.green } else { p.muted },
+                        if tun_on { p.green.alpha(0.14) } else { p.soft },
+                    )
+                    .when(busy, |s| s.opacity(0.6).tab_stop(false).cursor_default())
+                    .when(!busy, |s| {
+                        s.hover(move |s| s.bg(if tun_on { p.green.alpha(0.22) } else { p.hover }))
+                            .on_click(cx.listener(|app, _, w, cx| app.toggle_tun(w, cx)))
+                    }),
+                );
+            }
+        }
+        strip = strip.child(spacer());
         if !running {
             return strip.child(
                 action("start-core", power, Some(Icon::Play), true, p)
@@ -1050,30 +1153,13 @@ impl JetClash {
             return strip;
         };
         let address = format!("127.0.0.1:{port}");
-        if self.page == Watch::Home && width > 650. {
+        if self.page == Watch::Home && width > 740. {
             strip = strip
                 .child(icon(Icon::Clock, 15., p.muted))
                 .child(
                     text(clock(now().saturating_sub(core.since)), 12., p.dim).whitespace_nowrap(),
                 )
                 .child(div().h(px(13.)).w(px(1.)).mx(px(4.)).bg(p.line));
-        } else if self.page != Watch::Home {
-            if core.system {
-                strip = strip.child(badge(
-                    if self.state.network.pac {
-                        "PAC"
-                    } else {
-                        t("System proxy")
-                    },
-                    p.green,
-                    p,
-                ));
-            }
-            if tun::active(core) {
-                strip = strip.child(badge("TUN", p.green, p));
-            } else if tun::unknown(core) {
-                strip = strip.child(badge("TUN ?", p.amber, p));
-            }
         }
         strip
             .child(

@@ -34,11 +34,12 @@ impl std::fmt::Display for TransferError {
 impl std::error::Error for TransferError {}
 
 const MAX_REDIRECTS: usize = 10;
-/// Default subscription client header accepted by standard Clash / Mihomo
-/// subscription endpoints without exposing hardcoded version strings.
-pub const DEFAULT_USER_AGENT: &str = "clash.meta";
-const FALLBACK_USER_AGENT: &str = "mihomo";
-const REDIRECT_USER_AGENT: &str = "clash.meta";
+/// Default subscription client header accepted by Clash / Mihomo endpoints,
+/// including panels that enforce a modern semver major version without
+/// pinning a specific Mihomo release tag.
+pub const DEFAULT_USER_AGENT: &str = "clash.meta/2.0";
+const FALLBACK_USER_AGENTS: &[&str] = &["mihomo/2.0", "Clash/2.0"];
+const REDIRECT_USER_AGENT: &str = "clash.meta/2.0";
 
 #[derive(Clone)]
 pub enum Proxy {
@@ -128,12 +129,26 @@ pub fn parse_link(input: &str) -> Result<(String, Option<String>)> {
     ensure!(input.len() <= MAX_LINK, "subscription URL too long");
     let s = input.trim();
     let link = Url::parse(s).map_err(|_| anyhow!("invalid link"))?;
-    if !matches!(link.scheme(), "jetclash" | "clash" | "clash-verge") {
+    let scheme = link.scheme();
+    if scheme.eq_ignore_ascii_case("sub") {
+        let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
+        let (encoded, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+        let encoded = encoded.split_once('?').map_or(encoded, |(p, _)| p);
+        let decoded = base64_text(encoded).ok_or_else(|| anyhow!("invalid subscription URL"))?;
+        let target = decoded.trim().to_owned();
+        parse_http(&target)?;
+        let name = display_name(&decode(fragment));
+        return Ok((target, name));
+    }
+    if !matches!(
+        scheme,
+        "jetclash" | "clash" | "clash-verge" | "clashmeta" | "mihomo" | "flclash"
+    ) {
         parse_http(s)?;
         return Ok((s.into(), None));
     }
     ensure!(
-        link.scheme() != "clash" || link.host_str() == Some("install-config"),
+        scheme != "clash" || link.host_str() == Some("install-config"),
         "unsupported deep link"
     );
     let name = link
@@ -175,6 +190,15 @@ fn field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.trim().trim_matches('"'))
 }
 
+fn parse_nonneg_u64(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(n);
+    }
+    let f = s.parse::<f64>().ok()?;
+    (f.is_finite() && f >= 0.0 && f <= u64::MAX as f64).then_some(f as u64)
+}
+
 fn usage(headers: &HeaderMap) -> Option<Usage> {
     let (_, v) = headers.iter().find(|(k, _)| {
         k.as_str()
@@ -182,7 +206,7 @@ fn usage(headers: &HeaderMap) -> Option<Usage> {
             .is_some_and(|p| p.is_empty() || p.ends_with('-'))
     })?;
     let s = v.to_str().ok()?;
-    let number = |key| field(s, key)?.parse::<u64>().ok();
+    let number = |key| field(s, key).and_then(parse_nonneg_u64);
     Some(Usage {
         upload: number("upload").unwrap_or_default(),
         download: number("download").unwrap_or_default(),
@@ -197,7 +221,7 @@ fn profile_name(headers: &HeaderMap, url: &Url) -> Option<String> {
         .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
         && let Some(name) = field(v, "filename*")
             .and_then(|s| display_name(&decode(s.splitn(3, '\'').last()?)))
-            .or_else(|| field(v, "filename").and_then(display_name))
+            .or_else(|| field(v, "filename").and_then(|s| display_name(&decode(s))))
     {
         return Some(name);
     }
@@ -209,6 +233,11 @@ fn profile_name(headers: &HeaderMap, url: &Url) -> Option<String> {
             Some(s) => base64_text(s).as_deref().and_then(display_name),
             None => display_name(v),
         };
+    }
+    if let Some(fragment) = url.fragment()
+        && let Some(name) = display_name(&decode(fragment))
+    {
+        return Some(name);
     }
     // Avoid using opaque path tokens as display names.
     let last = decode(url.path_segments()?.next_back()?);
@@ -248,9 +277,9 @@ fn content_encoding(headers: &HeaderMap) -> Result<Encoding> {
     };
     ensure!(values.next().is_none(), "unsupported subscription encoding");
     let trimmed = raw.as_bytes().trim_ascii();
-    if trimmed.eq_ignore_ascii_case(b"identity") {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(b"identity") {
         Ok(Encoding::Identity)
-    } else if trimmed.eq_ignore_ascii_case(b"gzip") {
+    } else if trimmed.eq_ignore_ascii_case(b"gzip") || trimmed.eq_ignore_ascii_case(b"x-gzip") {
         Ok(Encoding::Gzip)
     } else if trimmed.eq_ignore_ascii_case(b"deflate") {
         Ok(Encoding::Deflate)
@@ -431,6 +460,7 @@ fn subscription_request(
 ) -> Result<reqwest::blocking::RequestBuilder> {
     let request = client
         .get(current.clone())
+        .header("accept", "*/*")
         .header("accept-encoding", "gzip, deflate, identity");
     if current.origin() == original.origin() {
         return Ok(request.header("user-agent", &options.user_agent));
@@ -447,6 +477,74 @@ fn subscription_request(
         );
     }
     Ok(request.header("user-agent", REDIRECT_USER_AGENT))
+}
+
+fn parse_interval_minutes(headers: &HeaderMap) -> Option<u64> {
+    let raw = headers
+        .get("profile-update-interval")?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(hours) = raw.parse::<u64>() {
+        return hours.checked_mul(60);
+    }
+    let hours = raw.parse::<f64>().ok()?;
+    if !hours.is_finite() || hours < 0.0 {
+        return None;
+    }
+    let minutes = (hours * 60.0).round();
+    (minutes.is_finite() && minutes >= 0.0 && minutes <= u64::MAX as f64).then_some(minutes as u64)
+}
+
+enum FetchOutcome {
+    Ok(Downloaded),
+    Retryable(anyhow::Error),
+    Final(anyhow::Error),
+}
+
+fn fetch_and_parse(
+    current: Url,
+    name: Option<String>,
+    options: &Options,
+    cancelled: &dyn Fn() -> bool,
+) -> FetchOutcome {
+    let (bytes, headers, final_url) = match transfer(current, options, None, MAX_BYTES, cancelled) {
+        Ok(result) => result,
+        Err(err) => {
+            return if matches!(
+                err.downcast_ref::<TransferError>(),
+                Some(TransferError::Status(400 | 403 | 406 | 418 | 422))
+            ) {
+                FetchOutcome::Retryable(err)
+            } else {
+                FetchOutcome::Final(err)
+            };
+        }
+    };
+    let h = &headers;
+    let usage = usage(h);
+    let web_page = h
+        .get("profile-web-page-url")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| valid_web_page(s))
+        .map(str::to_owned);
+    let interval_minutes = parse_interval_minutes(h);
+    let name = name.or_else(|| profile_name(h, &final_url));
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(_) => return FetchOutcome::Retryable(anyhow!("subscription is not UTF-8")),
+    };
+    let yaml = match normalize(text) {
+        Ok(yaml) => yaml,
+        Err(err) => return FetchOutcome::Retryable(err),
+    };
+    FetchOutcome::Ok(Downloaded {
+        yaml,
+        name,
+        web_page,
+        usage,
+        interval_minutes,
+    })
 }
 
 /// Blocking I/O: call from a worker thread. Errors omit URLs and response data.
@@ -470,49 +568,30 @@ pub fn fetch_cancellable(
         current.set_path(path);
         current.set_query(Some(q));
     }
-    let (bytes, headers, current) =
-        match transfer(current.clone(), options, None, MAX_BYTES, cancelled) {
-            Ok(result) => result,
-            Err(err)
-                if options.user_agent == DEFAULT_USER_AGENT
-                    && matches!(
-                        err.downcast_ref::<TransferError>(),
-                        Some(TransferError::Status(403))
-                    ) =>
-            {
+    match fetch_and_parse(current.clone(), name.clone(), options, cancelled) {
+        FetchOutcome::Ok(downloaded) => Ok(downloaded),
+        FetchOutcome::Final(err) => Err(err),
+        FetchOutcome::Retryable(err)
+            if options.user_agent == DEFAULT_USER_AGENT && !cancelled() =>
+        {
+            for &ua in FALLBACK_USER_AGENTS {
+                if cancelled() {
+                    return Err(anyhow!("subscription cancelled"));
+                }
                 let fallback = Options {
-                    user_agent: FALLBACK_USER_AGENT.into(),
+                    user_agent: ua.into(),
                     ..options.clone()
                 };
-                match transfer(current, &fallback, None, MAX_BYTES, cancelled) {
-                    Ok(result) => result,
-                    Err(_) => return Err(err),
+                if let FetchOutcome::Ok(downloaded) =
+                    fetch_and_parse(current.clone(), name.clone(), &fallback, cancelled)
+                {
+                    return Ok(downloaded);
                 }
             }
-            Err(err) => return Err(err),
-        };
-    let h = &headers;
-    let usage = usage(h);
-    let web_page = h
-        .get("profile-web-page-url")
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| valid_web_page(s))
-        .map(str::to_owned);
-    let interval_minutes = h
-        .get("profile-update-interval")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(60));
-    let name = name.or_else(|| profile_name(h, &current));
-    let yaml =
-        normalize(std::str::from_utf8(&bytes).map_err(|_| anyhow!("subscription is not UTF-8"))?)?;
-    Ok(Downloaded {
-        yaml,
-        name,
-        web_page,
-        usage,
-        interval_minutes,
-    })
+            Err(err)
+        }
+        FetchOutcome::Retryable(err) => Err(err),
+    }
 }
 
 /// The desktop owns provider credentials. Do not derive Debug or include
@@ -1138,7 +1217,7 @@ mod tests {
                     line.clear();
                 }
                 seen.push(ua.clone());
-                let response = if ua == FALLBACK_USER_AGENT {
+                let response = if ua == FALLBACK_USER_AGENTS[0] {
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -1173,7 +1252,7 @@ mod tests {
         let seen = server.join().unwrap();
         assert_eq!(
             seen,
-            vec![DEFAULT_USER_AGENT, FALLBACK_USER_AGENT, "custom-ua/1.0"]
+            vec![DEFAULT_USER_AGENT, FALLBACK_USER_AGENTS[0], "custom-ua/1.0"]
         );
         Ok(())
     }

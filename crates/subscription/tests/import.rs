@@ -399,3 +399,177 @@ fn bounded_and_redacted() {
     assert!(normalize(&"x".repeat(8388609)).is_err());
     assert!(normalize(&format!("socks://node.test#{}", "a".repeat(65536))).is_err());
 }
+
+#[test]
+fn mainstream_subscription_formats_and_uris() {
+    // Base64-encoded full Clash YAML profile.
+    let full_yaml = "proxies:\n  - {name: HK, type: ss, server: hk.test, port: 443, cipher: aes-128-gcm, password: p}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [HK]}\nrules:\n  - MATCH,Proxy\n";
+    let encoded_yaml = STANDARD.encode(full_yaml);
+    assert_eq!(normalize(&encoded_yaml).unwrap(), full_yaml);
+
+    // Provider-only template with explicit null `proxies:` section.
+    let null_proxies =
+        "proxies:\nproxy-providers:\n  airport:\n    type: http\n    url: https://sub.test/p\n";
+    assert_eq!(normalize(null_proxies).unwrap(), null_proxies);
+
+    // Airport YAML template with YAML anchor + merge key overrides (`<<: *base`).
+    let merged_yaml = "p: &base\n  type: ss\n  cipher: aes-128-gcm\n  udp: false\nproxies:\n  - {<<: *base, name: A, server: a.test, port: 443, password: p, udp: true}\nrules:\n  - MATCH,DIRECT\n";
+    assert_eq!(normalize(merged_yaml).unwrap(), merged_yaml);
+    let parsed: Value =
+        jetclash_subscription::decode_profile_yaml(merged_yaml, Default::default()).unwrap();
+    assert_eq!(parsed["proxies"][0]["udp"], true);
+    assert_eq!(parsed["proxies"][0]["cipher"], "aes-128-gcm");
+
+    // Mainstream one-click deep links + Shadowrocket `sub://` base64 links.
+    let target = "https://panel.test/api/sub?token=abc+1";
+    for scheme in ["clashmeta", "mihomo", "flclash"] {
+        let link = format!("{scheme}://install-config?url={target}&name=Demo");
+        assert_eq!(
+            parse_link(&link).unwrap(),
+            (target.into(), Some("Demo".into()))
+        );
+    }
+    let sub_link = format!("sub://{}#My%20Airport", URL_SAFE_NO_PAD.encode(target));
+    assert_eq!(
+        parse_link(&sub_link).unwrap(),
+        (target.into(), Some("My Airport".into()))
+    );
+    assert!(parse_link(&format!("sub://{}", STANDARD.encode("file:///etc/passwd"))).is_err());
+
+    // Modern VLESS / Trojan / Hy2 / TUIC / VMess share link parameter aliases.
+    let vless_grpc = profile(
+        "vless://11111111-1111-1111-1111-111111111111@v.test:443?type=grpc&security=tls&serviceName=my_grpc&insecure=1#V",
+    );
+    assert_eq!(vless_grpc["proxies"][0]["skip-cert-verify"], true);
+    assert_eq!(
+        vless_grpc["proxies"][0]["grpc-opts"]["grpc-service-name"],
+        "my_grpc"
+    );
+
+    let vless_splithttp = profile(
+        "vless://11111111-1111-1111-1111-111111111111@v.test:443?type=splithttp&path=/s&host=h.test#X",
+    );
+    assert_eq!(vless_splithttp["proxies"][0]["network"], "xhttp");
+    assert_eq!(vless_splithttp["proxies"][0]["xhttp-opts"]["path"], "/s");
+
+    let trojan_grpc = profile(
+        "trojan://pass@t.test:443?type=grpc&serviceName=t_svc&peer=sni.test&allowInsecure=1#T",
+    );
+    assert_eq!(trojan_grpc["proxies"][0]["sni"], "sni.test");
+    assert_eq!(trojan_grpc["proxies"][0]["skip-cert-verify"], true);
+    assert_eq!(
+        trojan_grpc["proxies"][0]["grpc-opts"]["grpc-service-name"],
+        "t_svc"
+    );
+
+    let hy2 = profile("hy2://pw@h.test:443?allowInsecure=1&upmbps=50&downmbps=200&sni=h.test#H");
+    assert_eq!(hy2["proxies"][0]["skip-cert-verify"], true);
+    assert_eq!(hy2["proxies"][0]["up"], "50");
+    assert_eq!(hy2["proxies"][0]["down"], "200");
+
+    let tuic = profile("tuic://id:pw@u.test:443?allowInsecure=1#U");
+    assert_eq!(tuic["proxies"][0]["skip-cert-verify"], true);
+
+    let vmess_payload = json!({
+        "add": "m.test",
+        "port": 443,
+        "id": "uuid",
+        "net": "grpc",
+        "serviceName": "m_svc",
+        "tls": "tls",
+        "sni": "m.test",
+        "allowInsecure": 1,
+        "fp": "chrome",
+        "alpn": "h2, http/1.1",
+        "ps": "VM"
+    });
+    let vmess = profile(&format!(
+        "vmess://{}",
+        STANDARD.encode(vmess_payload.to_string())
+    ));
+    assert_eq!(vmess["proxies"][0]["skip-cert-verify"], true);
+    assert_eq!(vmess["proxies"][0]["client-fingerprint"], "chrome");
+    assert_eq!(vmess["proxies"][0]["alpn"], json!(["h2", "http/1.1"]));
+    assert_eq!(
+        vmess["proxies"][0]["grpc-opts"]["grpc-service-name"],
+        "m_svc"
+    );
+}
+
+#[test]
+fn fallback_ua_and_resilient_headers() {
+    let body = "proxies:\n  - {name: SG, type: ss, server: sg.test, port: 443, cipher: aes-128-gcm, password: p}\n";
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(body.as_bytes()).unwrap();
+    let gz_body = gz.finish().unwrap();
+
+    // 1st UA (clash.meta/2.0) -> HTML 200 error page; 2nd UA (mihomo/2.0) -> 406;
+    // 3rd UA (Clash/2.0) -> 200 OK with x-gzip, float usage/interval & percent-encoded filename.
+    let mut ok_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: x-gzip\r\nContent-Disposition: attachment; filename=\"%E6%B5%8B%E8%AF%95.yaml\"\r\nSubscription-Userinfo: upload=0.0; download=1.5e9; total=107374182400.0; expire=1798000000\r\nProfile-Update-Interval: 0.5\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        gz_body.len()
+    )
+    .into_bytes();
+    ok_resp.extend(gz_body);
+
+    let (port, requests) = serve(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html>blocked</html>".to_vec(),
+        b"HTTP/1.1 406 Not Acceptable\r\nConnection: close\r\n\r\n".to_vec(),
+        ok_resp,
+    ]);
+    let data = fetch(&format!("http://127.0.0.1:{port}/sub"), &Options::default()).unwrap();
+    assert!(data.yaml.contains("SG"));
+    assert_eq!(data.name.as_deref(), Some("测试.yaml"));
+    assert_eq!(data.interval_minutes, Some(30));
+    assert_eq!(
+        data.usage,
+        Some(Usage {
+            upload: 0,
+            download: 1_500_000_000,
+            total: 107_374_182_400,
+            expire: Some(1_798_000_000),
+        })
+    );
+    let reqs = requests.join().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(
+        reqs[0]
+            .to_ascii_lowercase()
+            .contains("user-agent: clash.meta/2.0")
+    );
+    assert!(reqs[0].to_ascii_lowercase().contains("accept: */*"));
+    assert!(
+        reqs[1]
+            .to_ascii_lowercase()
+            .contains("user-agent: mihomo/2.0")
+    );
+    assert!(
+        reqs[2]
+            .to_ascii_lowercase()
+            .contains("user-agent: clash/2.0")
+    );
+
+    // URL fragment supplies fallback name when headers omit it; empty Content-Encoding is identity.
+    let (port2, reqs2) = serve(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: \r\nConnection: close\r\n\r\nsocks://node.test"
+            .to_vec(),
+    ]);
+    let frag = fetch(
+        &format!("http://127.0.0.1:{port2}/sub?t=1#My%20Airport"),
+        &Options::default(),
+    )
+    .unwrap();
+    assert_eq!(frag.name.as_deref(), Some("My Airport"));
+    reqs2.join().unwrap();
+
+    // Explicit custom UA does NOT fall back on 200 HTML body.
+    let (port3, reqs3) = serve(vec![
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<html>error</html>".to_vec(),
+    ]);
+    let custom = Options {
+        user_agent: "custom-ua/1.0".into(),
+        ..Default::default()
+    };
+    assert!(fetch(&format!("http://127.0.0.1:{port3}/sub"), &custom).is_err());
+    assert_eq!(reqs3.join().unwrap().len(), 1);
+}

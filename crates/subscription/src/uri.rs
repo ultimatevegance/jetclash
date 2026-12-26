@@ -314,7 +314,10 @@ pub(super) fn parse(line: &str) -> Option<V> {
                 &q,
                 &["disable-sni", "reduce-rtt", "fast-open", "skip-cert-verify"],
             );
-            if let Some(v) = flag(&q, "allow-insecure") {
+            if let Some(v) = flag(&q, "allow-insecure")
+                .or_else(|| flag(&q, "allowInsecure"))
+                .or_else(|| flag(&q, "insecure"))
+            {
                 p["skip-cert-verify"] = json!(v)
             }
             numbers(
@@ -334,7 +337,11 @@ pub(super) fn parse(line: &str) -> Option<V> {
                 &q,
                 &[("peer", "sni"), ("sni", "sni"), ("mport", "ports")],
             );
-            if let Some(v) = flag(&q, "insecure") {
+            if let Some(v) = flag(&q, "insecure")
+                .or_else(|| flag(&q, "allowInsecure"))
+                .or_else(|| flag(&q, "allow-insecure"))
+                .or_else(|| flag(&q, "skip-cert-verify"))
+            {
                 p["skip-cert-verify"] = json!(v)
             }
             if kind == "hysteria2" {
@@ -342,7 +349,15 @@ pub(super) fn parse(line: &str) -> Option<V> {
                 if q["obfs"] != "none" {
                     rename(&mut p, &q, &[("obfs", "obfs")])
                 }
-                rename(&mut p, &q, &[("pinSHA256", "fingerprint")]);
+                rename(
+                    &mut p,
+                    &q,
+                    &[
+                        ("pinSHA256", "fingerprint"),
+                        ("upmbps", "up"),
+                        ("downmbps", "down"),
+                    ],
+                );
                 copy(&mut p, &q, &["obfs-password"]);
                 if let Some(v) = flag(&q, "fastopen") {
                     p["tfo"] = json!(v)
@@ -377,11 +392,18 @@ pub(super) fn parse(line: &str) -> Option<V> {
                 &[
                     ("fp", "fingerprint"),
                     ("fingerprint", "fingerprint"),
+                    ("peer", "sni"),
                     ("sni", "sni"),
                     ("client-fingerprint", "client-fingerprint"),
                 ],
             );
-            flags(&mut p, &q, &["skip-cert-verify"]);
+            if let Some(v) = flag(&q, "skip-cert-verify")
+                .or_else(|| flag(&q, "allowInsecure"))
+                .or_else(|| flag(&q, "allow-insecure"))
+                .or_else(|| flag(&q, "insecure"))
+            {
+                p["skip-cert-verify"] = json!(v)
+            }
             if let Some(enc) = q["encryption"].as_str()
                 && let [_, method, password] = enc.split(';').collect::<Vec<_>>()[..]
             {
@@ -474,7 +496,11 @@ fn vless(p: &mut V, q: &V, auth: &str, shadow: bool) {
     {
         p["flow"] = json!(flow)
     }
-    if let Some(v) = flag(q, "allowInsecure") {
+    if let Some(v) = flag(q, "allowInsecure")
+        .or_else(|| flag(q, "allow-insecure"))
+        .or_else(|| flag(q, "insecure"))
+        .or_else(|| flag(q, "skip-cert-verify"))
+    {
         p["skip-cert-verify"] = json!(v)
     }
     if q["security"] == "reality" || shadow_tls && q["security"].is_null() {
@@ -490,6 +516,7 @@ fn vless(p: &mut V, q: &V, auth: &str, shadow: bool) {
         match q["type"].as_str() {
             Some("websocket" | "httpupgrade") => "ws",
             Some("sw") if shadow => "ws",
+            Some("splithttp") => "xhttp",
             Some(s @ ("ws" | "http" | "grpc" | "h2" | "xhttp")) => s,
             _ => "tcp",
         }
@@ -519,8 +546,13 @@ fn transport(p: &mut V, q: &V, net: &str, upgrade: bool) {
     let path = q["path"].as_str().filter(|s| nonblank(s));
     match net {
         "grpc" => {
-            if let Some(path) = path {
-                opts["grpc-service-name"] = json!(path)
+            let service = q["serviceName"]
+                .as_str()
+                .or_else(|| q["service-name"].as_str())
+                .filter(|s| nonblank(s))
+                .or(path);
+            if let Some(service) = service {
+                opts["grpc-service-name"] = json!(service)
             }
         }
         "ws" => {

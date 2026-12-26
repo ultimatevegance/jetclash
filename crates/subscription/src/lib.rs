@@ -129,13 +129,14 @@ pub fn normalize(input: &str) -> Result<String> {
     let raw = input.trim_start_matches('\u{feff}');
     let text = raw.trim();
     ensure!(!text.is_empty(), "empty subscription");
-    let decoded;
-    let text = if !text.contains(':') {
-        decoded = uri::base64_text(text).ok_or_else(|| anyhow!("invalid subscription"))?;
-        decoded.trim()
+    let decoded = if !text.contains(':') {
+        Some(uri::base64_text(text).ok_or_else(|| anyhow!("invalid subscription"))?)
     } else {
-        text
+        None
     };
+    let yaml_source = decoded.as_deref().unwrap_or(raw);
+    let text = yaml_source.trim();
+    ensure!(!text.is_empty(), "empty subscription");
     let mut nodes = if let Some(list) = uri_nodes(text)? {
         list
     } else {
@@ -146,26 +147,36 @@ pub fn normalize(input: &str) -> Result<String> {
                 max_recorded_anchor_bytes: MAX_BYTES,
             },
         };
-        let mut profile =
-            decode_profile_yaml(raw, options).map_err(|_| anyhow!("invalid subscription YAML"))?;
+        let mut profile = decode_profile_yaml(yaml_source, options)
+            .map_err(|_| anyhow!("invalid subscription YAML"))?;
         if let Some(obj) = profile.as_object_mut() {
+            let proxies_key = obj
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case("proxies"))
+                .cloned();
+            let providers_key = obj
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case("proxy-providers"))
+                .cloned();
             ensure!(
-                obj.contains_key("proxies") || obj.contains_key("proxy-providers"),
+                proxies_key.is_some() || providers_key.is_some(),
                 "missing proxies or proxy-providers"
             );
-            if let Some(proxies) = obj.get("proxies") {
+            if let Some(ref key) = proxies_key {
+                let proxies = &obj[key];
+                let null_with_providers = proxies.is_null() && providers_key.is_some();
                 ensure!(
-                    proxies.as_array().is_some_and(|a| a.len() <= MAX_NODES),
+                    null_with_providers || proxies.as_array().is_some_and(|a| a.len() <= MAX_NODES),
                     "invalid proxy list"
                 );
             }
-            if let Some(providers) = obj.get("proxy-providers") {
-                ensure!(providers.is_object(), "invalid proxy providers");
+            if let Some(ref key) = providers_key {
+                ensure!(obj[key].is_object(), "invalid proxy providers");
             }
-            if obj.len() != 1 || obj.contains_key("proxy-providers") {
-                return Ok(raw.to_owned());
+            if obj.len() != 1 || providers_key.is_some() {
+                return Ok(yaml_source.to_owned());
             }
-            profile = profile["proxies"].take();
+            profile = obj[proxies_key.as_deref().unwrap()].take();
         }
         let Value::Array(nodes) = profile else {
             return Err(anyhow!("expected a profile or proxy list"));

@@ -99,11 +99,13 @@ impl JetClash {
                 .child(text(title, 12., p.dim).truncate())
                 .child(strong(value, 14., color).truncate())
                 .child(text(detail, 12., p.muted).truncate());
+            let inner_radius = (p.radius.card - 1.).max(0.);
             let button = p
                 .hit(id, hint.clone())
                 .size_full()
-                .px(px(if narrow { 8. } else { 14. }))
-                .gap(px(if narrow { 5. } else { 10. }))
+                .rounded(px(inner_radius))
+                .px(px(if narrow { 10. } else { 14. }))
+                .gap(px(if narrow { 8. } else { 12. }))
                 .when(rtl, |s| s.flex_row_reverse())
                 .when(!narrow, |s| s.child(icon_plate(glyph, p.blue, p)))
                 .child(body)

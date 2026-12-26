@@ -10,7 +10,7 @@ SRC = ROOT / "website"
 BASE = "https://ultimatevegance.github.io/jetclash/"
 REPO = "https://github.com/ultimatevegance/jetclash"
 # Published release version advertised on the static website.
-VERSION = "v1.0.2"
+VERSION = "v1.0.3"
 KEYS = """language theme system light dark features download help title intro mac other
 home profiles proxies connections impact zoom close
 cap_home cap_profiles cap_proxies cap_connections cap_impact

@@ -127,6 +127,28 @@ pub(super) fn parse(raw: &str) -> Option<V> {
     }
     if !q["verify_cert"].is_null() {
         p["skip-cert-verify"] = json!(!truth(&string(&q["verify_cert"])))
+    } else if let Some(val) = ["allowInsecure", "insecure", "skip-cert-verify"]
+        .into_iter()
+        .find_map(|k| q.get(k).filter(|v| !v.is_null()))
+    {
+        p["skip-cert-verify"] = json!(val == true || val == 1 || truth(&string(val)))
+    }
+    rename(&mut p, &q, &[("fp", "client-fingerprint")]);
+    let alpn = strings(&q["alpn"]);
+    if !alpn.is_empty() {
+        let list: Vec<_> = alpn
+            .into_iter()
+            .flat_map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|i| !i.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if !list.is_empty() {
+            p["alpn"] = json!(list)
+        }
     }
     let aid = if q["aid"].is_null() {
         &q["alterId"]
@@ -165,7 +187,8 @@ pub(super) fn parse(raw: &str) -> Option<V> {
         hosts = v["Host"].clone()
     }
     let host = first(&hosts);
-    let path = first(&q["path"]);
+    let path =
+        first(&q["path"]).or_else(|| (net == "grpc").then(|| first(&q["serviceName"])).flatten());
     if net != "http" && host.is_none() && path.is_none() && !upgrade {
         return Some(p);
     }

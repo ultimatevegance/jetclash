@@ -14,8 +14,8 @@ import tomllib
 REPO = "ultimatevegance/jetclash"
 REPO_ID = 1503425207
 WORKFLOW_ID = 460609037
-# Approved for v1.0.2 candidate verification and tag publication.
-RELEASE_REF = "refs/tags/v1.0.2"
+# Approved for v1.0.3 candidate verification and tag publication.
+RELEASE_REF = "refs/tags/v1.0.3"
 WITHDRAWN = frozenset({"v0.0.1"})
 # A distribution change is a reviewed source change. Never select the
 # authorization model based on whether a certificate happens to be available.
