@@ -4,3 +4,4 @@
 *.icns binary
 *.ico binary
 *.woff2 binary
+/crates/update-key.bin binary

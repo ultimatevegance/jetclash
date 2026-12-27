@@ -5,13 +5,11 @@ mod diagnostics;
 pub(super) mod members;
 #[cfg(test)]
 mod route_tests;
+mod traffic;
 
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
-use jetclash::{
-    data::now,
-    display::{bytes, traffic},
-};
+use jetclash::display::{bytes, traffic};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -23,6 +21,8 @@ pub(super) struct Dashboard {
     ranking: RefCell<Option<Ranking>>,
     level: Option<members::Level>,
     seconds: u64,
+    statistics: traffic::Statistics,
+    displayed_uptime: Cell<Option<u64>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     cursor: Option<f32>,
 }
@@ -34,6 +34,8 @@ impl Default for Dashboard {
             ranking: RefCell::default(),
             level: None,
             seconds: 60,
+            statistics: Default::default(),
+            displayed_uptime: Cell::default(),
             bounds: Default::default(),
             cursor: None,
         }
@@ -70,6 +72,15 @@ fn rule_indices(groups: &[Group], targets: Option<&[String]>) -> Rc<[usize]> {
 }
 
 impl Dashboard {
+    pub(super) fn leave_chart(&mut self) {
+        self.cursor = None;
+        self.invalidate_statistics();
+    }
+
+    pub(super) fn invalidate_statistics(&mut self) {
+        self.statistics.invalidate();
+    }
+
     fn rule_groups<'a>(
         &self,
         groups: &'a Arc<Vec<Group>>,
@@ -144,6 +155,13 @@ impl Dashboard {
         let multiple = candidates.len() > 1;
         (current.or_else(|| candidates.next()), multiple)
     }
+}
+
+fn uptime(core: &CoreStatus, now: Instant) -> Option<u64> {
+    if !core.running || core.recovery || core.control_unavailable || tun::unknown(core) {
+        return None;
+    }
+    Some(now.checked_duration_since(core.started_at?)?.as_secs())
 }
 
 fn clock(s: u64) -> String {
@@ -645,10 +663,16 @@ impl JetClash {
         } else {
             toggle(
                 "toggle-tun",
-                t("TUN mode"),
-                Icon::Shield,
-                tun::active(core),
+                self.tun_service
+                    .switching_label()
+                    .unwrap_or_else(|| t("TUN mode")),
                 if self.tun_service.busy() {
+                    Icon::Clock
+                } else {
+                    Icon::Shield
+                },
+                tun::active(core),
+                if self.tun_service.busy() && self.tun_service.switching_label().is_none() {
                     t("Working").into()
                 } else if !tun::MANAGED {
                     t("Unavailable").into()
@@ -947,6 +971,18 @@ impl JetClash {
             })
     }
 
+    // Reuse the desktop poll on pages without live traffic. A render from any
+    // other source already caught up if it painted this second.
+    pub(super) fn refresh_uptime(&self, w: &Window, cx: &mut Context<Self>) {
+        if !self.suspended
+            && self.home.displayed_uptime.get().is_some()
+            && w.is_visible()
+            && self.home.displayed_uptime.get() != uptime(&self.core, Instant::now())
+        {
+            cx.notify();
+        }
+    }
+
     pub(super) fn status_bar(
         &self,
         p: Palette,
@@ -956,6 +992,8 @@ impl JetClash {
     ) -> Div {
         let core = &self.core;
         let running = core.running;
+        let elapsed = uptime(core, Instant::now());
+        self.home.displayed_uptime.set(elapsed);
         let cleanup = tun::unknown(core);
         let busy = !self.pending.is_empty();
         let label = if core.recovery {
@@ -988,6 +1026,7 @@ impl JetClash {
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .child(
                 p.hit("core-details", t("view::System information"))
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
                     .gap(px(7.))
                     .rounded(px(p.radius.row))
                     .h(px(28.))
@@ -995,6 +1034,30 @@ impl JetClash {
                     .hover(move |s| s.bg(p.soft))
                     .child(dot(color, 7.))
                     .child(text(label, 12., p.dim).truncate())
+                    .when_some(elapsed, |s, seconds| {
+                        let value = clock(seconds);
+                        let width = px(value.len() as f32 * 7.5);
+                        let font = if cfg!(target_os = "macos") {
+                            "Menlo"
+                        } else if cfg!(windows) {
+                            "Consolas"
+                        } else {
+                            "DejaVu Sans Mono"
+                        };
+                        s.child(
+                            row()
+                                .flex_shrink_0()
+                                .gap(px(4.))
+                                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                                .child(icon(Icon::Clock, 15., p.muted))
+                                .child(
+                                    text(value, 12., p.dim)
+                                        .font_family(font)
+                                        .w(width)
+                                        .whitespace_nowrap(),
+                                ),
+                        )
+                    })
                     .when(running && width > 820., |s| {
                         s.child(
                             text(format!("Mihomo {}", core.version), 12., p.muted)
@@ -1064,7 +1127,9 @@ impl JetClash {
             let tun_on = tun::active(core);
             let tun_bad = tun::unknown(core);
             let show_sys = core.recovery || sys_on || show_inactive;
-            let show_tun = tun_on || tun_bad || (tun::MANAGED && show_inactive);
+            let switching = self.tun_service.switching_label();
+            let show_tun =
+                switching.is_some() || tun_on || tun_bad || (tun::MANAGED && show_inactive);
             if show_sys || show_tun {
                 strip = strip.child(div().h(px(13.)).w(px(1.)).flex_shrink_0().bg(p.line));
             }
@@ -1101,7 +1166,20 @@ impl JetClash {
                     }),
                 );
             }
-            if tun_bad {
+            if let Some(label) = switching {
+                strip = strip.child(
+                    status_pill(
+                        "status-tun",
+                        "TUN …",
+                        label,
+                        p.blue,
+                        p.blue,
+                        p.blue.alpha(0.12),
+                    )
+                    .tab_stop(false)
+                    .cursor_default(),
+                );
+            } else if tun_bad {
                 strip = strip.child(
                     status_pill(
                         "status-tun",
@@ -1153,25 +1231,28 @@ impl JetClash {
             return strip;
         };
         let address = format!("127.0.0.1:{port}");
-        if self.page == Watch::Home && width > 740. {
-            strip = strip
-                .child(icon(Icon::Clock, 15., p.muted))
-                .child(
-                    text(clock(now().saturating_sub(core.since)), 12., p.dim).whitespace_nowrap(),
-                )
-                .child(div().h(px(13.)).w(px(1.)).mx(px(4.)).bg(p.line));
-        }
+        // Keep both routing pills and the copy action usable at minimum width.
+        let compact = elapsed.is_some()
+            && width <= 700.
+            && (width > 660. || (core.system && (tun::active(core) || self.tun_service.busy())));
+        let hint = if compact {
+            format!("{} · {address}", t("Copy local proxy address"))
+        } else {
+            t("Copy local proxy address").to_owned()
+        };
         strip
             .child(
                 p.hit("copy-port", t("Copy local proxy address"))
-                    .tooltip(|w, cx| Tooltip::new(t("Copy local proxy address")).build(w, cx))
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
                     .h(px(28.))
                     .rounded(px(p.radius.row))
                     .gap(px(6.))
                     .px(px(4.))
                     .hover(move |s| s.bg(p.soft))
-                    .child(icon(Icon::Server, 15., p.muted))
-                    .child(text(address.clone(), 12., p.dim).whitespace_nowrap())
+                    .when(!compact, |s| {
+                        s.child(icon(Icon::Server, 15., p.muted))
+                            .child(text(address.clone(), 12., p.dim).whitespace_nowrap())
+                    })
                     .child(icon(Icon::Copy, 14., p.muted))
                     .on_click(cx.listener(move |app, _, _, cx| app.copy(address.clone(), cx))),
             )
@@ -1218,6 +1299,74 @@ fn chevron(p: Palette) -> Svg {
         14.,
         p.muted,
     )
+}
+
+#[cfg(test)]
+mod uptime_tests {
+    use super::{CoreStatus, Duration, Instant, clock, uptime};
+
+    #[test]
+    fn clock_pads_fields_and_keeps_total_hours() {
+        for (seconds, expected) in [
+            (0, "00:00:00"),
+            (489, "00:08:09"),
+            (3599, "00:59:59"),
+            (3600, "01:00:00"),
+            (86400, "24:00:00"),
+            (360001, "100:00:01"),
+        ] {
+            assert_eq!(clock(seconds), expected);
+        }
+    }
+
+    #[test]
+    fn uptime_tracks_the_launch_across_refresh_and_restart() {
+        let start = Instant::now();
+        let core = CoreStatus {
+            running: true,
+            started_at: Some(start),
+            ..Default::default()
+        };
+        assert_eq!(uptime(&core, start), Some(0));
+        let later = start + Duration::from_millis(489_999);
+        let mut refreshed = core.clone();
+        refreshed.rule_count = 42;
+        assert_eq!(uptime(&refreshed, later), Some(489));
+        refreshed.started_at = Some(later);
+        assert_eq!(uptime(&refreshed, later), Some(0));
+        assert_eq!(uptime(&refreshed, start), None);
+    }
+
+    #[test]
+    fn only_confirmed_running_status_shows_uptime() {
+        let now = Instant::now();
+        let mut core = CoreStatus {
+            running: true,
+            ..Default::default()
+        };
+        assert_eq!(uptime(&core, now), None);
+        core.started_at = Some(now);
+        for status in [
+            CoreStatus {
+                running: false,
+                ..core.clone()
+            },
+            CoreStatus {
+                recovery: true,
+                ..core.clone()
+            },
+            CoreStatus {
+                control_unavailable: true,
+                ..core.clone()
+            },
+            CoreStatus {
+                tun_unknown: true,
+                ..core
+            },
+        ] {
+            assert_eq!(uptime(&status, now), None);
+        }
+    }
 }
 
 #[cfg(test)]

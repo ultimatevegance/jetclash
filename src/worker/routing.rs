@@ -89,7 +89,66 @@ fn all_delay_jobs(state: &State, groups: &[Group]) -> Result<Vec<DelayJob>> {
 }
 
 pub(super) fn same_delay_sources(old: &[Group], new: &[Group]) -> bool {
-    old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.same_delay_source(b))
+    if old.len() != new.len() {
+        return false;
+    }
+    let mut switched = HashSet::new();
+    for (a, b) in old.iter().zip(new) {
+        if !a.same_delay_source(b) {
+            return false;
+        }
+        if a.now != b.now {
+            switched.insert(a.name.as_str());
+        }
+    }
+    // An in-flight measurement of a group member could still describe its old exit.
+    switched.is_empty()
+        || !new
+            .iter()
+            .flat_map(|g| &g.nodes)
+            .any(|n| switched.contains(n.name.as_str()))
+}
+
+impl Preferences {
+    pub fn tray_shows_proxy_groups(&self) -> bool {
+        self.tray_proxy_groups_display_mode != "hidden"
+            && (self.tray_menu.is_empty()
+                || self
+                    .tray_menu
+                    .iter()
+                    .any(|key| jetclash_desktop::tray_key(key) == "proxies"))
+    }
+}
+
+fn group_interval(page: Watch, quiet: bool, prefs: &Preferences) -> Option<Duration> {
+    if quiet {
+        return prefs
+            .tray_shows_proxy_groups()
+            .then_some(Duration::from_secs(60));
+    }
+    Some(Duration::from_secs(if page == Watch::Proxies {
+        12
+    } else {
+        30
+    }))
+}
+
+// A second window taking focus should not punch holes in the visible charts.
+// When hidden, only the menu bar needs live traffic.
+fn sample_interval(
+    page: Watch,
+    quiet: bool,
+    tray_speed: bool,
+    configured_ms: u64,
+) -> Option<Duration> {
+    let ms = match page {
+        Watch::Hidden if !tray_speed => return None,
+        Watch::Home | Watch::Connections | Watch::Traffic => {
+            configured_ms.max(if quiet { 1000 } else { 250 })
+        }
+        _ => 1000,
+    };
+    Some(Duration::from_millis(ms))
 }
 
 fn periodic_sample(anchor: Instant, now: Instant, interval: Duration) -> Option<Instant> {
@@ -328,6 +387,9 @@ impl Worker {
             }
         }
         self.publish(next);
+        // Let the UI compare the complete route before Selection mutates its
+        // previous snapshot, including both legs of a linked switch.
+        self.emit(Event::Groups(self.groups.clone()));
         if let Some(parent) = parent {
             self.emit(Event::Selection(parent, Some(group.clone())));
         }
@@ -551,11 +613,10 @@ impl Worker {
                 return;
             }
         }
-        if self.low_activity() {
-            return;
-        }
-        let interval = if self.watch == Watch::Proxies { 12 } else { 30 };
-        if self.last_groups.elapsed() >= Duration::from_secs(interval) {
+        if let Some(interval) =
+            group_interval(self.watch, self.low_activity(), &self.state.preferences)
+            && self.last_groups.elapsed() >= interval
+        {
             self.lists(false);
         }
     }
@@ -568,15 +629,17 @@ impl Worker {
     // A slow request is coalesced; missed intervals never cause catch-up bursts.
     pub(super) fn sample_deadline(&mut self, limit: Duration) -> Duration {
         let p = &self.state.preferences;
-        if self.last_status.usable_port().is_none() || (self.low_activity() && !p.tray_speed) {
+        if self.last_status.usable_port().is_none() {
             return limit;
         }
-        let ms = if !self.low_activity() && matches!(self.watch, Watch::Home | Watch::Connections) {
-            p.live_interval_ms
-        } else {
-            1000
+        let Some(interval) = sample_interval(
+            self.watch,
+            self.low_activity(),
+            p.tray_speed,
+            p.live_interval_ms,
+        ) else {
+            return limit;
         };
-        let interval = Duration::from_millis(ms.max(250));
         if let Some(anchor) = periodic_sample(self.sample_anchor, Instant::now(), interval) {
             self.sample_anchor = anchor;
             self.controller_read(Kind::Poll);
@@ -590,6 +653,48 @@ impl Worker {
 #[cfg(test)]
 mod latency_tests {
     use super::*;
+
+    #[test]
+    fn tray_route_refresh_only_runs_in_background_for_a_visible_proxy_menu() {
+        let mut prefs = Preferences::default();
+        let seconds = |n| Some(Duration::from_secs(n));
+        for page in [Watch::Hidden, Watch::Proxies, Watch::Rules, Watch::Home] {
+            prefs.tray_menu.clear();
+            prefs.tray_proxy_groups_display_mode.clear();
+            assert_eq!(group_interval(page, true, &prefs), seconds(60));
+            prefs.tray_menu = vec!["tray_speed".into()];
+            assert_eq!(group_interval(page, true, &prefs), None);
+            prefs.tray_menu.push("tray_proxies".into());
+            assert_eq!(group_interval(page, true, &prefs), seconds(60));
+            prefs.tray_proxy_groups_display_mode = "hidden".into();
+            assert_eq!(group_interval(page, true, &prefs), None);
+        }
+        assert_eq!(group_interval(Watch::Proxies, false, &prefs), seconds(12));
+        assert_eq!(group_interval(Watch::Home, false, &prefs), seconds(30));
+    }
+
+    #[test]
+    fn tray_route_change_fences_in_flight_parent_measurements() {
+        let mut parent = group("G", None);
+        parent.nodes[0].name = "H".into();
+        parent.now = "H".into();
+        let old = [parent, group("H", None)];
+        let mut new = old.clone();
+        new[1].now = "B".into();
+        assert!(!same_delay_sources(&old, &new));
+    }
+
+    #[test]
+    fn only_hiding_the_window_suspends_visible_traffic() {
+        let ms = |n| Some(Duration::from_millis(n));
+        for page in [Watch::Home, Watch::Connections, Watch::Traffic] {
+            assert_eq!(sample_interval(page, false, false, 250), ms(250));
+            assert_eq!(sample_interval(page, true, false, 250), ms(1000));
+            assert_eq!(sample_interval(page, true, true, 5000), ms(5000));
+        }
+        assert_eq!(sample_interval(Watch::Hidden, true, false, 250), None);
+        assert_eq!(sample_interval(Watch::Hidden, true, true, 250), ms(1000));
+    }
 
     #[test]
     fn sampling_corrects_late_wakes_without_replaying_missed_intervals() {

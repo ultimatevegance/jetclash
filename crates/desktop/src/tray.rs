@@ -57,6 +57,15 @@ pub const DEFAULT_TRAY_MENU: &[&str] = &[
     "exit",
 ];
 
+/// Accept legacy prefixed IDs without stripping part of a canonical key.
+pub fn tray_key(raw: &str) -> &str {
+    if raw == "tray_speed" {
+        raw
+    } else {
+        raw.strip_prefix("tray_").unwrap_or(raw)
+    }
+}
+
 fn click(event: &str) -> Option<Action> {
     match event {
         "tray_menu" | "disabled" => None,
@@ -95,10 +104,56 @@ const MAX_CHOICES: usize = 400;
 const SEARCH_THRESHOLD: usize = 30;
 
 fn proxy_text(name: &str, latency: Option<&TrayLatency>) -> String {
+    let name = display_name(name, if latency.is_some() { 72 } else { 96 });
     match latency {
+        Some(value) if cfg!(target_os = "macos") => format!("{name}  ·  {}", value.text),
         Some(value) => format!("{}  ·  {name}", value.text),
-        None => name.to_owned(),
+        None => name,
     }
+}
+
+fn display_name(name: &str, limit: usize) -> String {
+    if name.contains("://") || name.trim().is_empty() {
+        return "…".into();
+    }
+    bounded_text(name, limit)
+}
+
+fn group_title(s: &State, group: &str, now: &str, choices: &[String]) -> String {
+    let mut title = display_name(group, 24);
+    if !s.running || now.is_empty() || !choices.iter().any(|n| n == now) {
+        return title;
+    }
+    title.push_str(" · ");
+    title.push_str(&display_name(now, 24));
+    // Follow only groups already exposed in this menu snapshot. On cycles,
+    // missing selections or deep chains keep the immediate choice.
+    let mut source = group;
+    let mut node = now;
+    // A timeout, failure or test in progress is not a missing measurement.
+    // Only fall back to the leaf when the parent has no result at all.
+    let mut result = latency(s, group, now);
+    for _ in 0..8 {
+        let Some((_, next, members)) = s.groups.iter().take(MAX_GROUPS).find(|g| g.0 == node)
+        else {
+            if node != now {
+                title.push_str(" → ");
+                title.push_str(&display_name(node, 24));
+            }
+            result = result.or_else(|| latency(s, source, node));
+            break;
+        };
+        if next.is_empty() || !members.contains(next) {
+            break;
+        }
+        source = node;
+        node = next;
+    }
+    if let Some(value) = result.filter(|v| v.measured) {
+        title.push_str(" · ");
+        title.push_str(&value.text);
+    }
+    title
 }
 
 fn latency<'a>(state: &'a State, group: &str, name: &str) -> Option<&'a TrayLatency> {
@@ -121,16 +176,14 @@ fn limited<T>(
 
 fn visible(s: &State, key: &str) -> bool {
     (key != "proxies" || s.tray_proxy_groups_display_mode != "hidden")
-        && (s.tray_menu.is_empty()
-            || s.tray_menu
-                .iter()
-                .any(|k| k.strip_prefix("tray_").unwrap_or(k) == key))
+        && (s.tray_menu.is_empty() || s.tray_menu.iter().any(|k| tray_key(k) == key))
 }
 
 // Speed is independent of the menu. Ignore data for omitted sections, too.
 fn same_layout(a: &State, b: &State) -> bool {
     a.switch_failed == b.switch_failed
         && a.running == b.running
+        && (!visible(b, "check_updates") || a.update_available == b.update_available)
         && a.tun_unknown == b.tun_unknown
         && a.restart_blocked == b.restart_blocked
         && a.lightweight == b.lightweight
@@ -141,6 +194,9 @@ fn same_layout(a: &State, b: &State) -> bool {
         && (!visible(b, "profiles") || a.profiles == b.profiles)
         && (!visible(b, "proxies")
             || (a.more_groups == b.more_groups
+                && a.testable_groups == b.testable_groups
+                && (b.testable_groups.is_empty()
+                    || (a.test_generation == b.test_generation && a.test_busy == b.test_busy))
                 && a.truncated_groups == b.truncated_groups
                 && a.groups.len() == b.groups.len()
                 && a.groups
@@ -169,6 +225,7 @@ fn rows(s: &State) -> Vec<Row> {
     use Row::{Branch, Separator};
     let language = jetclash_i18n::lookup(&s.language).unwrap_or(&jetclash_i18n::ENGLISH);
     let t = |key: &'static str| language.tr(key);
+    let mut mode_title = t("Proxy mode").to_owned();
     let modes = [
         ("rule", t("Rule")),
         ("global", t("Global")),
@@ -176,12 +233,12 @@ fn rows(s: &State) -> Vec<Row> {
     ]
     .into_iter()
     .map(|(key, text)| {
-        Row::Item(
-            text.into(),
-            Mode(key.into()),
-            Some(s.mode.eq_ignore_ascii_case(key)),
-            s.running,
-        )
+        let selected = s.mode.eq_ignore_ascii_case(key);
+        if selected {
+            mode_title.push_str(" · ");
+            mode_title.push_str(text);
+        }
+        Row::Item(text.into(), Mode(key.into()), Some(selected), s.running)
     })
     .collect();
     let mut groups = Vec::new();
@@ -209,8 +266,20 @@ fn rows(s: &State) -> Vec<Row> {
             {
                 options.push(item(t("Show all proxies…"), MoreProxies(group.clone())));
             }
+            if s.running && !choices.is_empty() && s.testable_groups.contains(group) {
+                options.insert(0, Separator);
+                options.insert(
+                    0,
+                    Row::Item(
+                        t("Test latency").into(),
+                        TestGroup(group.clone(), s.test_generation),
+                        None,
+                        !s.test_busy,
+                    ),
+                );
+            }
             groups.push(Branch(
-                group.clone(),
+                group_title(s, group, now, choices),
                 s.running && !options.is_empty(),
                 options,
             ));
@@ -223,10 +292,20 @@ fn rows(s: &State) -> Vec<Row> {
         }
     }
     let mut profiles = Vec::new();
+    let mut profile_title = t("tray::Profiles").to_owned();
     if visible(s, "profiles") {
+        if let Some((_, name)) = s.profiles.iter().find(|(id, _)| id == &s.active) {
+            profile_title.push_str(" · ");
+            profile_title.push_str(&display_name(name, 36));
+        }
         profiles.extend(
-            limited(&s.profiles, MAX_PROFILES, |(id, _)| id == &s.active)
-                .map(|(id, name)| checked(name, Profile(id.clone()), id == &s.active)),
+            limited(&s.profiles, MAX_PROFILES, |(id, _)| id == &s.active).map(|(id, name)| {
+                checked(
+                    &display_name(name, 96),
+                    Profile(id.clone()),
+                    id == &s.active,
+                )
+            }),
         );
         if profiles.len() < s.profiles.len() {
             profiles.push(item(t("Show more in JetClash…"), Show));
@@ -249,10 +328,7 @@ fn rows(s: &State) -> Vec<Row> {
     let show = || item(t("Show JetClash"), Show);
     let mut entries = std::collections::HashMap::from([
         ("dashboard", show()),
-        (
-            "outbound_modes",
-            Branch(t("Proxy mode").into(), s.running, modes),
-        ),
+        ("outbound_modes", Branch(mode_title, s.running, modes)),
         (
             "proxies",
             Branch(
@@ -261,10 +337,7 @@ fn rows(s: &State) -> Vec<Row> {
                 groups,
             ),
         ),
-        (
-            "profiles",
-            Branch(t("tray::Profiles").into(), true, profiles),
-        ),
+        ("profiles", Branch(profile_title, true, profiles)),
         (
             "system_proxy",
             checked(t("System proxy"), ToggleSystem, s.system),
@@ -323,7 +396,14 @@ fn rows(s: &State) -> Vec<Row> {
         ),
         ("settings", item(t("Settings…"), Settings)),
         ("about", item(t("About JetClash"), About)),
-        ("check_updates", item(t("Check for Updates"), CheckUpdates)),
+        (
+            "check_updates",
+            if s.update_available {
+                item(&format!("{}  NEW", t("Check for Updates")), CheckUpdates)
+            } else {
+                item(t("Check for Updates"), CheckUpdates)
+            },
+        ),
         ("exit", item(t("Quit JetClash"), Quit)),
     ]);
     let order: Vec<_> = if s.tray_menu.is_empty() {
@@ -333,7 +413,7 @@ fn rows(s: &State) -> Vec<Row> {
     };
     let mut result = Vec::new();
     for key in order {
-        let key = key.strip_prefix("tray_").unwrap_or(key);
+        let key = tray_key(key);
         if s.tun_unknown && (key == "tun_mode" || (key == "toggle_core" && !s.running)) {
             continue;
         }
@@ -502,25 +582,25 @@ mod native {
         assert_eq!(actions, [Action::Show]);
     }
 
-    // A changed selection in a truncated list may bring a new item into view.
-    // In that case regenerate the routes along with the menu.
+    // Check updates cannot rename a parent submenu. Rebuild for changed
+    // selections or their measurements, never for unrelated latency ticks.
     pub(super) fn can_recheck(a: &State, b: &State) -> bool {
-        if visible(b, "profiles") && a.active != b.active && b.profiles.len() > MAX_PROFILES {
+        if (visible(b, "profiles") && a.active != b.active)
+            || (visible(b, "outbound_modes") && !b.tray_inline_outbound_modes && a.mode != b.mode)
+        {
             return false;
         }
-        if !visible(b, "proxies")
+        !visible(b, "proxies")
             || a.groups
                 .iter()
                 .zip(&b.groups)
-                .all(|(old, new)| old.1 == new.1)
-        {
-            return true;
-        }
-        let groups = b.groups.iter().take(MAX_GROUPS);
-        groups
-            .clone()
-            .all(|(_, _, choices)| choices.len() <= MAX_PER_GROUP)
-            && groups.map(|(_, _, choices)| choices.len()).sum::<usize>() <= MAX_CHOICES
+                .take(MAX_GROUPS)
+                .all(|(old, new)| {
+                    old.1 == new.1
+                        && (latency(a, &old.0, &old.1) == latency(b, &new.0, &new.1)
+                            || group_title(a, &old.0, &old.1, &old.2)
+                                == group_title(b, &new.0, &new.1, &new.2))
+                })
     }
 
     pub(super) fn publish_speed(
@@ -564,6 +644,13 @@ mod native {
                 Row::Item(text, action, None, enabled) => {
                     let item = MenuItem::new(label(&text), enabled, None);
                     append(&item)?;
+                    #[cfg(target_os = "macos")]
+                    if action == Action::CheckUpdates
+                        && let Some(title) = text.strip_suffix("  NEW")
+                        && let Some(ns) = macos_style::last_menu_item(parent_ns)
+                    {
+                        macos_style::style_update_item(&ns, title);
+                    }
                     if enabled {
                         routes.insert(
                             item.id().clone(),
@@ -584,7 +671,7 @@ mod native {
                         let ns_item = macos_style::last_menu_item(parent_ns);
                         if let Some(ns) = &ns_item {
                             let lat = latency(state, group, name);
-                            macos_style::style_proxy_item(ns, &sanitize_text(name), lat);
+                            macos_style::style_proxy_item(ns, &display_name(name, 72), lat);
                         }
                         ns_item
                     } else {
@@ -606,15 +693,24 @@ mod native {
                 Row::Branch(text, enabled, children) => {
                     let menu = Submenu::new(label(&text), enabled);
                     #[cfg(target_os = "macos")]
-                    let child_ns = menu.ns_menu();
+                    let child_ns = {
+                        // muda creates a separate NSMenu for each attachment.
+                        // Retain the displayed one across recursion so styling
+                        // and later route updates target the same native items.
+                        append(&menu)?;
+                        macos_style::last_menu_item(parent_ns).and_then(|item| item.submenu())
+                    };
                     append_rows(
                         children,
                         state,
                         routes,
                         #[cfg(target_os = "macos")]
-                        child_ns,
+                        child_ns.as_ref().map_or(std::ptr::null_mut(), |ns| {
+                            objc2::rc::Retained::as_ptr(ns).cast_mut().cast()
+                        }),
                         &|item| menu.append(item),
                     )?;
+                    #[cfg(windows)]
                     append(&menu)?;
                 }
                 Row::Separator => append(&PredefinedMenuItem::separator())?,
@@ -718,7 +814,7 @@ mod native {
                                 if let Some(ns_item) = &route.ns_item {
                                     macos_style::style_proxy_item(
                                         ns_item,
-                                        &sanitize_text(name),
+                                        &display_name(name, 72),
                                         next,
                                     );
                                 }
@@ -798,14 +894,20 @@ mod native {
     }
 }
 
-fn sanitize_text(text: &str) -> String {
+fn bounded_text(text: &str, limit: usize) -> String {
     // Keep very long subscription labels from pushing controls off screen.
     // Only the display text is shortened; routes retain the full value.
     let mut chars = text.chars();
     let mut text: String = chars
         .by_ref()
-        .take(96)
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(limit)
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                ch
+            }
+        })
         .collect();
     if chars.next().is_some() {
         text.push('…');
@@ -814,7 +916,7 @@ fn sanitize_text(text: &str) -> String {
 }
 
 fn label(text: &str) -> String {
-    let text = sanitize_text(text);
+    let text = bounded_text(text, 96);
     if cfg!(target_os = "linux") {
         text.replace('_', "__")
     } else {
@@ -880,6 +982,178 @@ mod tests {
     }
 
     #[test]
+    fn tray_speed_keeps_its_canonical_key() {
+        for tray_menu in [
+            vec![],
+            vec!["tray_speed".into()],
+            vec!["tray_tray_speed".into(), "tray_speed".into()],
+        ] {
+            let s = State {
+                tray_menu,
+                ..Default::default()
+            };
+            assert_eq!(
+                rows(&s)
+                    .iter()
+                    .filter(|r| matches!(
+                        r,
+                        Row::Item(_, Action::ToggleTraySpeed, Some(false), true)
+                    ))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn tray_branch_titles_use_only_visible_choices() {
+        let mut s = State {
+            running: true,
+            tray_menu: vec!["outbound_modes".into(), "profiles".into(), "proxies".into()],
+            mode: "global".into(),
+            active: "id".into(),
+            profiles: vec![("id".into(), "Work".into())],
+            groups: vec![("G".into(), "A".into(), vec!["A".into()])],
+            ..Default::default()
+        };
+        let titles = |s: &State| {
+            let menu = rows(s);
+            let [
+                Row::Branch(mode, ..),
+                Row::Branch(profile, ..),
+                Row::Branch(_, _, groups),
+            ] = menu.as_slice()
+            else {
+                panic!()
+            };
+            let Row::Branch(group, ..) = &groups[0] else {
+                panic!()
+            };
+            (mode.clone(), profile.clone(), group.clone())
+        };
+        let (mode, profile, group) = titles(&s);
+        assert!(mode.ends_with("Global") && profile.ends_with("Work"));
+        assert_eq!(group, "G · A");
+        s.groups[0].1 = "removed".into();
+        assert_eq!(titles(&s).2, "G");
+        s.active = "missing".into();
+        assert!(!titles(&s).1.contains("missing"));
+    }
+
+    #[test]
+    fn tray_nested_choice_and_manual_test_keep_the_parent_route() {
+        let mut s = State {
+            running: true,
+            tray_menu: vec!["proxies".into()],
+            tray_proxy_groups_display_mode: "inline".into(),
+            groups: vec![
+                ("G".into(), "H".into(), vec!["H".into()]),
+                ("H".into(), "A".into(), vec!["A".into(), "G".into()]),
+            ],
+            testable_groups: vec!["G".into()],
+            test_generation: 7,
+            ..Default::default()
+        };
+        s.latencies.entry("H".into()).or_default().insert(
+            "A".into(),
+            TrayLatency {
+                measured: true,
+                text: "21 ms".into(),
+                tone: crate::LatencyTone::Fast,
+            },
+        );
+        let menu = rows(&s);
+        let Row::Branch(title, true, items) = &menu[0] else {
+            panic!()
+        };
+        assert_eq!(title, "G · H → A · 21 ms");
+        assert!(matches!(items.as_slice(), [
+            Row::Item(_, Action::TestGroup(group, 7), None, true),
+            Row::Separator,
+            Row::Item(_, Action::Select(parent, node), Some(true), true)
+        ] if group == "G" && parent == "G" && node == "H"));
+        let old = s.clone();
+        s.test_generation += 1;
+        assert!(!same_layout(&old, &s));
+        s.groups[1].1 = "G".into();
+        assert!(matches!(&rows(&s)[0], Row::Branch(t, ..) if t == "G · H"));
+        s.running = false;
+        assert!(
+            matches!(&rows(&s)[0], Row::Branch(t, false, items) if t == "G" && items.len() == 1)
+        );
+        assert_eq!(display_name("https://example.invalid/token", 24), "…");
+        assert_eq!(display_name("a\nb\u{202e}c", 24), "a b c");
+    }
+
+    #[test]
+    fn tray_nested_latency_respects_the_parent_test_result() {
+        let mut s = State {
+            running: true,
+            groups: vec![
+                ("G".into(), "H".into(), vec!["H".into()]),
+                ("H".into(), "A".into(), vec!["A".into(), "G".into()]),
+            ],
+            ..Default::default()
+        };
+        let title = |s: &State| group_title(s, "G", "H", &s.groups[0].2);
+        let result = |text: &str, measured| TrayLatency {
+            measured,
+            text: text.into(),
+            tone: crate::LatencyTone::Slow,
+        };
+        s.latencies
+            .entry("H".into())
+            .or_default()
+            .insert("A".into(), result("21 ms", true));
+        #[cfg(any(target_os = "macos", windows))]
+        let missing = s.clone();
+        assert_eq!(title(&s), "G · H → A · 21 ms");
+        s.latencies
+            .entry("G".into())
+            .or_default()
+            .insert("H".into(), result("Timeout", false));
+        assert_eq!(title(&s), "G · H → A");
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(!native::can_recheck(&missing, &s));
+        s.latencies
+            .get_mut("G")
+            .unwrap()
+            .insert("H".into(), result("630 ms", true));
+        assert_eq!(title(&s), "G · H → A · 630 ms");
+        s.groups[1].1 = "G".into();
+        assert_eq!(title(&s), "G · H · 630 ms");
+        s.groups.pop();
+        assert_eq!(title(&s), "G · H · 630 ms");
+        s.groups[0].2.clear();
+        assert_eq!(title(&s), "G");
+    }
+
+    #[test]
+    fn tray_busy_disables_only_the_group_test() {
+        let mut s = State {
+            running: true,
+            tray_menu: vec!["proxies".into()],
+            tray_proxy_groups_display_mode: "inline".into(),
+            groups: vec![("G".into(), "A".into(), vec!["A".into()])],
+            testable_groups: vec!["G".into()],
+            ..Default::default()
+        };
+        let idle = s.clone();
+        s.test_busy = true;
+        assert!(
+            matches!(&rows(&s)[0], Row::Branch(_, true, items) if matches!(items.as_slice(), [
+                Row::Item(_, Action::TestGroup(..), None, false), Row::Separator,
+                Row::Item(_, Action::Select(..), Some(true), true)
+            ]))
+        );
+        assert!(!same_layout(&idle, &s));
+        s.testable_groups.clear();
+        let mut idle = s.clone();
+        idle.test_busy = false;
+        assert!(same_layout(&idle, &s));
+    }
+
+    #[test]
     fn latencies_are_group_specific_and_never_change_routes() {
         let name = "a&b_".repeat(30);
         let mut s = State {
@@ -899,6 +1173,7 @@ mod tests {
             s.latencies.entry(group.into()).or_default().insert(
                 name.clone(),
                 TrayLatency {
+                    measured: value == "25 ms",
                     text: value.into(),
                     tone,
                 },
@@ -909,13 +1184,15 @@ mod tests {
             let Row::Branch(group, true, items) = row else {
                 panic!()
             };
+            assert_eq!(group.ends_with("25 ms"), value == "25 ms");
+            assert!(!group.contains("Timeout"));
             assert!(matches!(items.as_slice(), [
                 Row::Item(text, Action::Select(g, n), Some(true), true)
-            ] if g == group && n == &name && label(text).starts_with(value)));
+            ] if group.starts_with(g) && n == &name && if cfg!(target_os="macos") { label(text).ends_with(value) } else { label(text).starts_with(value) }));
         }
         s.latencies.remove("g:b");
         assert!(matches!(&rows(&s)[1], Row::Branch(_, _, items)
-            if matches!(&items[0], Row::Item(text, ..) if text == &name)));
+            if matches!(&items[0], Row::Item(text, ..) if text == &display_name(&name, 96))));
         s.tray_proxy_groups_display_mode = "hidden".into();
         let hidden = s.clone();
         s.latencies.clear();
@@ -937,6 +1214,21 @@ mod tests {
         };
         assert!(matches!(&rows(&s)[0], Row::Branch(_, true, items)
             if matches!(items.last(), Some(Row::Item(_, Action::MoreProxies(g), None, true)) if g == "G")));
+    }
+
+    #[test]
+    fn a_new_application_release_refreshes_only_visible_update_items() {
+        let mut old = State::default();
+        let mut new = State {
+            update_available: true,
+            ..old.clone()
+        };
+        assert!(!same_layout(&old, &new));
+        assert!(rows(&new).iter().any(|row| matches!(row,
+            Row::Item(title, Action::CheckUpdates, None, true) if title.ends_with("NEW"))));
+        old.tray_menu = vec!["settings".into()];
+        new.tray_menu.clone_from(&old.tray_menu);
+        assert!(same_layout(&old, &new));
     }
 
     #[test]
@@ -1091,7 +1383,7 @@ mod tests {
                 panic!()
             };
             assert!(
-                matches!(items.last(), Some(Row::Item(_, Action::MoreProxies(g), _, _)) if g == group)
+                matches!(items.last(), Some(Row::Item(_, Action::MoreProxies(g), _, _)) if *group == format!("{g} · 1999"))
             );
             assert!(items.iter().any(|row| matches!(row, Row::Item(_, Action::Select(_, n), Some(true), _) if n == "1999")));
             total += items.len() - 1;
@@ -1127,7 +1419,26 @@ mod tests {
         next.active = "b".into();
         next.groups[0].1 = "2".into();
         assert!(same_layout(&old, &next) && !same_values(&old, &next));
-        assert!(native::can_recheck(&old, &next));
+        assert!(!native::can_recheck(&old, &next));
+        let mut tick = old.clone();
+        tick.latencies.entry("G".into()).or_default().insert(
+            "2".into(),
+            TrayLatency {
+                measured: true,
+                text: "30 ms".into(),
+                tone: crate::LatencyTone::Fast,
+            },
+        );
+        assert!(native::can_recheck(&old, &tick));
+        tick.latencies.get_mut("G").unwrap().insert(
+            "1".into(),
+            TrayLatency {
+                measured: true,
+                text: "31 ms".into(),
+                tone: crate::LatencyTone::Fast,
+            },
+        );
+        assert!(!native::can_recheck(&old, &tick));
         for action in [
             Action::ToggleSystem,
             Action::ToggleTun,
@@ -1246,7 +1557,7 @@ mod tests {
                 if key == "direct" && *enabled == running)
             );
             assert!(matches!(&menu[3], Row::Branch(group, enabled, _)
-                if group == "Group" && *enabled == running));
+                if group == if running { "Group · A" } else { "Group" } && *enabled == running));
         }
     }
 

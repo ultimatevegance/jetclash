@@ -56,6 +56,7 @@ impl Tab {
 
 enum Outcome {
     Address(IpInfo),
+    HiddenAddress,
     Media(Check),
     Site(u64),
     Failed(String),
@@ -63,9 +64,19 @@ enum Outcome {
 }
 
 impl Outcome {
+    // Redact before formatting any labels, search strings, or dialog contents.
+    fn displayed(&self, hide_public_ip: bool) -> &Self {
+        if hide_public_ip && matches!(self, Self::Address(_)) {
+            &Self::HiddenAddress
+        } else {
+            self
+        }
+    }
+
     fn status(&self, p: Palette) -> (String, Rgba) {
         match self {
             Self::Address(info) => (info.ip.clone(), p.green),
+            Self::HiddenAddress => (t("Public IP hidden").into(), p.green),
             Self::Site(ms) => (format!("{ms} ms"), p.green),
             Self::Media(check) => {
                 let (label, color) = match check.status.as_str() {
@@ -88,6 +99,7 @@ impl Outcome {
     fn detail(&self) -> String {
         match self {
             Self::Address(ip) => address_detail(ip),
+            Self::HiddenAddress => String::new(),
             Self::Media(check) => check.detail.clone(),
             Self::Failed(error) | Self::Rejected(error) => localized(error),
             Self::Site(_) => t("GET response headers · No redirects").into(),
@@ -331,14 +343,15 @@ fn country_flag(code: &str) -> String {
         .collect()
 }
 
-impl JetClash {
-    pub(super) fn dashboard_reading(
+impl Diagnostics {
+    fn dashboard_reading(
         &self,
         probe: &Probe,
+        path: TestPath,
+        hide_public_ip: bool,
         p: Palette,
     ) -> (String, Option<(String, Rgba)>) {
-        let path = self.test_path();
-        let last = self.diagnostics.latest.iter().rev().find(|r| {
+        let last = self.latest.iter().rev().find(|r| {
             r.path == path
                 && match probe {
                     Probe::Ip => r.kind.is_none(),
@@ -349,7 +362,8 @@ impl JetClash {
         let Some(last) = last else {
             return (route(path), None);
         };
-        if let Outcome::Address(info) = &last.result {
+        let result = last.result.displayed(hide_public_ip);
+        if let Outcome::Address(info) = result {
             let flag = country_flag(&info.country_code);
             let value = if flag.is_empty() {
                 info.ip.clone()
@@ -366,11 +380,26 @@ impl JetClash {
             };
             return (detail, Some((value, p.green)));
         }
-        let (mut value, color) = last.result.status(p);
+        let (mut value, color) = result.status(p);
         if last.kind == Some(Tab::Sites) && !last.name.is_empty() {
             value = format!("{} · {value}", last.name);
         }
         (last.path(), Some((value, color)))
+    }
+}
+
+impl JetClash {
+    pub(super) fn dashboard_reading(
+        &self,
+        probe: &Probe,
+        p: Palette,
+    ) -> (String, Option<(String, Rgba)>) {
+        self.diagnostics.dashboard_reading(
+            probe,
+            self.test_path(),
+            self.display_preferences().hide_public_ip,
+            p,
+        )
     }
 
     pub(super) fn test_path(&self) -> TestPath {
@@ -540,11 +569,10 @@ impl JetClash {
             .iter()
             .find(|r| r.kind.is_none() && r.path == self.test_path())
             .map(Arc::as_ref);
-        let ip = last.and_then(|r| match &r.result {
-            Outcome::Address(info) => Some(info),
-            _ => None,
-        });
-        let title = if ip.is_some() && !busy {
+        let hide_ip = self.display_preferences().hide_public_ip;
+        let result = last.map(|r| r.result.displayed(hide_ip));
+        let hidden = matches!(result, Some(Outcome::HiddenAddress));
+        let title = if (hidden || matches!(result, Some(Outcome::Address(_)))) && !busy {
             t("Last public IP")
         } else {
             t("Public IP")
@@ -556,14 +584,12 @@ impl JetClash {
         let mut network = String::new();
         let detail = if busy {
             t("Looking up public IP…").into()
-        } else if let Some(Reading {
-            result: Outcome::Rejected(error),
-            ..
-        }) = last
-        {
+        } else if let Some(Outcome::Rejected(error)) = result {
             line = line.child(strong(t("Lookup failed"), 14., p.red).min_w_0().truncate());
             localized(error)
-        } else if let Some(info) = ip {
+        } else if hidden {
+            t("Public IP hidden").into()
+        } else if let Some(Outcome::Address(info)) = result {
             let value = info.ip.clone();
             line = line
                 .child(headline(value.clone(), p).min_w_0().truncate())
@@ -616,7 +642,7 @@ impl JetClash {
                     )),
                 )
             })
-            .when_some(last.filter(|_| !busy), |s, reading| {
+            .when_some(last.filter(|_| !busy && !hidden), |s, reading| {
                 let body = format!(
                     "{}\n{}\n{}\n{}",
                     reading.time,
@@ -810,6 +836,7 @@ impl JetClash {
         }
         let matcher = self.matcher(cx);
         let mut list = scroll("test-history").gap_0();
+        let hide_ip = self.display_preferences().hide_public_ip;
         let mut found = false;
         for (i, reading) in self.diagnostics.history.iter().enumerate() {
             let title = match reading.kind {
@@ -819,8 +846,9 @@ impl JetClash {
                 _ => &reading.name,
             }
             .to_owned();
-            let (status, color) = reading.result.status(p);
-            let detail = reading.result.detail();
+            let result = reading.result.displayed(hide_ip);
+            let (status, color) = result.status(p);
+            let detail = result.detail();
             let path = reading.path();
             if ![&title, &status, &detail, &path, &reading.time]
                 .iter()
@@ -912,6 +940,40 @@ mod diagnostic_path_tests {
         Check, Choice, Diagnostic, Diagnostics, Event, HashMap, IpInfo, Outcome, Probe, TestPath,
         overlaps,
     };
+
+    #[test]
+    fn hidden_ip_redacts_card_tooltip_inputs_and_history_without_losing_results() {
+        let prefs = super::Preferences::default();
+        assert!(!prefs.hide_public_ip);
+        let p = super::Palette::new(&prefs, gpui::WindowAppearance::Light);
+        let mut state = Diagnostics::default();
+        let path = TestPath::System;
+        for (ticket, ip) in [(1, "192.0.2.1"), (2, "2001:db8::1")] {
+            state.stage(Event::Ip(IpInfo {
+                ip: ip.into(),
+                country_code: "JP".into(),
+                city: "Tokyo".into(),
+                isp: "Example ISP".into(),
+                ..Default::default()
+            }));
+            state.finish(ticket, path, &Diagnostic::Ip, None);
+            let (detail, status) = state.dashboard_reading(&Probe::Ip, path, true, p);
+            assert_eq!(detail, super::route(path));
+            assert_eq!(status.unwrap().0, super::t("Public IP hidden"));
+            let (detail, status) = state.dashboard_reading(&Probe::Ip, path, false, p);
+            assert_eq!(detail, "Tokyo · Example ISP");
+            assert!(status.unwrap().0.ends_with(ip));
+        }
+        for reading in &state.history {
+            let hidden = reading.result.displayed(true);
+            assert_eq!(hidden.status(p).0, super::t("Public IP hidden"));
+            assert!(hidden.detail().is_empty());
+            assert!(reading.result.displayed(false).detail().contains("Tokyo"));
+        }
+        state.finish(3, path, &Diagnostic::Ip, Some("cancelled"));
+        let failure = state.history[0].result.displayed(true);
+        assert!(matches!(failure, Outcome::Rejected(_)));
+    }
 
     #[test]
     fn address_summary_and_history_keep_distinct_details() {

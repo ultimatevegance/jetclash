@@ -10,6 +10,7 @@ pub(crate) struct Startup(Rc<Cell<Option<Failure>>>);
 // from service status codes, and never print the platform's error chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
+    Setup = 19,
     Window = 20,
     Display = 21,
     DirectX = 22,
@@ -59,19 +60,39 @@ impl Failure {
 }
 
 impl Startup {
+    pub(crate) fn setup_failed(&self, cx: &mut App) {
+        self.0.set(Some(Failure::Setup));
+        cx.quit();
+    }
+
     pub(crate) fn watch<T: 'static>(self, opening: Task<anyhow::Result<T>>, cx: &mut App) {
+        self.watch_main(opening, None, cx);
+    }
+
+    pub(crate) fn watch_main<T: 'static>(
+        self,
+        opening: Task<anyhow::Result<T>>,
+        relaunch: Option<crate::app_install::Relaunch>,
+        cx: &mut App,
+    ) {
         cx.spawn(async move |cx| {
-            self.complete(opening.await, |failure| failure.quit(cx));
+            if self.complete(opening.await, |failure| failure.quit(cx))
+                && let Some(relaunch) = relaunch
+            {
+                relaunch.ready();
+            }
         })
         .detach();
     }
 
-    fn complete<T>(&self, result: anyhow::Result<T>, quit: impl FnOnce(Failure)) {
+    fn complete<T>(&self, result: anyhow::Result<T>, quit: impl FnOnce(Failure)) -> bool {
         if let Err(error) = result {
             let failure = Failure::classify(&error);
             self.0.set(Some(failure));
             quit(failure);
+            return false;
         }
+        true
     }
 
     pub(crate) fn exit_code(&self) -> ExitCode {
@@ -91,15 +112,17 @@ mod tests {
     fn only_a_failed_window_requests_shutdown_and_sets_the_exit_status_first() {
         let status = Startup::default();
         let startup = status.clone();
-        startup.complete(Ok(()), |_| panic!("unexpected shutdown"));
+        assert!(startup.complete(Ok(()), |_| panic!("unexpected shutdown")));
         assert_eq!(status.exit_code(), ExitCode::SUCCESS);
         let mut quit = false;
-        startup.complete::<()>(Err(anyhow::anyhow!("unknown")), |failure| {
-            assert_eq!(failure, Failure::Window);
-            assert_eq!(status.0.get(), Some(Failure::Window));
-            assert_eq!(status.exit_code(), ExitCode::from(20));
-            quit = true;
-        });
+        assert!(
+            !startup.complete::<()>(Err(anyhow::anyhow!("unknown")), |failure| {
+                assert_eq!(failure, Failure::Window);
+                assert_eq!(status.0.get(), Some(Failure::Window));
+                assert_eq!(status.exit_code(), ExitCode::from(20));
+                quit = true;
+            })
+        );
         assert!(quit);
     }
 

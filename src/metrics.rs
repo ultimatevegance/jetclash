@@ -2,6 +2,10 @@
 use crate::controller::{Connection, Connections};
 use std::collections::{HashMap, VecDeque};
 
+mod usage;
+pub use usage::{AppUsage, Usage};
+use usage::{Interval, UsageHistory};
+
 const HISTORY_LIMIT: usize = 500;
 const RAW_MS: u64 = 10 * 60 * 1000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -14,6 +18,8 @@ const MAX_AVERAGES: usize = DAY_MS as usize / 250 / BATCH;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Sample {
     pub timestamp_ms: u64,
+    /// First reading in this continuous run, retained even when downsampled.
+    pub segment_start_ms: u64,
     pub up: u64,
     pub down: u64,
     /// Count at this observation, independent of the retained closed history.
@@ -30,6 +36,7 @@ pub struct Metrics {
     previous_ms: Option<u64>,
     active: HashMap<String, Active>,
     traffic: Traffic,
+    usage: UsageHistory,
 }
 
 struct Active {
@@ -46,23 +53,70 @@ impl Metrics {
     /// Accept snapshots in timestamp order. A late or duplicate delivery
     /// cannot overwrite the baseline or produce a zero-length interval.
     pub fn observe(&mut self, timestamp_ms: u64, live: Connections) {
+        self.observe_with_interval(timestamp_ms, live, 1000);
+    }
+
+    /// Allow slower configured refresh rates without treating a suspended
+    /// window's first snapshot as a continuous measurement.
+    pub fn observe_with_interval(&mut self, timestamp_ms: u64, live: Connections, cadence_ms: u64) {
         if self.previous_ms.is_some_and(|last| timestamp_ms <= last) {
             return;
         }
-        let elapsed = self.previous_ms.map_or(0, |last| timestamp_ms - last);
+        // Inactive visible windows can poll at 1 Hz. Beyond twice the expected
+        // cadence the snapshot is a baseline, never a rate across a suspension.
+        let max_interval = cadence_ms.clamp(1_000, 10_000) * 2;
+        let gap = self
+            .traffic
+            .raw
+            .back()
+            .is_some_and(|last| timestamp_ms.saturating_sub(last.timestamp_ms) > max_interval);
+        let reset_up = live.upload < self.live.upload;
+        let reset_down = live.download < self.live.download;
+        let segment_start_ms = match self.traffic.raw.back() {
+            Some(last) if self.previous_ms.is_some() && !gap && !reset_up && !reset_down => {
+                last.segment_start_ms
+            }
+            _ => {
+                // Don't average across a missing interval or discard the
+                // measurements that still belong to the selected window.
+                self.traffic.pending.clear();
+                timestamp_ms
+            }
+        };
+        // Preserve the unaffected live direction on an isolated rollback.
+        let elapsed = if gap {
+            0
+        } else {
+            self.previous_ms.map_or(0, |last| timestamp_ms - last)
+        };
         self.up = rate(live.upload, self.live.upload, elapsed);
         self.down = rate(live.download, self.live.download, elapsed);
         self.previous_ms = Some(timestamp_ms);
-        self.replace_live(live, elapsed);
+        let mut interval = self.usage.begin(timestamp_ms, elapsed, &self.live, &live);
+        let previous_count = self.active.len();
+        let up_ms = if reset_up { 0 } else { elapsed };
+        let down_ms = if reset_down { 0 } else { elapsed };
+        self.replace_live(live, up_ms, down_ms, interval.as_mut());
+        if let Some(interval) = interval {
+            self.usage
+                .record(interval, previous_count.max(self.active.len()) as u64);
+        }
         self.traffic.push(Sample {
             timestamp_ms,
+            segment_start_ms,
             up: self.up,
             down: self.down,
             connections: self.live.items.len() as u64,
         });
     }
 
-    fn replace_live(&mut self, live: Connections, elapsed: u64) {
+    fn replace_live(
+        &mut self,
+        live: Connections,
+        up_ms: u64,
+        down_ms: u64,
+        mut interval: Option<&mut Interval>,
+    ) {
         if self.live.items.is_empty() && live.items.is_empty() {
             self.live = live;
             return;
@@ -95,10 +149,13 @@ impl Metrics {
                 };
                 let old = &self.live.items[entry.index];
                 let new = &live.items[index];
+                if let Some(interval) = &mut interval {
+                    interval.attribute(old, new);
+                }
                 entry.index = index;
                 entry.speed = (
-                    rate(new.upload, old.upload, elapsed),
-                    rate(new.download, old.download, elapsed),
+                    rate(new.upload, old.upload, up_ms),
+                    rate(new.download, old.download, down_ms),
                 );
                 true
             });
@@ -133,16 +190,35 @@ impl Metrics {
     /// Close the previous core's active rows, retaining the chart and recent
     /// closures. The next snapshot establishes a fresh zero-speed baseline.
     pub fn stop(&mut self) {
-        self.replace_live(Connections::default(), 0);
+        self.replace_live(Connections::default(), 0, 0, None);
         self.previous_ms = None;
         self.up = 0;
         self.down = 0;
         self.traffic.pending.clear();
     }
 
-    /// Clear only closed connections, without interrupting traffic sampling.
+    /// Forget closed connections and usage, preserving live rows and the graph.
     pub fn clear_history(&mut self) {
         self.history.clear();
+        self.clear_usage();
+    }
+
+    /// Forget all usage including app names. The next poll sets a new baseline.
+    pub fn clear_usage(&mut self) {
+        self.usage = UsageHistory::default();
+    }
+
+    /// Observed traffic ending at the latest snapshot, up to 24 hours.
+    /// Includes whole intervals for up to 5 min, then whole groups of intervals
+    /// starting in the same second. An incomplete oldest minute in longer
+    /// ranges contributes global totals only. Mean B/s = bytes * 1000 / observed_ms.
+    pub fn usage(&self, seconds: u64) -> Usage {
+        self.usage.summary(seconds)
+    }
+
+    /// Whether the last day contains any measured time, including idle time.
+    pub fn has_usage(&self) -> bool {
+        self.usage.has_usage()
     }
 
     /// Upload and download in bytes per second for an active connection.
@@ -188,6 +264,7 @@ impl Traffic {
             };
             self.averages.push_back(Sample {
                 timestamp_ms: mean(|s| s.timestamp_ms),
+                segment_start_ms: point.segment_start_ms,
                 up: mean(|s| s.up),
                 down: mean(|s| s.down),
                 connections: mean(|s| s.connections),
@@ -428,6 +505,7 @@ mod tests {
             long[0],
             Sample {
                 timestamp_ms: 2000,
+                segment_start_ms: 0,
                 up: 2,
                 down: 8,
                 connections: 0,
@@ -438,6 +516,35 @@ mod tests {
         assert!(m.series(30, 0).is_empty());
         assert!(m.series(0, 1).is_empty());
         assert_eq!(m.series(30, 1), [raw[599]]);
+    }
+
+    #[test]
+    fn downsampling_keeps_breaks_after_pauses_restarts_and_counter_resets() {
+        let mut m = Metrics::default();
+        for start in [0, 80_000, 90_000, 100_000] {
+            if start == 90_000 {
+                m.stop();
+            }
+            for i in 0..10 {
+                m.observe(start + i * 1000, snapshot(i, i, &[]));
+            }
+        }
+        let first = m.series(86400, 100);
+        assert_eq!(first.len(), 40);
+        for (run, start) in first.chunks(10).zip([0, 80_000, 90_000, 100_000]) {
+            assert!(run.iter().all(|s| s.segment_start_ms == start));
+        }
+        // Check a sparse plot where the first reading after a break is skipped.
+        let reduced = m.series(86400, 5);
+        assert_eq!(reduced.last().unwrap().segment_start_ms, 100_000);
+        assert_eq!(reduced.first().unwrap().segment_start_ms, 0);
+        m.observe(720_000, snapshot(12, 12, &[]));
+        let means = m.series(86400, 100);
+        assert_eq!(means.len(), 9);
+        assert_eq!(means[1].segment_start_ms, 0);
+        assert_eq!(means[2].segment_start_ms, 80_000);
+        assert_eq!(means[7].segment_start_ms, 100_000);
+        assert_eq!(means[8].segment_start_ms, 720_000);
     }
 
     #[test]
@@ -477,6 +584,7 @@ mod tests {
             m.series(30, 10),
             [Sample {
                 timestamp_ms: 0,
+                segment_start_ms: 0,
                 up: 0,
                 down: 0,
                 connections: 0,

@@ -6,6 +6,8 @@ mod background;
 mod cleanup;
 mod core_updates;
 mod impact;
+#[cfg(test)]
+mod install_tests;
 mod memory;
 mod profiles;
 mod providers;
@@ -36,7 +38,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -52,6 +54,7 @@ pub enum Watch {
     Proxies,
     Profiles,
     Connections,
+    Traffic,
     Rules,
     Logs,
     Tests,
@@ -129,6 +132,8 @@ type DelayRow = (Arc<str>, String, Delay);
 pub enum Command {
     Start,
     Stop,
+    /// Only the confirming window owns the handoff, through launch and quit.
+    StopForUpdate(Weak<()>),
     Restart,
     /// Explicit confirmation of the last manual CoreOffer. Consumed on submission.
     InstallCore {
@@ -442,6 +447,10 @@ pub struct Worker {
     monitor: async_channel::Sender<Job>,
     memory: memory::Fallback,
     active: HashSet<(Kind, u64)>,
+    // Unlike active (coalescing), retain every non-monitor ticket, including
+    // cancelled work whose terminal message has yet to reach the control loop.
+    inflight: HashSet<(u64, u64, Kind)>,
+    install: Weak<()>,
     // One entry per queued or in-flight subscription until Finish drains it.
     refresh_cancel: HashMap<Uuid, Arc<AtomicBool>>,
     core_updates: core_updates::Protocol,
@@ -555,6 +564,8 @@ impl Worker {
             monitor,
             memory: Default::default(),
             active: HashSet::new(),
+            inflight: HashSet::new(),
+            install: Weak::new(),
             refresh_cancel: HashMap::new(),
             core_updates: Default::default(),
             pending_reads: HashSet::new(),
@@ -672,7 +683,7 @@ impl Worker {
                 Duration::from_millis(200)
             };
             if tick.elapsed() >= period {
-                self.tick();
+                self.tick_unless_installing();
                 tick = Instant::now();
             }
             let wait = self.sample_deadline(period.saturating_sub(tick.elapsed()));
@@ -758,8 +769,41 @@ impl Worker {
         self.flush_logs();
     }
 
+    fn tick_unless_installing(&mut self) {
+        if self.install.upgrade().is_none() {
+            self.tick();
+        }
+    }
+
+    fn ensure_update_idle(&self) -> Result<()> {
+        let core = self.runtime.status();
+        ensure!(
+            !core.tun && !core.tun_unknown && !self.state.network.tun,
+            msgid!("Turn off TUN before installing the update.")
+        );
+        core.check_system_route()?;
+        ensure!(
+            self.inflight.is_empty()
+                && self.active.iter().all(|(kind, _)| kind.recurring())
+                && self.refresh_cancel.is_empty()
+                && self.batch.is_none()
+                && self.backup_activity == BackupActivity::Idle
+                && self.pending_mutations == 0
+                && self.provider_tickets.is_empty()
+                && self.cleanup.is_none()
+                && self.forward_cleanup.is_none()
+                && self.retry.is_none(),
+            msgid!("JetClash can’t restart safely yet. Finish pending tasks and try again.")
+        );
+        Ok(())
+    }
+
     fn handle(&mut self, ticket: u64, cmd: Command) -> Result<Dispatch> {
         use Command::*;
+        ensure!(
+            matches!(cmd, Watch(..)) || self.install.upgrade().is_none(),
+            msgid!("Restarting JetClash…")
+        );
         match cmd {
             Start => self.start()?,
             InstallCore {
@@ -769,7 +813,11 @@ impl Worker {
             } => return self.install_core(ticket, offer, expected, progress),
             RollbackCore(expected) => self.rollback_core(&expected)?,
             ResetCore(expected) => self.reset_core(&expected)?,
-            Stop => {
+            Stop | StopForUpdate(_) => {
+                if let StopForUpdate(lease) = &cmd {
+                    self.ensure_update_idle()?;
+                    ensure!(lease.upgrade().is_some(), msgid!("Cancelled"));
+                }
                 self.retry = None;
                 let result = self.runtime.stop();
                 self.invalidate();
@@ -777,6 +825,9 @@ impl Worker {
                     self.lists(true);
                 }
                 result?;
+                if let StopForUpdate(lease) = cmd {
+                    self.install = lease;
+                }
                 self.log(Level::Info, "Mihomo stopped");
             }
             Restart | Reactivate => {
@@ -960,21 +1011,25 @@ impl Worker {
             }
             Probe(probe) => return self.probe(ticket, probe),
             Watch(page, focused) => {
-                let was_hidden = self.low_activity();
+                let was_hidden = self.watch == crate::worker::Watch::Hidden;
+                let was_quiet = self.low_activity();
                 self.watch = page;
                 self.focused = focused;
-                if !focused || page != crate::worker::Watch::Home {
+                if page != crate::worker::Watch::Home {
                     self.memory.clear();
                 }
-                if self.last_status.running && focused && page != crate::worker::Watch::Hidden {
-                    if was_hidden || page == crate::worker::Watch::Connections {
+                if self.last_status.running && page != crate::worker::Watch::Hidden {
+                    if was_hidden
+                        || (focused && (was_quiet || page == crate::worker::Watch::Connections))
+                    {
                         self.poll();
                     }
-                    if was_hidden
-                        || matches!(
-                            page,
-                            crate::worker::Watch::Rules | crate::worker::Watch::Proxies
-                        )
+                    if focused
+                        && (was_quiet
+                            || matches!(
+                                page,
+                                crate::worker::Watch::Rules | crate::worker::Watch::Proxies
+                            ))
                     {
                         self.lists(page == crate::worker::Watch::Rules);
                     }

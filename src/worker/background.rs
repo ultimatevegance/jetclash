@@ -73,6 +73,18 @@ impl Worker {
         work: impl FnOnce(&dyn Fn() -> bool) -> Result<Output> + Send + 'static,
     ) -> Result<Dispatch> {
         let generation = self.generation;
+        if !kind.recurring() {
+            ensure!(
+                self.install.upgrade().is_none(),
+                msgid!("Restarting JetClash…")
+            );
+            // Scheduled work shares ticket zero; never let two jobs own the
+            // same completion key.
+            ensure!(
+                !self.inflight.contains(&(ticket, generation, kind)),
+                msgid!("Background queue full")
+            );
+        }
         if kind.recurring() && self.active.iter().any(|(active, _)| *active == kind) {
             if !self.active.contains(&(kind, generation)) {
                 self.pending_reads.insert(kind);
@@ -125,6 +137,9 @@ impl Worker {
         };
         pool.try_send(job)
             .map_err(|_| anyhow!(msgid!("Background queue full")))?;
+        if !kind.recurring() {
+            self.inflight.insert((ticket, generation, kind));
+        }
         if matches!(kind, Kind::UpdateProviders(_) | Kind::Maintenance) {
             self.revoke_impact();
             self.pending_mutations += 1;
@@ -150,6 +165,9 @@ impl Worker {
         cancelled: bool,
         result: Result<Output>,
     ) {
+        if !kind.recurring() && !self.inflight.remove(&(ticket, generation, kind)) {
+            return;
+        }
         if matches!(kind, Kind::UpdateProviders(_) | Kind::Maintenance) {
             self.pending_mutations -= 1;
         }
@@ -235,7 +253,6 @@ impl Worker {
                     }
                     if let Event::Traffic(_, live) = &mut event
                         && self.watch == Watch::Home
-                        && self.focused
                         && self.state.preferences.show_memory
                         && let Ok(api) = self.runtime.api()
                     {

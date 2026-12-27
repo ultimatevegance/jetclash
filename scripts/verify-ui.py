@@ -6,6 +6,8 @@ external servers, credentials or clipboard are needed. The desktop compositor
 and native titlebar buttons are outside GPUI's captured surface.
 JETCLASH_UI_BINARY can pin a previously built debug driver. --extended needs
 the driver with the offline GitHub rule preview fixture.
+--app-update-only runs the offline update preview and IP privacy checks without
+starting the core or any test servers. It never clicks Install or a release URL.
 """
 import argparse
 import base64
@@ -37,7 +39,7 @@ LOCAL = "127.0.0.1"
 # Must match the debug-only, network-free branch of rules::fetch.
 RULE_FIXTURE = b"+.example.invalid\napi.example.invalid\n"
 THEMES = ("default", "sky", "lavender", "mint", "netflix", "uber", "brutalism", "glass", "mouve")
-PAGES = ("proxies", "profiles", "connections", "rules", "logs", "tests", "settings", "home")
+PAGES = ("proxies", "profiles", "connections", "traffic", "rules", "logs", "tests", "settings", "home")
 
 
 class Profiles(http.server.BaseHTTPRequestHandler):
@@ -143,10 +145,12 @@ def traffic(port, destination):
 
 
 class Driver:
-    def __init__(self, home, language, output, executable=BINARY):
+    def __init__(self, home, language, output, executable=BINARY, *, preview_update=False):
         with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
             if image.find(b"GPUI_KIT_DRIVER_SIZE") < 0:
                 raise RuntimeError("Missing UI driver. Run cargo build --locked --features ui-driver.")
+            if preview_update and image.find(b"JETCLASH_UI_UPDATE") < 0:
+                raise RuntimeError("Missing offline app update preview in the debug driver")
         env = dict(os.environ, HOME=str(home), JETCLASH_HOME=str(home), JETCLASH_LANG=language,
                     GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1192x770")
         for key in list(env):
@@ -154,6 +158,9 @@ class Driver:
                 del env[key]
         env["NO_PROXY"] = "*"
         env.pop("GPUI_KIT_DRIVER_FOREGROUND", None)
+        env.pop("JETCLASH_UI_UPDATE", None)
+        if preview_update:
+            env["JETCLASH_UI_UPDATE"] = "1"
         self.process = subprocess.Popen([executable], cwd=ROOT, env=env, text=True,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.output = output
@@ -288,6 +295,24 @@ def launch_preferences(app, enabled):
         app.element("check-version")
         app.element("open-release", False)
         app.close_modal()
+
+
+def traffic_statistics(app):
+    """Use the live SOCKS fixture, including unassigned bytes on hosts without process lookup."""
+    app.wait_visible("traffic-chart")
+    app.wait_visible("usage-row-0")
+    assert app.element("span-300")["selected"]
+    for seconds in (3600, 21600, 86400, 300):
+        app.click(f"span-{seconds}")
+        app.run("wait 270")
+        assert app.element(f"span-{seconds}")["selected"]
+        assert "%" in app.element("usage-row-0")["label"]
+    app.click("span-21600")
+    app.click("home")
+    assert app.wait_visible("span-60")["selected"]
+    app.click("traffic")
+    assert app.wait_visible("span-21600")["selected"]
+    app.click("span-300")
 
 
 def sidebar(app, collapsed):
@@ -1132,6 +1157,8 @@ def smoke(app, server, sink, seconds, themes, narrow, extended=False):
             assert app.element(key)["selected"], key
             if extended and key == "connections":
                 overview(app)
+            if key == "traffic":
+                traffic_statistics(app)
         app.appearance()
         app.click("theme-7")
         app.click("home")
@@ -1187,25 +1214,154 @@ def recover_stopped(home, language, output, executable):
         assert json.loads(state.read_text())["profiles"] == data["profiles"]
 
 
+def preview_progress(app, previous=0):
+    """The driven fixture advances 512 KiB per percent, sampled on desktop ticks."""
+    deadline = time.monotonic() + 4
+    while True:
+        label = app.wait_visible("download-progress")["label"]
+        match = re.fullmatch(r"(\d+)% · ([\d.]+) MB / 50\.0 MB", label)
+        if match and int(match[1]) > previous:
+            percent = int(match[1])
+            assert percent < 100 and float(match[2]) == percent / 2, label
+            print(label, flush=True)
+            return percent
+        assert time.monotonic() < deadline, (previous, label)
+        app.run("wait 100")
+
+
+def preview_transfer(app, tr, check_action):
+    assert app.element("about-app")["label"].endswith("v1.0.4")
+    app.click("about-app")
+    app.wait_visible("check-version")
+    app.click("check-version")
+    app.wait_visible("download-app")
+    offer = tr("Update available") + " v1.0.5"
+    assert app.element("app-update-status")["label"] == offer
+    app.save()
+    app.element("app-update-status", False)
+    # NEW is decorative. Check the accessible summary on its sidebar button.
+    assert app.element("about-app")["label"].endswith(" · " + offer)
+    app.run("wait 500")
+    app.shot("sidebar-new")
+    app.click("about-app")
+    app.wait_visible("download-app")
+    app.shot("update-available")
+    app.click("download-app")
+    preview_progress(app)
+    app.shot("download")
+    app.click("cancel-app")
+    app.wait_visible("download-app")
+    app.element("download-progress", False)
+    app.element("cancel-app", False)
+    app.click("download-app")
+    started = preview_progress(app)
+    app.click("background-app")
+    notice = app.wait_visible("show-app-download")
+    assert notice["label"] == "JetClash v1.0.5 · " + tr("Downloading…")
+    app.element("background-app", False)
+    app.element("cancel-app")
+    background = preview_progress(app, started)
+    app.shot("background")
+    app.click("show-app-download")
+    app.wait_visible("background-app")
+    app.element("show-app-download", False)
+    preview_progress(app, background)
+    app.shot("reopened")
+    app.click("background-app")
+    app.wait_visible("dismiss-app")
+    app.click("dismiss-app")
+    app.shot("dismissed")
+    for key in ("show-app-download", "download-progress", "cancel-app", "dismiss-app", "install-app"):
+        app.element(key, False)
+    # Completion must bring back the notice without another download request.
+    install = app.wait_visible("install-app", timeout=16)
+    check_action(install, "Install and restart")
+    app.element("dismiss-app")
+    app.element("app-update-status", False)
+    app.shot("ready-notice")
+    app.click("dismiss-app")
+    app.click("about-app")
+    app.wait_visible("install-app")
+    app.element("download-app", False)
+    app.shot("ready-dialog")
+    check_action(app.wait_visible("discard-app"), "Discard download")
+    app.click("discard-app")
+    app.wait_visible("download-app")
+    app.element("install-app", False)
+    app.element("discard-app", False)
+    app.click("recheck-app")
+    app.wait_visible("download-app")
+    assert app.element("app-update-status")["label"] == offer
+
+
+def app_update_only(language):
+    output = ROOT / "target/release-review/v1.0.4/ui" / language
+    output.mkdir(parents=True, exist_ok=True)
+    print(f"Offline update screenshots: {output.relative_to(ROOT)}", flush=True)
+    translations = {}
+    if language != "en":
+        translations = json.loads((ROOT / f"crates/i18n/locales/{language}.json").read_text())
+
+    def tr(key):
+        return translations.get(key, key)
+
+    def check_action(button, key):
+        assert button["label"] == tr(key), (key, button["label"])
+
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        home = Path(temp)
+        local = dict(id=str(uuid.uuid4()), name="Offline", source=None, updated=0,
+                     yaml=(ROOT / "assets/local.yaml").read_text())
+        seed = dict(format=1, profiles=[local], active=local["id"],
+                    network=dict(allow_lan=False, tun=False, dns_enabled=False),
+                    preferences=dict(start_core=False, auto_restart=False, hotkeys_enabled=False,
+                                     check_app_on_launch=False, auto_check_update=False,
+                                     home_ip=True, hide_public_ip=False, test_sites=[]))
+        (home / "state.json").write_text(json.dumps(seed))
+        with Driver(home, language, output, preview_update=True) as app:
+            check_action(app.element("home-ip-visibility"), "Hide public IP")
+            app.click("home-ip-visibility")
+            app.shot("ip-hidden")
+            hidden = app.element("home-ip-visibility")
+            check_action(hidden, "Show public IP")
+            assert app.preferences()["hide_public_ip"]
+        with Driver(home, language, output, preview_update=True) as app:
+            assert app.preferences()["hide_public_ip"] and not app.preferences()["start_core"]
+            assert app.element("home-ip-visibility")["label"] == hidden["label"]
+            app.shot("ip-relaunched")
+            preview_transfer(app, tr, check_action)
+    print("Offline app update and public IP visibility passed.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lang", choices="zh-CN en zh-TW ja ko de es ru id tr ar fa tt".split(), default="zh-CN")
     parser.add_argument("--seconds", type=int, default=6, help="Loopback history to collect, 1–70 seconds")
     parser.add_argument("--themes", action="store_true", help="Exercise all nine presets")
     parser.add_argument("--narrow", action="store_true", help="Also inspect pages at 820x560")
-    parser.add_argument("--forwarding-only", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--app-update-only", action="store_true",
+                       help="Only exercise offline app updates and IP visibility across two launches")
+    modes.add_argument("--forwarding-only", action="store_true",
                         help="Only test two loopback forwards, core stop/start and app relaunch")
     parser.add_argument("--extended", action="store_true",
                         help="Also exercise dashboard, overview, forms, local forwarding, batch selection and offline rules")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Verification needs Python assertions; disable -O and PYTHONOPTIMIZE")
+    if args.app_update_only:
+        app_update_only(args.lang)
+        return
     if args.forwarding_only:
         forwarding_lifecycle(args.lang)
         return
     if not 1 <= args.seconds <= 70:
         parser.error("Use --seconds 1 to 70")
     output = ROOT / "target" / "ui" / args.lang
+    if dest := os.environ.get("JETCLASH_UI_OUTPUT"):
+        output = (ROOT / dest).resolve() / args.lang
+        if not output.is_relative_to((ROOT / "target").resolve()):
+            parser.error("JETCLASH_UI_OUTPUT must be inside target/")
     output.mkdir(parents=True, exist_ok=True)
     with (tempfile.TemporaryDirectory(dir=output) as temp,
           http.server.ThreadingHTTPServer((LOCAL, 0), Profiles) as server,

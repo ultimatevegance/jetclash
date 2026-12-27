@@ -1,4 +1,9 @@
-//! Read-only, user-initiated JetClash release checks.
+//! User-initiated JetClash release checks and signed package downloads.
+mod archive;
+mod download;
+pub use download::{DownloadError, VerifiedUpdate, download, verify_archive};
+
+const UPDATE_KEY: &[u8; 32] = include_bytes!("../../update-key.bin");
 use serde::Deserialize;
 use std::{
     cmp::Ordering,
@@ -25,9 +30,16 @@ pub enum Release {
 pub struct Offer {
     tag: String,
     notes: String,
+    assets: Option<download::Assets>,
 }
 
 impl Offer {
+    /// The release has metadata for a signed package on this platform.
+    /// Authentication still requires a successful download.
+    pub fn can_install(&self) -> bool {
+        self.assets.is_some()
+    }
+
     pub fn tag(&self) -> &str {
         &self.tag
     }
@@ -193,6 +205,23 @@ fn clean_notes(body: &str) -> String {
         .to_owned()
 }
 
+/// Evaluate cached GitHub repository and latest-release JSON. A download
+/// independently refreshes both documents before trusting any asset metadata.
+pub fn check_metadata(
+    current: &str,
+    repository: &[u8],
+    latest: &[u8],
+) -> Result<Release, CheckError> {
+    let mut inputs = [repository, latest].into_iter();
+    check_with(current, |_| {
+        let bytes = inputs.next().ok_or(CheckError::Invalid)?;
+        if bytes.len() as u64 > MAX_BODY {
+            return Err(CheckError::Invalid);
+        }
+        Ok(bytes.to_vec())
+    })
+}
+
 fn check_with(
     current: &str,
     mut get: impl FnMut(&str) -> Result<Vec<u8>, CheckError>,
@@ -216,6 +245,7 @@ fn check_with(
     let latest: Latest = serde_json::from_slice(&data).map_err(|_| CheckError::Invalid)?;
     let published = version(&latest.tag_name)?;
     let offer = Offer {
+        assets: download::Assets::parse(&latest.tag_name, &data),
         tag: latest.tag_name,
         notes: clean_notes(latest.body.as_deref().unwrap_or_default()),
     };

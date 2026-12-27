@@ -784,6 +784,9 @@ impl JetClash {
         self.open_dialog(d, w, cx);
     }
     pub(super) fn close_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.app_transfer.stopping() {
+            return;
+        }
         if let Some(d) = &self.dialog
             && d.ticket.is_some()
             && !d.core_progress().is_some_and(CoreProgress::cancel)
@@ -1717,39 +1720,7 @@ impl JetClash {
             );
         }
         if let Some(InstallPhase::Downloading { received, total }) = installation {
-            use jetclash::display::bytes;
-            let ratio = (received as f32 / total.max(1) as f32).clamp(0., 1.);
-            body = body.child(
-                col()
-                    .gap(px(8.))
-                    .flex_shrink_0()
-                    .child(
-                        row()
-                            .when(i18n::rtl(), |s| s.flex_row_reverse())
-                            .child(text(
-                                format!("{} / {}", bytes(received), bytes(total)),
-                                13.,
-                                p.dim,
-                            ))
-                            .child(spacer())
-                            .child(strong(format!("{}%", (ratio * 100.).floor()), 13., p.blue)),
-                    )
-                    .child(
-                        row()
-                            .h(px(5.))
-                            .rounded(px(p.radius.pill))
-                            .overflow_hidden()
-                            .bg(p.surface_alt)
-                            .when(i18n::rtl(), |s| s.flex_row_reverse())
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded(px(p.radius.pill))
-                                    .bg(p.primary),
-                            ),
-                    ),
-            );
+            body = body.child(app_transfer::progress_bar(received, total, p));
         }
         let max = (modal.height - 2. * modal.padding - 4. * modal.gap - 104.).clamp(120., 560.);
         match &d.purpose {

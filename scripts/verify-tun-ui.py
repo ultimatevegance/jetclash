@@ -349,6 +349,10 @@ def main():
     if not __debug__ or sys.platform not in ("linux", "darwin", "win32"):
         parser.error("Run with assertions on a supported native desktop")
     output = ROOT / "target/ui/tun"
+    if dest := os.environ.get("JETCLASH_UI_OUTPUT"):
+        output = (ROOT / dest).resolve() / "tun"
+        if not output.is_relative_to((ROOT / "target").resolve()):
+            parser.error("JETCLASH_UI_OUTPUT must be inside target/")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temp:
         program = Path(temp) / ("jetclash.exe" if os.name == "nt" else "jetclash")

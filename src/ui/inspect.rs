@@ -1785,10 +1785,11 @@ impl JetClash {
                 if compact {Icon::List}else{Icon::Split},p).on_click(cx.listener(|app,_,_,cx|{
                     app.prefs(cx,|prefs|prefs.connection_compact = !prefs.connection_compact);
                 })))
-            .when(total>0,|s|if history{
+            .when(total>0 || (history && self.metrics.has_usage()),|s|if history{
                 s.child(action("clear-history",t("Clear history"),Some(Icon::Trash),false,p)
                     .on_click(cx.listener(|app,_,_,cx|{
                         app.metrics.clear_history();
+                        app.home.invalidate_statistics();
                         app.reindex(cx);
                     })))
             }else{

@@ -1,5 +1,4 @@
-//! The application and the proxy core have independent releases. An application
-//! check can only open a verified release page after the user chooses to do so.
+//! The app and core have independent releases. A release check never starts a download.
 use super::*;
 use gpui_kit::{base::TestSupportExt, component::tooltip::Tooltip};
 use jetclash_updates::app::{self, CheckError, Release};
@@ -27,7 +26,7 @@ impl Check {
         true
     }
 
-    fn offer(&self) -> Option<&app::Offer> {
+    pub(super) fn offer(&self) -> Option<&app::Offer> {
         match self {
             Self::Finished {
                 result: Ok(Release::Available(offer)),
@@ -82,6 +81,9 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
+        "v1.0.4" => Some(t(
+            "Download app updates in the background and choose when to restart. See the selected proxy in the tray, check core uptime and hide your public IP on the dashboard.",
+        )),
         "v1.0.0" | "v1.0.1" | "v1.0.2" | "v1.0.3" => Some(t(
             "Manage the TUN service in Settings → Network. Confirm each TUN session separately after installation. Preview which destinations a rule update affects, then check the matched rule and proxy chain on new connections.",
         )),
@@ -119,6 +121,16 @@ fn diagnostic_versions(core: &CoreStatus, selected: Option<&update::Status>) -> 
     )
 }
 
+pub(super) fn new_badge() -> Div {
+    center()
+        .h(px(16.))
+        .px(px(4.))
+        .flex_shrink_0()
+        .rounded(px(5.))
+        .bg(rgb(0xd42b38))
+        .child(strong("NEW", 10., rgb(0xffffff)).line_height(px(12.)))
+}
+
 impl JetClash {
     pub(super) fn version_button(
         &self,
@@ -128,21 +140,29 @@ impl JetClash {
         cx: &Context<Self>,
     ) -> Button {
         let available = self.app_update.offer().is_some();
-        let label = format!("{}  {VERSION}", t("About JetClash"));
+        let label = if available {
+            format!(
+                "{}  {VERSION} · {}",
+                t("About JetClash"),
+                self.app_update.summary()
+            )
+        } else {
+            format!("{}  {VERSION}", t("About JetClash"))
+        };
         p.hit("about-app", label.clone())
             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
             .h(px(40.))
             .px(px(8.))
             .gap(px(12.))
+            .when(available && !stacked, |s| s.px(px(4.)).gap(px(6.)))
             .rounded(px(p.radius.pill))
             .flex_shrink_0()
             .hover(move |s| s.bg(p.hover))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .when(small, |s| s.justify_center().px_0())
-            .when(small && available, |s| {
-                s.child(icon(Icon::Download, 20., p.blue))
-            })
-            .when(!small || !available, |s| s.child(art(Art::Mark, 20.)))
+            .when(small && available, |s| s.flex_col().gap(px(2.)))
+            .child(art(Art::Mark, 20.))
+            .when(small && available, |s| s.child(new_badge()))
             .when(!small, |s| {
                 let name = text("JetClash", 14., p.ink)
                     .font_weight(FontWeight::MEDIUM)
@@ -154,11 +174,8 @@ impl JetClash {
                 let version = flow()
                     .gap(px(5.))
                     .flex_shrink_0()
-                    .when(available, |s| s.child(dot(p.blue, 6.)))
-                    .child(
-                        text(VERSION, 12., if available { p.blue } else { p.muted })
-                            .font_weight(FontWeight::MEDIUM),
-                    );
+                    .child(text(VERSION, 12., p.muted).font_weight(FontWeight::MEDIUM))
+                    .when(available, |s| s.child(new_badge()));
                 let labels = if stacked { col() } else { flow().gap(px(8.)) };
                 s.child(labels.flex_1().min_w_0().child(name).child(version))
             })
@@ -175,38 +192,42 @@ impl JetClash {
     }
 
     pub(super) fn begin_app_check(&mut self, cx: &mut Context<Self>) {
-        if !self.app_update.begin() {
+        if self.app_transfer.active() || !self.app_update.begin() {
             return;
         }
+        self.app_transfer = Default::default();
+        self.sync_desktop(cx);
         cx.notify();
+        let root = self.root.clone();
         let proxy = self
             .core
             .usable_port()
             .map(|port| format!("http://127.0.0.1:{port}"));
         let task = cx.background_executor().spawn(async move {
+            #[cfg(all(debug_assertions, feature = "ui-driver"))]
+            if driven() && std::env::var_os("JETCLASH_UI_UPDATE").is_some() {
+                return (app_transfer::preview_release(), true);
+            }
             if driven() || cfg!(test) {
                 // Automated UI runs are entirely local, including the retry path.
-                Err(CheckError::Unavailable)
+                (Err(CheckError::Unavailable), false)
             } else {
-                app::check_via(env!("CARGO_PKG_VERSION"), proxy.as_deref())
+                let result = app::check_via(env!("CARGO_PKG_VERSION"), proxy.as_deref());
+                let supported = matches!(&result, Ok(Release::Available(o)) if o.can_install())
+                    && crate::app_install::supported(&root);
+                (result, supported)
             }
         });
         cx.spawn(async move |view, cx| {
-            let result = task.await;
+            let (result, supported) = task.await;
             let _ = view.update(cx, |this, cx| {
+                this.app_transfer.supported = supported;
                 this.app_update = Check::Finished {
                     result,
                     at: jiff::Zoned::now().strftime("%H:%M").to_string(),
                 };
-                // A late completion must never reopen a dismissed dialog or
-                // replace an editor. The sidebar also keeps the update marker.
-                if this.app_update.offer().is_some() && !this.modal() && !this.suspended {
-                    this.notify(
-                        format!("JetClash · {}", this.app_update.summary()),
-                        false,
-                        cx,
-                    );
-                }
+                this.sync_desktop(cx);
+                // Discovery only adds the badge; the user chooses when to download.
                 cx.notify();
             });
         })
@@ -240,32 +261,41 @@ impl JetClash {
         let check = t("Check for Updates");
         let actions = if let Some(offer) = offer {
             let tag = offer.tag().to_owned();
+            let release = if self.app_transfer.supported {
+                tool("open-release", t("View release"), Icon::External, p)
+            } else {
+                action(
+                    "open-release",
+                    t("View release"),
+                    Some(Icon::External),
+                    true,
+                    p,
+                )
+            };
             flow()
                 .gap(px(4.))
-                .child(
-                    tool("recheck-app", check, Icon::Refresh, p)
-                        .on_click(cx.listener(|this, _, w, cx| this.check_app_updates(w, cx))),
-                )
-                .child(
-                    action(
-                        "open-release",
-                        t("View release"),
-                        Some(Icon::External),
-                        true,
-                        p,
+                .when(!self.app_transfer.active(), |s| {
+                    s.child(
+                        tool("recheck-app", check, Icon::Refresh, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if this.showing_about() {
+                                    this.begin_app_check(cx)
+                                }
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !driven()
-                            && this.showing_about()
-                            && let Some(current) = this
-                                .app_update
-                                .offer()
-                                .filter(|release| release.tag() == tag)
-                        {
-                            cx.open_url(&current.url());
-                        }
-                    })),
-                )
+                })
+                .child(release.on_click(cx.listener(move |this, _, _, cx| {
+                    if !driven()
+                        && this.showing_about()
+                        && let Some(current) = this
+                            .app_update
+                            .offer()
+                            .filter(|release| release.tag() == tag)
+                    {
+                        cx.open_url(&current.url());
+                    }
+                })))
         } else {
             flow().child(
                 action("check-version", check, Some(Icon::Refresh), false, p)
@@ -305,7 +335,12 @@ impl JetClash {
                             .min_w(px(158.))
                             .gap(px(3.))
                             .when(i18n::rtl(), |s| s.items_end().text_right())
-                            .child(strong(t("Software update"), 14., p.ink))
+                            .child(
+                                flow()
+                                    .gap(px(8.))
+                                    .child(strong(t("Software update"), 14., p.ink))
+                                    .when(offer.is_some(), |s| s.child(new_badge())),
+                            )
                             .child(
                                 text(status.clone(), 13., status_color)
                                     .id("app-update-status")
@@ -318,6 +353,7 @@ impl JetClash {
                     )
                     .child(actions),
             )
+            .when(offer.is_some(), |s| s.child(self.transfer_panel(p, cx)))
             .when_some(notes, |panel, notes| {
                 panel
                     .child(divider(p))

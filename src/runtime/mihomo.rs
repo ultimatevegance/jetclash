@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     controller::Controller,
-    data::{Mode, Network, Profile, State, now, private_dir},
+    data::{Mode, Network, Profile, State, private_dir},
     system_proxy::{SystemProxy, manual_bypass},
     watchdog::Managed,
 };
@@ -602,7 +602,7 @@ impl Engine {
                     );
                 }
                 Ok(None) if started.elapsed() < Duration::from_secs(5) => {
-                    thread::sleep(Duration::from_millis(12))
+                    thread::sleep(startup_poll_delay(started.elapsed(), 12))
                 }
                 result => {
                     terminate(&mut check)?;
@@ -612,6 +612,18 @@ impl Engine {
             }
         }
     }
+}
+
+// Probe fast starts promptly, then return to the usual polling interval.
+// Slow controller requests already consume the early budget.
+fn startup_poll_delay(elapsed: Duration, ceiling_ms: u64) -> Duration {
+    let delay = match elapsed.as_millis() {
+        0..=7 => 4,
+        8..=31 => 8,
+        32..=95 => 16,
+        _ => ceiling_ms,
+    };
+    Duration::from_millis(delay.min(ceiling_ms))
 }
 
 impl Plan {
@@ -630,12 +642,16 @@ impl Plan {
     }
 
     fn validate(&self) -> Result<()> {
+        self.validate_with(|file| self.write_to(file))
+    }
+
+    fn validate_with(&self, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
         #[cfg(unix)]
         check_engine_permissions(&self.bin)?;
         // An unnamed file keeps a killed validator from leaving a readable
         // YAML copy behind. Mihomo reads -f - from stdin without a pipe writer.
         let mut file = tempfile::tempfile_in(&self.dir)?;
-        self.write_to(&mut file)?;
+        write(&mut file)?;
         file.rewind()?;
         let mut check = engine_process(&self.bin, &self.dir, Path::new("-"))
             .arg("-t")
@@ -657,7 +673,7 @@ impl Plan {
                     bail!("Invalid configuration. {detail}");
                 }
                 Ok(None) if started.elapsed() < Duration::from_secs(12) => {
-                    thread::sleep(Duration::from_millis(12))
+                    thread::sleep(startup_poll_delay(started.elapsed(), 12))
                 }
                 result => {
                     terminate(&mut check)?;
@@ -807,7 +823,7 @@ struct Live {
     api: Controller,
     plan: Plan,
     version: String,
-    since: u64,
+    started_at: Instant,
     instance: Uuid,
     tun: Option<bool>,
     control: Control,
@@ -852,16 +868,19 @@ impl Live {
         plan.preflight(None)?;
         let mut forwards = forwarding::Listeners::default();
         forwards.stage(&plan.net)?;
-        let (process, config_file, records, api) =
+        let (process, started_at, config_file, records, api) =
             update::launch(&plan.root, &plan.engine, || {
                 #[cfg(any(target_os = "macos", windows))]
                 if let Some(lease) = tunnel.as_mut() {
                     let access = lease.launch()?;
+                    // The service confirms a new session and PID, not an OS birth time.
+                    let started_at = Instant::now();
                     let api = Controller::hosted(access.clone());
                     // The service has no stdout/stderr bridge. Private child
                     // diagnostics must never reach ordinary application logs.
                     return Ok((
                         Process::Service(access),
+                        started_at,
                         None,
                         std::sync::mpsc::channel().1,
                         api,
@@ -876,11 +895,12 @@ impl Live {
                 };
                 #[cfg(not(target_os = "linux"))]
                 let mut process = crate::watchdog::spawn(&plan.bin, &plan.dir)?;
+                let started_at = Instant::now();
                 let records = process.pipes();
                 let api = Controller::new(plan.endpoints.controller, &plan.endpoints.secret);
                 #[cfg(any(target_os = "macos", windows))]
                 let process = Process::Local(process);
-                Ok((process, config_file, records, api))
+                Ok((process, started_at, config_file, records, api))
             })?;
         Ok(Self {
             process,
@@ -894,7 +914,7 @@ impl Live {
             api,
             plan,
             version: String::new(),
-            since: now(),
+            started_at,
             instance: Uuid::new_v4(),
             tun: None,
             control: Control::Recheck,
@@ -947,9 +967,8 @@ impl Live {
                                 msgid!("Selection mismatch")
                             );
                         }
-                        live.plan.verify_route_config(&live.api.tunnel_config()?)?;
                         ensure!(live.process.try_wait()?.is_none(), "Core stopped");
-                        lease.commit(&live.process, &live.api)?;
+                        lease.commit(&live.process, &live.api, &live.plan)?;
                         live.verify(&live.plan)?;
                         live.verify_tunnel_for_reload()?;
                     }
@@ -962,7 +981,7 @@ impl Live {
                 live.verify(&live.plan).context(msgid!("Startup failed"))?;
                 bail!(msgid!("Controller timeout"));
             }
-            thread::sleep(Duration::from_millis(32));
+            thread::sleep(startup_poll_delay(started.elapsed(), 32));
         }
     }
     fn verify(&self, plan: &Plan) -> Result<()> {
@@ -1166,7 +1185,8 @@ pub struct CoreStatus {
     pub rule_targets: Option<Arc<[String]>>,
     pub mixed: u16,
     pub controller: u16,
-    pub since: u64,
+    /// Monotonic launch confirmation, stable across in-place configuration changes.
+    pub started_at: Option<Instant>,
     pub pid: Option<u32>,
 }
 
@@ -1251,7 +1271,7 @@ impl Mihomo {
                 status.controller = live.plan.endpoints.controller;
             }
             status.version.clone_from(&live.version);
-            status.since = live.since;
+            status.started_at = Some(live.started_at);
             status.pid = Some(live.process.id());
         }
         status
@@ -1981,6 +2001,26 @@ impl Drop for Mihomo {
 mod tests {
     use super::*;
     use crate::data::atomic_write;
+
+    #[test]
+    fn startup_probes_catch_fast_boot_without_sustained_busy_polling() {
+        // Simulate immediate failures until the child is ready. No clock,
+        // process or listening port is involved.
+        for (ceiling, ready, detected) in [(12, 3, 4), (32, 6, 8), (32, 15, 16), (32, 42, 48)] {
+            let mut elapsed = Duration::ZERO;
+            while elapsed < Duration::from_millis(ready) {
+                let delay = startup_poll_delay(elapsed, ceiling);
+                assert!(delay >= Duration::from_millis(4));
+                assert!(delay <= Duration::from_millis(ceiling));
+                elapsed += delay;
+            }
+            assert_eq!(elapsed, Duration::from_millis(detected));
+            assert_eq!(
+                startup_poll_delay(Duration::from_millis(100), ceiling),
+                Duration::from_millis(ceiling)
+            );
+        }
+    }
 
     #[cfg(any(target_os = "macos", windows))]
     #[test]

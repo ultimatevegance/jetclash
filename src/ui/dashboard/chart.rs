@@ -41,11 +41,10 @@ fn draw_series(
     b: Bounds<Pixels>,
     samples: &[Sample],
     point_at: impl Fn(&Sample) -> Point<Pixels>,
-    gap_ms: u64,
     color: Rgba,
     mini: bool,
 ) {
-    for run in samples.chunk_by(|a, b| b.timestamp_ms - a.timestamp_ms <= gap_ms) {
+    for run in samples.chunk_by(|a, b| a.segment_start_ms == b.segment_start_ms) {
         if run.len() < 2 {
             continue;
         }
@@ -117,7 +116,6 @@ pub(super) fn sparkline(samples: Rc<[Sample]>, signal: Signal, color: Rgba, shor
                         b,
                         &samples,
                         at,
-                        3500,
                         if peak == 0 { color.alpha(0.36) } else { color },
                         true,
                     );
@@ -128,7 +126,7 @@ pub(super) fn sparkline(samples: Rc<[Sample]>, signal: Signal, color: Rgba, shor
 }
 
 struct Plot {
-    samples: Vec<Sample>,
+    samples: Rc<[Sample]>,
     end: u64,
     span: u64,
     ceiling: u64,
@@ -137,7 +135,8 @@ struct Plot {
 }
 
 impl Plot {
-    fn new(samples: Vec<Sample>, seconds: u64, cursor: Option<f32>) -> Self {
+    fn new(samples: impl Into<Rc<[Sample]>>, seconds: u64, cursor: Option<f32>) -> Self {
+        let samples = samples.into();
         let peak = samples
             .iter()
             .map(|s| s.up.max(s.down))
@@ -190,15 +189,7 @@ impl Plot {
                 b.bottom() - b.size.height * (n as f32 / self.ceiling as f32),
             )
         };
-        draw_series(
-            w,
-            b,
-            &self.samples,
-            point_at,
-            (self.span / 120).max(3500),
-            color,
-            false,
-        );
+        draw_series(w, b, &self.samples, point_at, color, false);
         let at = point_at(self.selected.map_or(last, |i| &self.samples[i]));
         for (radius, paint) in [(6., color.alpha(0.18)), (3., color)] {
             let r = px(radius);
@@ -213,24 +204,32 @@ impl Plot {
 impl JetClash {
     pub(super) fn chart(&self, width: f32, short: bool, p: Palette, cx: &Context<Self>) -> Div {
         let narrow = width < 525.;
-        let seconds = self.home.seconds;
-        let plot = Plot::new(self.metrics.series(seconds, 480), seconds, self.home.cursor);
+        let detailed = self.page == Watch::Traffic;
+        let (seconds, samples) = if detailed {
+            let stats = &self.home.statistics;
+            (stats.seconds, stats.snapshot(&self.metrics).samples.clone())
+        } else {
+            let seconds = self.home.seconds;
+            (seconds, self.metrics.series(seconds, 480).into())
+        };
+        let plot = Plot::new(samples, seconds, self.home.cursor);
         let selected = plot
             .selected
             .map(|i| (plot.samples[i], plot.x(&plot.samples[i])));
+        let five_minutes = (300, "5m", t("5 min"));
+        let hour = (3600, "1h", t("1 hr"));
+        let day = (86400, "24h", t("24 hr"));
+        let periods = if detailed {
+            [five_minutes, hour, (21600, "6h", t("6 hr")), day]
+        } else {
+            [(60, "1m", t("1 min")), five_minutes, hour, day]
+        };
         let mut times = motion::track(
             p,
             "traffic-span",
-            [60, 300, 3600, 86400]
-                .iter()
-                .position(|sec| *sec == seconds),
+            periods.iter().position(|(sec, _, _)| *sec == seconds),
         );
-        for (sec, abbrev, label) in [
-            (60, "1m", t("1 min")),
-            (300, "5m", t("5 min")),
-            (3600, "1h", t("1 hr")),
-            (86400, "24h", t("24 hr")),
-        ] {
+        for (sec, abbrev, label) in periods {
             let text = if narrow || label.chars().count() > 7 {
                 abbrev
             } else {
@@ -241,7 +240,11 @@ impl JetClash {
                     .aria_label(label)
                     .px(px(if narrow { 8. } else { 10. }))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.home.seconds = sec;
+                        if detailed {
+                            app.home.statistics.select(sec);
+                        } else {
+                            app.home.seconds = sec;
+                        }
                         app.home.cursor = None;
                         cx.notify();
                     })),
@@ -371,6 +374,7 @@ impl JetClash {
             60 => ["−60s", "−45s", "−30s", "−15s"],
             300 => ["−5m", "−225s", "−150s", "−75s"],
             3600 => ["−1h", "−45m", "−30m", "−15m"],
+            21600 => ["−6h", "−4h30", "−3h", "−1h30"],
             _ => ["−24h", "−18h", "−12h", "−6h"],
         };
         card(p)
@@ -439,6 +443,7 @@ mod tests {
     fn cursor_selects_only_an_observed_time() {
         let samples = [1000, 2000, 60000].map(|timestamp_ms| Sample {
             timestamp_ms,
+            segment_start_ms: if timestamp_ms == 60000 { 60000 } else { 1000 },
             up: 0,
             down: 2200,
             connections: 2,

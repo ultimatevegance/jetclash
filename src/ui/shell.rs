@@ -43,7 +43,10 @@ pub(super) struct PageSearches(HashMap<Watch, (String, Search)>);
 
 impl PageSearches {
     fn switch(&mut self, from: Watch, to: Watch, current: (String, Search)) -> (String, Search) {
-        if matches!(from, Watch::Connections | Watch::Rules | Watch::Logs) {
+        if matches!(
+            from,
+            Watch::Connections | Watch::Traffic | Watch::Rules | Watch::Logs
+        ) {
             self.0.insert(from, current);
         }
         self.0.remove(&to).unwrap_or_default()
@@ -58,7 +61,7 @@ mod search_tests {
     fn inspect_pages_recover_only_their_own_query_and_flags() {
         use Watch::*;
         let mut history = PageSearches::default();
-        let pages = [Connections, Rules, Logs];
+        let pages = [Connections, Rules, Logs, Traffic];
         for (i, from) in pages.iter().copied().enumerate() {
             let options = Search {
                 match_case: i == 0,
@@ -99,11 +102,12 @@ actions!(
     ]
 );
 
-pub(super) const PAGES: [Watch; 8] = [
+pub(super) const PAGES: [Watch; 9] = [
     Watch::Home,
     Watch::Proxies,
     Watch::Profiles,
     Watch::Connections,
+    Watch::Traffic,
     Watch::Rules,
     Watch::Logs,
     Watch::Tests,
@@ -115,6 +119,7 @@ pub(super) fn info(page: Watch) -> (&'static str, &'static str, Icon) {
         Watch::Proxies => ("proxies", t("Proxies"), Icon::Proxies),
         Watch::Profiles => ("profiles", t("Profiles"), Icon::Profiles),
         Watch::Connections => ("connections", t("Connections"), Icon::Connections),
+        Watch::Traffic => ("traffic", t("Traffic statistics"), Icon::Trend),
         Watch::Rules => ("rules", t("Rules"), Icon::Rules),
         Watch::Logs => ("logs", t("Logs"), Icon::Log),
         Watch::Tests => ("tests", t("Diagnostics"), Icon::Tests),
@@ -126,7 +131,7 @@ pub(super) fn page(name: &str) -> Option<Watch> {
     PAGES.into_iter().find(|p| info(*p).0 == name)
 }
 fn order(p: &Preferences) -> Vec<Watch> {
-    let mut pages = Vec::with_capacity(7);
+    let mut pages = Vec::with_capacity(PAGES.len() - 1);
     for page in p.menu_order.iter().filter_map(|n| page(n)).chain(PAGES) {
         if page != Watch::Settings
             && !p.hidden_pages.iter().any(|id| id == info(page).0)
@@ -215,6 +220,7 @@ impl JetClash {
             } else if self.page == Watch::Connections {
                 self.inspect.leave_connection_rule();
             }
+            self.home.leave_chart();
             self.page = page;
             self.search_options = options;
             self.search.update(cx, |s, cx| s.set_value(query, w, cx));
@@ -628,46 +634,17 @@ impl JetClash {
                 None => message.into_any_element(),
             }
         };
-        let pos = &self.display_preferences().notice_position;
         let (glyph, color) = match notice.kind {
             NoticeKind::Success => (Icon::CheckCircle, p.green),
             NoticeKind::Info => (Icon::Info, p.blue),
             NoticeKind::Error => (Icon::Warning, p.red),
         };
-        let mut anchor = div().absolute().opacity(animation.alpha);
-        anchor = if pos.starts_with("top") {
-            anchor.top(px(61. - animation.offset))
-        } else {
-            anchor.bottom(px(50. - animation.offset))
-        };
-        // Keep the whole navigation rail operable while a notification is up,
-        // including during collapse and when the sidebar is on the right.
-        let (left, right) = if i18n::rtl() { (0., side) } else { (side, 0.) };
-        anchor = if pos.ends_with("left") {
-            anchor.left(px(left + 25.))
-        } else if pos.ends_with("center") {
-            anchor
-                .left(px(left))
-                .right(px(right))
-                .flex()
-                .justify_center()
-        } else {
-            anchor.right(px(right + 26.))
-        };
+        let anchor = self
+            .notice_anchor(side, animation.offset)
+            .opacity(animation.alpha);
         Some(
             anchor.child(
-                row()
-                    .occlude()
-                    .when(i18n::rtl(), |s| s.flex_row_reverse())
-                    .bg(p.panel)
-                    .border_1()
-                    .border_color(p.edge)
-                    .shadow(overlay_shadows(p))
-                    .rounded(px(p.radius.card))
-                    .max_w(px(525.))
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .py(px(10.))
+                notice_card(p)
                     .child(icon(glyph, 18., color))
                     .child(message)
                     .when(opened.is_some(), |s| {
@@ -695,6 +672,43 @@ impl JetClash {
             ),
         )
     }
+    fn notice_anchor(&self, side: f32, offset: f32) -> Div {
+        let pos = &self.display_preferences().notice_position;
+        let anchor = div().absolute();
+        let anchor = if pos.starts_with("top") {
+            anchor.top(px(61. - offset))
+        } else {
+            anchor.bottom(px(50. - offset))
+        };
+        // Keep the navigation rail operable even during collapse and in RTL.
+        let (left, right) = if i18n::rtl() { (0., side) } else { (side, 0.) };
+        if pos.ends_with("left") {
+            anchor.left(px(left + 25.))
+        } else if pos.ends_with("center") {
+            anchor
+                .left(px(left))
+                .right(px(right))
+                .flex()
+                .justify_center()
+        } else {
+            anchor.right(px(right + 26.))
+        }
+    }
+}
+
+pub(super) fn notice_card(p: Palette) -> Div {
+    row()
+        .occlude()
+        .when(i18n::rtl(), |s| s.flex_row_reverse())
+        .bg(p.panel)
+        .border_1()
+        .border_color(p.edge)
+        .shadow(overlay_shadows(p))
+        .rounded(px(p.radius.card))
+        .max_w(px(525.))
+        .gap(px(12.))
+        .px(px(16.))
+        .py(px(10.))
 }
 
 fn shortcut(key: &'static str, p: Palette) -> Div {
@@ -751,6 +765,7 @@ impl Render for JetClash {
             Watch::Profiles => self.profiles_page(p, area, cx),
             Watch::Proxies => self.proxies_page(p, area, cx),
             Watch::Connections => self.connections_page(p, area, cx),
+            Watch::Traffic => self.traffic_page(p, area, short, w, cx),
             Watch::Rules => self.rules_page(p, area, cx),
             Watch::Logs => self.logs_page(p, area, cx),
             Watch::Tests => self.tests_page(p, area, cx),
@@ -770,7 +785,10 @@ impl Render for JetClash {
             None
         };
         let overlay = self.modal_layer.render(dialog, p, w, cx);
-        let toast = self.toast(side, p, w, cx);
+        let toast = self.toast(side, p, w, cx).or_else(|| {
+            self.transfer_notice(p, cx)
+                .map(|notice| self.notice_anchor(side, 0.).child(notice))
+        });
         row()
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .track_focus(&self.focus)

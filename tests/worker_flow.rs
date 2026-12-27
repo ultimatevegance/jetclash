@@ -580,6 +580,27 @@ fn paused_forward_reaps_a_late_half_closed_tcp_connection() -> Result<()> {
 
 #[test]
 #[ignore = "requires bundled stable Mihomo"]
+fn visible_inactive_windows_keep_sampling_without_tray_speed() -> Result<()> {
+    let mut w = Session::start(vec![Profile::local("Local", yaml("Local"))])?;
+    let mut prefs = w.state.preferences.clone();
+    prefs.pause_on_blur = true;
+    prefs.tray_speed = false;
+    prefs.live_interval_ms = 250;
+    w.run(Command::Preferences(Box::new(prefs)))?;
+    for page in [Watch::Home, Watch::Connections, Watch::Traffic] {
+        w.client.send(Command::Watch(page, false))?;
+        let before = w.samples.len();
+        w.until("three consecutive visible, inactive samples", |s| {
+            s.samples.len() >= before + 3
+        })?;
+    }
+    assert!(w.failures.is_empty());
+    w.reopen()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
 fn home_memory_fills_later_traffic_and_respects_preferences() -> Result<()> {
     let mut w = Session::start(vec![Profile::local("Local", yaml("Local"))])?;
     let native = w.api().connections()?.memory;

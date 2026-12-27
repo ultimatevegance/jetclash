@@ -160,12 +160,16 @@ impl Lease {
         })
     }
 
-    fn reserve(&mut self, plan: &Plan) -> Result<()> {
+    fn validate_and_reserve(&mut self, plan: &Plan) -> Result<()> {
         ensure!(matches!(self.phase, Phase::Prepared), UNVERIFIED);
-        self.phase = Phase::Reserved(Box::new(hosted::Reservation::new(
-            plan.service_document()?,
-            &plan.root,
-        )?));
+        // Materialize the full provider/rule tree once. Reservation checks
+        // policy again on the exact document passed to the local validator.
+        let document = plan.service_document()?;
+        plan.validate_with(|file| {
+            serde_json::to_writer(file, &document)?;
+            Ok(())
+        })?;
+        self.phase = Phase::Reserved(Box::new(hosted::Reservation::new(document, &plan.root)?));
         Ok(())
     }
 
@@ -204,8 +208,15 @@ impl Lease {
         Ok(())
     }
 
-    pub(super) fn commit(&mut self, process: &Process, api: &Controller) -> Result<()> {
-        self.verify(process, &api.tunnel_config()?)?;
+    pub(super) fn commit(
+        &mut self,
+        process: &Process,
+        api: &Controller,
+        plan: &Plan,
+    ) -> Result<()> {
+        let status = api.tunnel_config()?;
+        plan.verify_route_config(&status)?;
+        self.verify(process, &status)?;
         let Phase::Running { session, committed } = &mut self.phase else {
             bail!(ENDED)
         };
@@ -267,7 +278,12 @@ impl Lease {
         self.binding.verify_child(process.id(), status)
     }
 
-    pub(super) fn commit(&mut self, process: &Process, api: &Controller) -> Result<()> {
+    pub(super) fn commit(
+        &mut self,
+        process: &Process,
+        api: &Controller,
+        plan: &Plan,
+    ) -> Result<()> {
         let pid = process.id();
         let lifetime = process.tunnel_lifetime()?;
         let Phase::Prepared(session) = &mut self.phase else {
@@ -275,7 +291,9 @@ impl Lease {
         };
         let binding = self.binding.clone();
         let api = api.clone();
-        binding.verify_child(pid, &api.tunnel_config()?)?;
+        let status = api.tunnel_config()?;
+        plan.verify_route_config(&status)?;
+        binding.verify_child(pid, &status)?;
         // Keep the session until commit and its first readback both succeed.
         // If either fails, failed_start must still collect the stop receipt.
         session.commit().context(UNVERIFIED)?;
@@ -487,7 +505,9 @@ impl Mihomo {
             .prepare_tun_plan(state, &mut previous, &lease.binding)
             .map_err(|error| lease.abort(error))?;
         #[cfg(any(target_os = "macos", windows))]
-        lease.reserve(&next)?;
+        lease.validate_and_reserve(&next)?;
+        #[cfg(target_os = "linux")]
+        next.validate().map_err(|error| lease.abort(error))?;
         self.activate_prepared(lease, next, previous)
     }
 
@@ -562,7 +582,6 @@ impl Mihomo {
             old.capture_route(self.api()?)?;
             next.inherit_route(old);
         }
-        next.validate()?;
         Ok(next)
     }
 
@@ -910,6 +929,7 @@ mod tests {
         let binding = Lease::prepare(&state.network)?.binding.clone();
         let mut previous = core.live.as_ref().map(|live| live.plan.clone());
         let next = core.prepare_tun_plan(&state, &mut previous, &binding)?;
+        next.validate()?;
         let lease = Lease {
             binding,
             phase: Phase::Stopped,

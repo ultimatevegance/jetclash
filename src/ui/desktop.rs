@@ -46,26 +46,179 @@ fn hotkeys_legacy_switch_conflict_and_restore() {
     assert_eq!(hotkey_rollback(&prefs, &working), None);
 }
 
-fn tray_choices(group: &Group, count: usize) -> Vec<&Node> {
-    let mut choices: Vec<_> = group.nodes.iter().take(count).collect();
-    if count > 0
-        && count < group.nodes.len()
+fn hidden_groups(groups: &[Group], show_hidden: bool) -> HashSet<&str> {
+    groups
+        .iter()
+        .filter(|g| g.hidden && !show_hidden)
+        .map(|g| g.name.as_str())
+        .collect()
+}
+
+fn visible_node(node: &Node, hidden: &HashSet<&str>) -> bool {
+    !node.name.is_empty() && !hidden.contains(node.name.as_str()) && !node.name.contains("://")
+}
+
+fn test_nodes<'a>(group: &'a Group, hidden: &'a HashSet<&str>) -> impl Iterator<Item = &'a Node> {
+    group
+        .nodes
+        .iter()
+        .filter(|n| !n.kind.is_empty() && visible_node(n, hidden))
+}
+
+fn tray_choices<'a>(
+    group: &'a Group,
+    hidden: &HashSet<&str>,
+    remaining: &mut usize,
+) -> (Vec<&'a Node>, bool) {
+    let mut visible = group
+        .nodes
+        .iter()
+        .filter(|n| visible_node(n, hidden))
+        .peekable();
+    let mut choices: Vec<_> = visible.by_ref().take((*remaining).min(80)).collect();
+    let truncated = visible.peek().is_some();
+    if truncated
+        && !choices.is_empty()
         && !group.now.is_empty()
         && !choices.iter().any(|node| node.name == group.now)
-        && let Some(selected) = group.nodes[count..]
-            .iter()
-            .find(|node| node.name == group.now)
+        && let Some(selected) = visible.find(|node| node.name == group.now)
     {
         choices.pop();
         choices.insert(0, selected);
     }
-    choices
+    *remaining -= choices.len();
+    (choices, truncated)
+}
+
+pub(super) fn retain_route_delays(cache: &mut proxies::DelayCache, old: &[Group], new: &[Group]) {
+    if cache.is_empty() {
+        return;
+    }
+    let mut previous: HashMap<_, _> = old.iter().map(|g| (g.name.as_str(), g)).collect();
+    let mut kept = HashMap::new();
+    let mut changed = Vec::new();
+    for group in new {
+        let name = group.name.as_str();
+        let Some(before) = previous.remove(name).filter(|g| g.same_delay_source(group)) else {
+            changed.push(name);
+            continue;
+        };
+        if before.now != group.now {
+            changed.push(name);
+        }
+        if let Some((key, rows)) = cache.remove_entry(name) {
+            kept.insert(key, rows);
+        }
+    }
+    *cache = kept;
+    changed.extend(previous.into_keys());
+    if changed.is_empty() || cache.is_empty() {
+        return;
+    }
+
+    // Follow selected edges backwards once, even for shared or cyclic routes.
+    // A measurement of H in any menu is stale, but H's own leaf tests survive.
+    let mut parents = HashMap::<_, Vec<_>>::new();
+    for group in new {
+        if !group.now.is_empty() {
+            parents
+                .entry(group.now.as_str())
+                .or_default()
+                .push(group.name.as_str());
+        }
+    }
+    let mut stale = HashSet::new();
+    while let Some(name) = changed.pop() {
+        if stale.insert(name)
+            && let Some(groups) = parents.remove(name)
+        {
+            changed.extend(groups);
+        }
+    }
+    cache.retain(|_, rows| {
+        rows.retain(|name, _| !stale.contains(name.as_str()));
+        !rows.is_empty()
+    });
+}
+
+fn tray_delay(
+    cache: &proxies::DelayCache,
+    state: &State,
+    group: &Group,
+    node: &Node,
+    nested: bool,
+) -> Delay {
+    // Generic controller history has no indication of which exit was tested.
+    if nested
+        && !cache
+            .get(group.name.as_str())
+            .is_some_and(|rows| rows.contains_key(&node.name))
+    {
+        return Delay::Untested;
+    }
+    proxies::lookup_delay(cache, state, group, node)
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_route_change_drops_only_measurements_through_changed_descendants() {
+    let group = |name: &str, now: &str, nodes: &[&str]| Group {
+        name: name.into(),
+        now: now.into(),
+        nodes: nodes
+            .iter()
+            .map(|&name| Node {
+                name: name.into(),
+                kind: "Proxy".into(),
+                delay: Some(630),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let old = [
+        group("Root", "G", &["G"]),
+        group("G", "H", &["H", "C"]),
+        group("H", "A", &["A", "B"]),
+    ];
+    let mut cache = proxies::DelayCache::new();
+    for g in &old {
+        for node in &g.nodes {
+            cache
+                .entry(g.name.as_str().into())
+                .or_default()
+                .insert(node.name.clone(), Delay::Measured(630));
+        }
+    }
+    let mut new = old.clone();
+    new[2].record_selection(Some("B".into()));
+    retain_route_delays(&mut cache, &old, &new);
+    assert!(!cache["G"].contains_key("H"));
+    assert!(!cache.contains_key("Root"));
+    assert_eq!(cache["G"]["C"], Delay::Measured(630));
+    assert_eq!(cache["H"]["B"], Delay::Measured(630));
+    let state = State::default();
+    let parent = &new[1];
+    let child = &parent.nodes[0];
+    assert_eq!(
+        tray_delay(&cache, &state, parent, child, true),
+        Delay::Untested
+    );
+    cache
+        .get_mut("G")
+        .unwrap()
+        .insert("H".into(), Delay::Measured(42));
+    retain_route_delays(&mut cache, &new, &new);
+    assert_eq!(
+        tray_delay(&cache, &state, parent, child, true),
+        Delay::Measured(42)
+    );
 }
 
 fn tray_latency(delay: Delay) -> Option<jetclash_desktop::TrayLatency> {
     use jetclash_desktop::{LatencyTone, TrayLatency};
     Some(match delay {
         Delay::Measured(ms) => TrayLatency {
+            measured: true,
             text: format!("{ms} ms"),
             tone: if ms < 180 {
                 LatencyTone::Fast
@@ -76,19 +229,84 @@ fn tray_latency(delay: Delay) -> Option<jetclash_desktop::TrayLatency> {
             },
         },
         Delay::Timeout => TrayLatency {
+            measured: false,
             text: t("Timeout").into(),
             tone: LatencyTone::Slow,
         },
         Delay::Error => TrayLatency {
+            measured: false,
             text: t("Failed").into(),
             tone: LatencyTone::Slow,
         },
         Delay::Testing => TrayLatency {
+            measured: false,
             text: t("Testing").into(),
             tone: LatencyTone::Testing,
         },
         Delay::Untested => return None,
     })
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_test_excludes_hidden_missing_and_url_members() {
+    let groups = [Group {
+        name: "private".into(),
+        hidden: true,
+        ..Default::default()
+    }];
+    let g = Group {
+        nodes: ["private", "https://example.invalid/token", "", "A"]
+            .map(|name| Node {
+                name: name.into(),
+                kind: "Direct".into(),
+                ..Default::default()
+            })
+            .into_iter()
+            .chain([Node {
+                name: "missing".into(),
+                ..Default::default()
+            }])
+            .collect(),
+        ..Default::default()
+    };
+    let hidden = hidden_groups(&groups, false);
+    assert_eq!(
+        test_nodes(&g, &hidden)
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>(),
+        ["A"]
+    );
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_filters_before_spending_the_visible_budget() {
+    let hidden = HashSet::from(["private"]);
+    let node = |name: &str| Node {
+        name: name.into(),
+        ..Default::default()
+    };
+    let mut group = Group {
+        now: "private".into(),
+        nodes: (0..40)
+            .flat_map(|_| [node("private"), node("https://example.invalid")])
+            .chain([node("A")])
+            .collect(),
+        ..Default::default()
+    };
+    let mut remaining = 350;
+    let (choices, more) = tray_choices(&group, &hidden, &mut remaining);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].name, "A");
+    assert!(!more);
+    assert_eq!(remaining, 349);
+    group.nodes.extend([node("B"), node("private")]);
+    remaining = 1;
+    let (choices, more) = tray_choices(&group, &hidden, &mut remaining);
+    assert_eq!(choices[0].name, "A");
+    assert!(more);
+    assert_eq!(remaining, 0);
 }
 
 #[cfg(test)]
@@ -105,15 +323,17 @@ fn tray_selection_uses_the_actual_node_within_budget() {
             .collect(),
         ..Default::default()
     };
-    let choices = tray_choices(&group, 80);
+    let (choices, more) = tray_choices(&group, &HashSet::new(), &mut 350);
+    assert!(more);
     assert_eq!(choices.len(), 80);
     assert_eq!(choices[0].delay, Some(999));
     assert_eq!(choices[79].name, "78");
     group.now = "removed".into();
-    assert_eq!(tray_choices(&group, 1)[0].name, "0");
+    assert_eq!(tray_choices(&group, &HashSet::new(), &mut 1).0[0].name, "0");
     assert_eq!(
         tray_latency(Delay::Measured(37)),
         Some(jetclash_desktop::TrayLatency {
+            measured: true,
             text: "37 ms".into(),
             tone: jetclash_desktop::LatencyTone::Fast,
         })
@@ -294,6 +514,8 @@ fn switch_failures_are_independent_across_groups_and_profile() {
 
 #[derive(Default)]
 pub(super) struct Integration {
+    pub(super) test_generation: u64,
+    pub(super) test_ticket: Option<u64>,
     switches: Switches,
     handle: Option<Desktop>,
     state: TrayState,
@@ -303,6 +525,82 @@ pub(super) struct Integration {
     restart: Restart,
     hotkeys: BTreeMap<String, String>,
     observed_hotkeys_enabled: bool,
+}
+
+impl Integration {
+    pub(super) fn core_changed(&mut self, old: &CoreStatus, new: &CoreStatus) {
+        if new.running != old.running
+            || new.instance != old.instance
+            || new.control_unavailable != old.control_unavailable
+        {
+            self.test_generation += 1;
+        }
+    }
+
+    pub(super) fn groups_changed(&mut self, old: &[Group], new: &[Group]) {
+        if !self.state.testable_groups.is_empty()
+            && (old.len() != new.len()
+                || old.iter().zip(new).any(|(a, b)| {
+                    a.hidden != b.hidden || a.selectable != b.selectable || !a.same_delay_source(b)
+                }))
+        {
+            self.test_generation += 1;
+        }
+    }
+
+    fn can_test(&self, name: &str, generation: u64) -> bool {
+        self.state.running
+            && generation == self.test_generation
+            && self.test_ticket.is_none()
+            && self.state.testable_groups.iter().any(|g| g == name)
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_recovery_invalidates_queued_tests() {
+    let mut tray = Integration::default();
+    tray.state.testable_groups.push("G".into());
+    tray.state.running = true;
+    let live = CoreStatus {
+        running: true,
+        ..Default::default()
+    };
+    let mut lost = live.clone();
+    lost.control_unavailable = true;
+    tray.core_changed(&live, &lost);
+    let during = tray.test_generation;
+    tray.core_changed(&lost, &live);
+    assert!(!tray.can_test("G", 0));
+    assert!(!tray.can_test("G", during));
+    assert!(tray.can_test("G", tray.test_generation));
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_tests_reject_stale_stopped_and_duplicate_requests() {
+    let mut tray = Integration::default();
+    tray.state.testable_groups.push("G".into());
+    assert!(!tray.can_test("G", 0));
+    tray.state.running = true;
+    assert!(tray.can_test("G", 0));
+    tray.test_ticket = Some(1);
+    assert!(!tray.can_test("G", 0));
+    tray.test_ticket = None;
+    let before = Group {
+        name: "G".into(),
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.now = "B".into();
+    tray.groups_changed(std::slice::from_ref(&before), std::slice::from_ref(&after));
+    assert!(tray.can_test("G", 0));
+    after.nodes.push(Node {
+        name: "new".into(),
+        ..Default::default()
+    });
+    tray.groups_changed(&[before], &[after]);
+    assert!(!tray.can_test("G", 0));
 }
 
 // Window activation is asynchronous, in particular after ShowWindowAsync on
@@ -395,7 +693,7 @@ impl JetClash {
         {
             self.notice = None;
         }
-        self.sync_warning();
+        self.sync_tray_flags();
         cx.notify();
     }
 
@@ -414,15 +712,22 @@ impl JetClash {
         true
     }
 
-    fn sync_warning(&mut self) {
+    fn tray_test_busy(&self) -> bool {
+        self.testing || self.desktop.test_ticket.is_some() || !self.pending.is_empty()
+    }
+
+    fn sync_tray_flags(&mut self) {
         let warning = self.desktop.switches.warning();
-        if warning != self.desktop.state.switch_failed
+        let busy = self.tray_test_busy();
+        let state = &mut self.desktop.state;
+        let previous = (state.switch_failed, state.test_busy);
+        if previous != (warning, busy)
             && let Some(handle) = &mut self.desktop.handle
         {
-            self.desktop.state.switch_failed = warning;
-            if handle.update(&self.desktop.state).is_err() {
+            (state.switch_failed, state.test_busy) = (warning, busy);
+            if handle.update(state).is_err() {
                 // Retry on the next poll without replacing the original error.
-                self.desktop.state.switch_failed = !warning;
+                (state.switch_failed, state.test_busy) = previous;
             }
         }
     }
@@ -458,7 +763,7 @@ impl JetClash {
             });
             cx.notify();
         }
-        self.sync_warning();
+        self.sync_tray_flags();
     }
 
     pub(super) fn tray_group(&self, name: &str) -> Option<&Group> {
@@ -501,6 +806,7 @@ impl JetClash {
                         }
                     }
                     app.poll_desktop(w, cx);
+                    app.refresh_uptime(w, cx);
                     app.suspended
                 }) else {
                     break;
@@ -620,44 +926,65 @@ impl JetClash {
         let mut remaining = 350;
         let mut truncated_groups = Vec::new();
         let mut latencies = BTreeMap::new();
-        let show_groups = p.tray_proxy_groups_display_mode != "hidden"
-            && (p.tray_menu.is_empty()
-                || p.tray_menu
-                    .iter()
-                    .any(|key| matches!(key.as_str(), "proxies" | "tray_proxies")));
+        let mut testable_groups = Vec::new();
+        let hidden = hidden_groups(&self.groups, p.show_hidden_groups);
+        let show_groups = p.tray_shows_proxy_groups();
+        let group_names: HashSet<_> = self.groups.iter().map(|g| g.name.as_str()).collect();
         let mut menu_groups = self
             .groups
             .iter()
             .take(if show_groups { self.groups.len() } else { 0 })
             .filter(|g| proxies::in_mode(&g.name, self.state.network.mode, true))
             .filter(|g| g.selectable && (!g.hidden || p.show_hidden_groups))
+            .filter(|g| !g.name.is_empty() && !g.name.contains("://"))
             .filter(|g| !g.nodes.is_empty());
         let mut groups = Vec::new();
         while remaining > 0 && groups.len() < 50 {
             let Some(g) = menu_groups.next() else {
                 break;
             };
-            let count = g.nodes.len().min(remaining).min(80);
-            remaining -= count;
-            let mut nodes = Vec::with_capacity(count);
+            let (choices, truncated) = tray_choices(g, &hidden, &mut remaining);
+            let mut nodes = Vec::with_capacity(choices.len());
             let mut values = BTreeMap::new();
-            for node in tray_choices(g, count) {
+            for node in choices {
                 if self.core.running
-                    && let Some(text) = tray_latency(self.delay_for(g, node))
+                    && let Some(text) = tray_latency(tray_delay(
+                        &self.delays,
+                        &self.state,
+                        g,
+                        node,
+                        group_names.contains(node.name.as_str()),
+                    ))
                 {
                     values.insert(node.name.clone(), text);
                 }
                 nodes.push(node.name.clone());
             }
+            if nodes.is_empty() {
+                continue;
+            }
+            if self.core.running
+                && !self.core.control_unavailable
+                && test_nodes(g, &hidden).next().is_some()
+                && jetclash::data::validate_test_url(g.latency_url(&self.state)).is_ok()
+            {
+                testable_groups.push(g.name.clone());
+            }
             if !values.is_empty() {
                 latencies.insert(g.name.clone(), values);
             }
-            if count < g.nodes.len() {
+            if truncated {
                 truncated_groups.push(g.name.clone());
             }
-            groups.push((g.name.clone(), g.now.clone(), nodes));
+            let now = if nodes.contains(&g.now) {
+                g.now.clone()
+            } else {
+                String::new()
+            };
+            groups.push((g.name.clone(), now, nodes));
         }
         self.desktop.state = TrayState {
+            update_available: self.app_update.offer().is_some(),
             switch_failed: self.desktop.switches.warning(),
             running: self.core.running,
             restart_blocked: self.core.tun
@@ -678,9 +1005,12 @@ impl JetClash {
                 .map(|p| (p.id.to_string(), profiles::display_name(p)))
                 .collect(),
             groups,
+            testable_groups,
+            test_generation: self.desktop.test_generation,
+            test_busy: self.tray_test_busy(),
             latencies,
             truncated_groups,
-            more_groups: menu_groups.next().is_some(),
+            more_groups: menu_groups.any(|g| g.nodes.iter().any(|n| visible_node(n, &hidden))),
             tray_menu: p.tray_menu.clone(),
             tray_event: p.tray_event.clone(),
             tray_inline_outbound_modes: p.tray_inline_outbound_modes,
@@ -703,6 +1033,9 @@ impl JetClash {
         }
     }
     fn poll_desktop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.app_transfer.refresh() && !self.suspended {
+            cx.notify();
+        }
         self.present_switch(w, cx);
         if let Some(notice) = &mut self.notice
             && notice
@@ -741,7 +1074,8 @@ impl JetClash {
         if let Some(handle) = &mut self.desktop.handle {
             for action in handle.poll_with_hotkeys(hotkeys) {
                 // Don't enqueue another core/proxy change behind the stop.
-                if matches!(self.desktop.restart, Restart::Stopping(_))
+                if (matches!(self.desktop.restart, Restart::Stopping(_))
+                    || self.app_transfer.stopping())
                     && !matches!(action, Action::Show | Action::Quit)
                 {
                     continue;
@@ -843,14 +1177,28 @@ impl JetClash {
         }
     }
     fn can_restart(&self) -> bool {
+        !self.modal() && !self.app_transfer.active() && self.safe_to_stop()
+    }
+    pub(super) fn can_install_update(&self, w: &Window) -> bool {
+        matches!(self.desktop.restart, Restart::Idle)
+            && !self.suspended
+            && w.is_visible()
+            && self.showing_about()
+            && self.safe_to_stop()
+    }
+    fn safe_to_stop(&self) -> bool {
         !cfg!(test)
             && !driven()
             && !self.script.busy
-            && !self.modal()
             && self.preview_glass.is_none()
             && self.pref_pending.is_none()
             && self.pending.is_empty()
+            && self.refresh_tickets.is_empty()
+            && self.updating.is_empty()
+            && self.probes.is_empty()
+            && !self.testing
             && self.queued.is_empty()
+            && !self.state.network.tun
             && !self.core.tun
             && !self.core.tun_unknown
             && !self.core.control_unavailable
@@ -901,6 +1249,23 @@ impl JetClash {
             }
             Action::OpenData => cx.reveal_path(&self.root),
             Action::OpenLogs => cx.reveal_path(&self.root.join("logs")),
+            Action::TestGroup(name, generation) => {
+                if !self.desktop.can_test(&name, generation)
+                    || self.tray_test_busy()
+                    || self.core.control_unavailable
+                {
+                    return;
+                }
+                let Some(group) = self.tray_group(&name) else {
+                    return;
+                };
+                let hidden = hidden_groups(&self.groups, self.state.preferences.show_hidden_groups);
+                let names: Vec<_> = test_nodes(group, &hidden).map(|n| n.name.clone()).collect();
+                if !names.is_empty() {
+                    let target = jetclash::worker::DelayTarget::new(&self.state, group);
+                    self.desktop.test_ticket = self.dispatch(Command::Delay(target, names), cx);
+                }
+            }
             Action::MoreProxies(group) => {
                 show_window(w, cx);
                 if self.modal() {

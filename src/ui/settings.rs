@@ -50,6 +50,7 @@ impl Section {
 enum Control {
     Toggle(bool),
     Detail(String),
+    NewRelease,
 }
 
 fn tun_control(core: &CoreStatus) -> (Label, Icon, Label, Control) {
@@ -176,6 +177,14 @@ impl JetClash {
                             .role(Role::Switch)
                             .aria_toggled(b.into())
                             .child(switch(b, p)),
+                        Control::NewRelease => line
+                            .aria_label(format!("{title} · {}", self.app_update.summary()))
+                            .child(about::new_badge())
+                            .child(icon(
+                                if i18n::rtl() { Icon::Left } else { Icon::Right },
+                                14.,
+                                p.muted,
+                            )),
                         Control::Detail(label) => line
                             .when(!label.is_empty(), |s| {
                                 s.child(
@@ -211,7 +220,11 @@ impl JetClash {
                         "check-app",
                         Download,
                         t("Check for JetClash updates"),
-                        self.app_update.summary()
+                        if self.app_update.offer().is_some() {
+                            Control::NewRelease
+                        } else {
+                            Control::Detail(self.app_update.summary())
+                        }
                     );
                     setting!(
                         "app-on-launch",
@@ -675,7 +688,9 @@ impl JetClash {
         .detach();
     }
     pub(super) fn tun_hint(&self) -> Label {
-        if tun::unknown(&self.core) {
+        if let Some(label) = self.tun_service.switching_label() {
+            label
+        } else if tun::unknown(&self.core) {
             tun::unknown_hint(&self.core)
         } else if tun::MANAGED {
             if self.tun_service.busy() {

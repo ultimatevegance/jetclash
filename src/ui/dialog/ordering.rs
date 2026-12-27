@@ -96,7 +96,7 @@ impl List {
         let mut remaining = DEFAULT_TRAY_MENU.to_vec();
         let mut items = Vec::new();
         for raw in order {
-            let key = raw.strip_prefix("tray_").unwrap_or(raw);
+            let key = jetclash_desktop::tray_key(raw);
             if let Some(i) = remaining.iter().position(|s| *s == key) {
                 remaining.remove(i);
             } else if key != "separator" {
@@ -378,7 +378,7 @@ mod tests {
             serde_json::from_str(r#"{"menu_order":["profiles","home","logs"]}"#).unwrap();
         assert!(prefs.hidden_pages.is_empty());
         let mut list = List::sidebar(&prefs);
-        assert_eq!(list.items.len(), 7);
+        assert_eq!(list.items.len(), 8);
         let mut values = Values::default();
         list.write(&mut values, "order");
         assert!(!values.on("order"));
@@ -387,6 +387,7 @@ mod tests {
         list.write(&mut values, "order");
         assert_eq!(&values.lines("order")[..3], ["logs", "profiles", "home"]);
         assert_eq!(values.lines("hidden_pages"), ["home"]);
+        assert!(values.lines("order").iter().any(|s| s == "traffic"));
         assert!(!values.lines("order").iter().any(|s| s == "settings"));
         list.apply(Op::Reset);
         let mut reset = Values::default();
@@ -412,6 +413,15 @@ mod tests {
         let menu = values.lines("menu");
         assert_eq!(menu.len(), 128);
         assert_eq!(menu[0], "tray_proxies");
+    }
+
+    #[test]
+    fn tray_speed_survives_reordering() {
+        let mut list = List::tray(&["tray_speed".into(), "exit".into(), "tray_tray_speed".into()]);
+        list.apply(Op::Move(0, 1));
+        let mut values = Values::default();
+        list.write(&mut values, "menu");
+        assert_eq!(values.lines("menu"), ["exit", "tray_speed"]);
     }
 
     #[test]

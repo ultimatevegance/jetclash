@@ -31,6 +31,8 @@ pub enum Action {
     CopyEnv,
     Mode(String),
     Select(String, String),
+    /// Group name and host snapshot generation, never an endpoint.
+    TestGroup(String, u64),
     /// Open the searchable proxy list. Empty means all groups.
     MoreProxies(String),
     CloseConnections,
@@ -54,6 +56,7 @@ pub enum LatencyTone {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayLatency {
+    pub measured: bool,
     pub text: String,
     pub tone: LatencyTone,
 }
@@ -62,6 +65,8 @@ pub struct TrayLatency {
 pub struct State {
     pub switch_failed: bool,
     pub running: bool,
+    /// A newer stable application release was found by an explicit or opted-in check.
+    pub update_available: bool,
     /// A live adapter or uncertain core ownership must be resolved first.
     pub restart_blocked: bool,
     pub lightweight: bool,
@@ -79,6 +84,9 @@ pub struct State {
     pub active: String,
     /// (group, selected proxy, choices), in menu order.
     pub groups: Vec<(String, String, Vec<String>)>,
+    pub testable_groups: Vec<String>,
+    pub test_generation: u64,
+    pub test_busy: bool,
     /// Localized latency labels and tones keyed by the original group and node names.
     pub latencies: BTreeMap<String, BTreeMap<String, TrayLatency>>,
     /// Groups whose choices were limited by the host.
@@ -95,7 +103,7 @@ pub struct State {
     pub tray_proxy_groups_display_mode: String,
 }
 
-pub use tray::DEFAULT_TRAY_MENU;
+pub use tray::{DEFAULT_TRAY_MENU, tray_key};
 
 /// Editable functions in the order used by Clash Verge Rev's hotkey viewer.
 /// Each tuple is (settings ID, English msgid). System shortcuts

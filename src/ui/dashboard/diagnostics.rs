@@ -10,6 +10,25 @@ fn can_run_here(path: TestPath) -> bool {
 }
 
 impl JetClash {
+    fn ip_visibility(&self, p: Palette, cx: &Context<Self>) -> Button {
+        let (label, glyph) = if self.display_preferences().hide_public_ip {
+            (t("Show public IP"), Icon::EyeOff)
+        } else {
+            (t("Hide public IP"), Icon::Eye)
+        };
+        p.hit("home-ip-visibility", label)
+            .size_full()
+            .justify_center()
+            .rounded(px(p.radius.sm))
+            .hover(move |s| s.bg(p.hover))
+            .child(icon(glyph, 14., p.dim))
+            .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+            .on_click(cx.listener(|app, _, _, cx| {
+                cx.stop_propagation();
+                app.prefs(cx, |prefs| prefs.hide_public_ip = !prefs.hide_public_ip);
+            }))
+    }
+
     pub(super) fn diagnostic_cards(
         &self,
         visible: [bool; 3],
@@ -91,34 +110,52 @@ impl JetClash {
             } else {
                 format!("{hint} · {action}")
             };
+            let heading = row()
+                .h(px(16.))
+                .gap(px(4.))
+                .when(rtl, |s| s.flex_row_reverse())
+                .child(text(title, 12., p.dim).min_w_0().truncate())
+                .when(matches!(probe, Probe::Ip), |s| {
+                    s.child(
+                        div()
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .occlude()
+                            .child(self.ip_visibility(p, cx)),
+                    )
+                });
             let body = col()
                 .flex_1()
                 .min_w_0()
                 .gap(px(if short { 1. } else { 3. }))
                 .when(rtl, |s| s.text_right())
-                .child(text(title, 12., p.dim).truncate())
+                .child(heading)
                 .child(strong(value, 14., color).truncate())
                 .child(text(detail, 12., p.muted).truncate());
-            let inner_radius = (p.radius.card - 1.).max(0.);
-            let button = p
-                .hit(id, hint.clone())
+            let content = row()
                 .size_full()
-                .rounded(px(inner_radius))
                 .px(px(if narrow { 10. } else { 14. }))
                 .gap(px(if narrow { 8. } else { 12. }))
                 .when(rtl, |s| s.flex_row_reverse())
                 .when(!narrow, |s| s.child(icon_plate(glyph, p.blue, p)))
                 .child(body)
-                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
-                .when(busy, |s| s.tab_stop(false).cursor_default())
                 .when(!busy, |s| {
-                    let indicator = if system || open_tests || empty {
+                    s.child(if system || open_tests || empty {
                         chevron(p)
                     } else {
                         icon(Icon::Play, 16., p.blue)
-                    };
+                    })
+                });
+            // Keep the full-card action behind the content, outside the eye's focus tree.
+            let button = p
+                .hit(id, hint.clone())
+                .absolute()
+                .inset_0()
+                .rounded(px((p.radius.card - 1.).max(0.)))
+                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                .when(busy, |s| s.tab_stop(false).cursor_default())
+                .when(!busy, |s| {
                     s.hover(move |s| s.bg(p.soft))
-                        .child(indicator)
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if empty {
                                 app.edit_sites(w, cx);
@@ -129,7 +166,14 @@ impl JetClash {
                             }
                         }))
                 });
-            cards = cards.child(card(p).flex_1().h_full().child(button));
+            cards = cards.child(
+                card(p)
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .child(button)
+                    .child(content),
+            );
         }
         cards
     }

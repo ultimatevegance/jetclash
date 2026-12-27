@@ -1,4 +1,5 @@
 mod about;
+mod app_transfer;
 mod chain;
 mod dashboard;
 mod desktop;
@@ -70,6 +71,7 @@ pub struct JetClash {
     core_version: Option<update::Status>,
     core_available: Option<String>,
     app_update: about::Check,
+    app_transfer: app_transfer::Transfer,
     script: startup::Script,
     groups: Arc<Vec<Group>>,
     rules: Arc<RuleTable>,
@@ -228,6 +230,7 @@ impl JetClash {
             client,
             core: CoreStatus::default(),
             app_update: Default::default(),
+            app_transfer: Default::default(),
             script: Default::default(),
             core_version: None,
             core_available: None,
@@ -349,6 +352,9 @@ impl JetClash {
         desktop: bool,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
+        if self.app_transfer.stopping() {
+            return None;
+        }
         if driven()
             && matches!(&cmd,Command::System(_)|Command::Tun { .. }|Command::TunService(_)|Command::Network(_)
             if !matches!(&cmd,Command::Network(n) if !n.tun && !n.allow_lan))
@@ -375,6 +381,7 @@ impl JetClash {
             cmd,
             Command::Start
                 | Command::Stop
+                | Command::StopForUpdate(_)
                 | Command::Restart
                 | Command::InstallCore { .. }
                 | Command::RollbackCore(_)
@@ -393,9 +400,16 @@ impl JetClash {
                 | Command::EditConnectionRule { .. }
                 | Command::Restore(_)
         );
+        let tun_target = match &cmd {
+            Command::Tun { enabled, .. } => Some(*enabled),
+            _ => None,
+        };
         let switch = desktop::Switch::for_command(&cmd);
         match self.client.send(cmd) {
             Ok(ticket) => {
+                if let Some(enabled) = tun_target {
+                    self.tun_service.begin_switch(ticket, enabled);
+                }
                 if let Some(key) = switch {
                     self.switch_attempt(key, desktop.then_some(Ok(ticket)), cx);
                 }
@@ -579,10 +593,14 @@ impl JetClash {
                 if old.preferences.hotkeys != prefs.hotkeys {
                     self.apply_hotkeys(cx);
                 }
+                if old.preferences.show_hidden_groups != self.state.preferences.show_hidden_groups {
+                    self.desktop.test_generation += 1;
+                }
                 if old.active != self.state.active
                     || old.network.mode != self.state.network.mode
                     || !Arc::ptr_eq(&old.active().yaml, &self.state.active().yaml)
                 {
+                    self.desktop.test_generation += 1;
                     self.clear_probes();
                     self.delays.clear();
                     self.proxies.measurements_finished();
@@ -590,9 +608,11 @@ impl JetClash {
                 } else if old.preferences.timeout_ms != self.state.preferences.timeout_ms
                     || old.preferences.test_url != self.state.preferences.test_url
                 {
+                    self.desktop.test_generation += 1;
                     self.delays.clear();
                     self.proxies.measurements_finished();
                 } else if old.active().group_test_urls != self.state.active().group_test_urls {
+                    self.desktop.test_generation += 1;
                     self.delays.retain(|group, _| {
                         old.active().group_test_urls.get(group.as_ref())
                             == self.state.active().group_test_urls.get(group.as_ref())
@@ -602,6 +622,7 @@ impl JetClash {
                 tray = true;
             }
             Event::Core(status) => {
+                self.desktop.core_changed(&self.core, &status);
                 if tun::unknown(&status) != tun::unknown(&self.core)
                     || status.instance != self.core.instance
                 {
@@ -663,28 +684,23 @@ impl JetClash {
                     .is_some_and(|d| d.ticket == Some(ticket));
             }
             Event::Traffic(ms, live) => {
-                self.metrics.observe(ms, live);
+                self.metrics.observe_with_interval(
+                    ms,
+                    live,
+                    self.state.preferences.live_interval_ms,
+                );
+                self.home.invalidate_statistics();
                 if self.state.preferences.tray_speed {
                     self.sync_speed(cx);
                 }
-                if !matches!(self.page, Watch::Home | Watch::Connections) {
+                if !matches!(self.page, Watch::Home | Watch::Connections | Watch::Traffic) {
                     return false;
                 }
             }
             Event::Groups(groups) => {
-                if !self.delays.is_empty() {
-                    let old: HashMap<_, _> = self.groups.iter().map(|g| (&g.name, g)).collect();
-                    let mut kept = HashMap::new();
-                    for group in groups.iter() {
-                        if let Some(before) = old.get(&group.name)
-                            && before.same_delay_source(group)
-                            && let Some((key, rows)) = self.delays.remove_entry(group.name.as_str())
-                        {
-                            kept.insert(key, rows);
-                        }
-                    }
-                    self.delays = kept;
-                }
+                // Invalidate queued tests on membership changes, not latency or selection updates.
+                self.desktop.groups_changed(&self.groups, &groups);
+                desktop::retain_route_delays(&mut self.delays, &self.groups, &groups);
                 self.groups = groups;
                 tray = true;
             }
@@ -812,6 +828,10 @@ impl JetClash {
             Event::Notice(value) => self.notify(value, false, cx),
             Event::Error(value) => self.notify(value, true, cx),
             Event::Done(ticket, outcome) => {
+                self.tun_service.finish_switch(ticket);
+                if self.desktop.test_ticket == Some(ticket) {
+                    self.desktop.test_ticket = None;
+                }
                 if self.finish_tun_service(ticket, outcome.is_ok(), w, cx) {
                     self.revision = self.revision.wrapping_add(1);
                     return true;
@@ -846,6 +866,10 @@ impl JetClash {
                     );
                 }
                 let visible = self.pending.remove(&ticket) | probe.is_some() | refreshed.is_some();
+                if self.finish_app_install(ticket, outcome.is_ok(), w, cx) {
+                    self.revision = self.revision.wrapping_add(1);
+                    return true;
+                }
                 if self
                     .pref_pending
                     .as_ref()

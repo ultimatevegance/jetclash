@@ -62,13 +62,36 @@ struct Request {
 pub(super) struct Service {
     pub status: Option<Status>,
     request: Option<Request>,
+    switching: Option<(u64, bool)>,
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
     simulated: Option<Status>,
 }
 
 impl Service {
     pub fn busy(&self) -> bool {
-        self.request.is_some()
+        self.request.is_some() || self.switching.is_some()
+    }
+
+    // The requested direction is a progress hint. Only CoreStatus can
+    // confirm that traffic has actually moved to or from the adapter.
+    pub fn begin_switch(&mut self, ticket: u64, enabled: bool) {
+        self.switching = Some((ticket, enabled));
+    }
+
+    pub fn finish_switch(&mut self, ticket: u64) {
+        if self.switching.is_some_and(|(id, _)| id == ticket) {
+            self.switching = None;
+        }
+    }
+
+    pub fn switching_label(&self) -> Option<&'static str> {
+        self.switching.map(|(_, enabled)| {
+            if enabled {
+                t("Enabling TUN…")
+            } else {
+                t("Disabling TUN…")
+            }
+        })
     }
 
     pub fn dismiss_followup(&mut self) {
@@ -89,7 +112,9 @@ impl Service {
     }
 
     pub fn hint(&self, core: &CoreStatus) -> &'static str {
-        if self.busy() {
+        if let Some(label) = self.switching_label() {
+            label
+        } else if self.busy() {
             t("Working on the service request…")
         } else if let Some(status) = self.status {
             inspection(status, core)
@@ -580,5 +605,22 @@ mod tests {
         core.control_unavailable = false;
         core.tun_unknown = true;
         assert!(!active(&core));
+    }
+
+    #[test]
+    fn switching_does_not_confirm_routing_or_finish_for_an_unrelated_ticket() {
+        let core = CoreStatus::default();
+        let mut service = Service::default();
+        service.begin_switch(11, true);
+        assert_eq!(service.hint(&core), "Enabling TUN…");
+        assert!(!active(&core));
+        service.finish_switch(10);
+        assert!(service.busy());
+        service.finish_switch(11);
+        assert!(!service.busy());
+        service.begin_switch(12, false);
+        assert_eq!(service.hint(&core), "Disabling TUN…");
+        service.finish_switch(12);
+        assert!(service.switching_label().is_none());
     }
 }

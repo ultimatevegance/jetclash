@@ -341,6 +341,7 @@ pub struct Preferences {
     pub test_sites: Vec<TestSite>,
     pub hidden_cards: Vec<String>,
     pub home_ip: bool,
+    pub hide_public_ip: bool,
     pub home_sites: bool,
     pub home_system: bool,
     pub web_dashboards: Vec<String>,
@@ -430,6 +431,7 @@ impl Default for Preferences {
             .collect(),
             hidden_cards: vec![],
             home_ip: false,
+            hide_public_ip: false,
             home_sites: false,
             home_system: false,
             web_dashboards: vec![

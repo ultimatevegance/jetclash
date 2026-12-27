@@ -3,6 +3,7 @@
 #[macro_use]
 extern crate jetclash_i18n;
 
+mod app_install;
 #[cfg(any(target_os = "macos", windows))]
 mod tun_status;
 mod ui;
@@ -192,7 +193,11 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
     }
     // The headless package probe above uses a fixed synthetic profile. Never
     // open the actual data store or forward an import from an elevated launch.
-    if jetclash::runtime::startup::require_desktop_user().is_err() {
+    let relaunch = app_install::Relaunch::requested();
+    if let Err(error) = jetclash::runtime::startup::require_desktop_user() {
+        if relaunch {
+            return Err(error);
+        }
         let reason = msgid!(
             "Open JetClash as a standard user. The TUN service requests administrator approval separately."
         );
@@ -214,10 +219,19 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
         }
         anyhow::bail!("{message}");
     }
-    let initial = bridge::arguments()?;
+    if app_install::dispatch()? {
+        return Ok(());
+    }
+    let relaunch = relaunch.then(app_install::Relaunch::receive).transpose()?;
+    let initial = if relaunch.is_some() {
+        Vec::new()
+    } else {
+        bridge::arguments()?
+    };
     let root = Store::location()?;
     let session = Store::open(root.clone());
-    if let Err(err) = &session
+    if relaunch.is_none()
+        && let Err(err) = &session
         && matches!(
             err.downcast_ref::<std::fs::TryLockError>(),
             Some(std::fs::TryLockError::WouldBlock)
@@ -248,6 +262,7 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
         });
         let (state, server, (client, events, mut shutdown)) = match setup {
             Ok(ready) => ready,
+            Err(_) if relaunch.is_some() => return startup.setup_failed(cx),
             Err(err) => return ui::problem(root, err, startup, cx),
         };
         let mut server = Some(server);
@@ -308,7 +323,7 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
                 )
             })
         });
-        startup.watch(opening, cx);
+        startup.watch_main(opening, relaunch, cx);
         if activate && !ui::driven() {
             cx.activate(true);
         }
