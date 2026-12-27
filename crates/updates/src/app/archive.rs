@@ -240,16 +240,22 @@ fn unpack_members(
     Ok(hashes)
 }
 
+#[cfg(test)]
+pub(super) fn package_options(program: bool) -> zip::write::SimpleFileOptions {
+    // package-jetclash.py sets create_system = 3 even on Windows, where zip defaults to DOS.
+    zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
+        .compression_method(zip::CompressionMethod::Deflated)
+        .unix_permissions(if program { 0o755 } else { 0o644 })
+}
+
 #[test]
 fn extracted_hashes_follow_the_zip_members_even_if_outputs_change() -> io::Result<()> {
     let platform = Platform::Linux;
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let mut expected = BTreeMap::new();
     for (name, program) in platform.layout() {
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(if program { 0o755 } else { 0o644 });
-        writer.start_file(name.as_str(), options)?;
+        writer.start_file(name.as_str(), package_options(program))?;
         let bytes = name.repeat(2048);
         writer.write_all(bytes.as_bytes())?;
         expected.insert(PathBuf::from(name), crate::digest(bytes.as_bytes()));

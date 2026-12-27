@@ -13,10 +13,9 @@ const CURRENT: &str = "1.0.4";
 fn package(files: &[(String, bool)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, executable) in files {
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(if *executable { 0o755 } else { 0o644 });
-        writer.start_file(name.as_str(), opts).unwrap();
+        writer
+            .start_file(name.as_str(), archive::package_options(*executable))
+            .unwrap();
         writer.write_all(name.as_bytes()).unwrap();
     }
     writer.finish().unwrap().into_inner()
@@ -382,6 +381,23 @@ fn restricts_redirect_to_the_exact_repository_cdn_path() {
     ] {
         assert_eq!(redirect(&bad), Err(Invalid), "{bad}");
     }
+}
+
+#[test]
+fn windows_package_requires_unix_creator_and_forward_slashes() {
+    let platform = Platform::Windows;
+    let files = platform.layout();
+    let mut raw = package(&files);
+    let central = raw.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    assert_eq!(raw[central + 5], 3);
+    raw[central + 5] = 0;
+    assert!(archive::unpack(&raw, platform, None).is_err());
+
+    raw[central + 5] = 3;
+    let slash = files[0].0.find('/').unwrap();
+    raw[30 + slash] = b'\\';
+    raw[central + 46 + slash] = b'\\';
+    assert!(archive::unpack(&raw, platform, None).is_err());
 }
 
 #[test]
