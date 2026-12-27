@@ -230,6 +230,13 @@ impl Lease {
         matches!(&self.phase, Phase::Running{session,committed:true} if session.healthy())
     }
 
+    pub(super) fn interruption(&self) -> Option<&'static str> {
+        match &self.phase {
+            Phase::Running { session, .. } => session.interruption(),
+            _ => None,
+        }
+    }
+
     pub(super) fn retry_cleanup(&mut self) -> Result<()> {
         if let Phase::Running { session, .. } = &mut self.phase {
             session.retry_cleanup()?;

@@ -87,6 +87,43 @@ static void dns(void) {
     }
 }
 
+static int samples, reads, failure, remaining;
+static int sampleDump(void *dst, size_t *size) {
+    if (!dst) {
+        ++samples;
+        *size = samples == 1 ? 64 : 32768;
+        return 0;
+    }
+    ++reads;
+    if (remaining-- > 0) {
+        memset(dst, 0xff, *size);
+        errno = failure;
+        return -1;
+    }
+    assert(*size >= 32768);
+    assert(*(uint8_t *)dst == 0);
+    *size = 3;
+    memcpy(dst, "new", *size);
+    return 0;
+}
+
+static void routeSnapshots(void) {
+    for (NSNumber *code in @[@(ENOMEM), @(EINTR), @(EPERM)]) {
+        failure = code.intValue;
+        for (int failures = 1; failures <= 2; ++failures) {
+            samples = reads = 0;
+            remaining = failures;
+            NSData *snapshot = routeTable(sampleDump);
+            if (failure != EPERM && failures == 1) {
+                assert(snapshot.length == 3 && !memcmp(snapshot.bytes, "new", 3));
+            } else {
+                assert(!snapshot);
+            }
+            assert(samples == (failure == EPERM ? 1 : 2) && reads == samples);
+        }
+    }
+}
+
 static void routes(void) {
     struct {
         struct rt_msghdr h;
@@ -159,6 +196,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         interfaces();
         dns();
+        routeSnapshots();
         routes();
         puts("PASS: synthetic interface, DNS, IPv4/IPv6 route and cleanup checks");
         if (argc == 2 && !strcmp(argv[1], "--observe")) observe();

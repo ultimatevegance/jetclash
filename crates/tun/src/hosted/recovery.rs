@@ -2,7 +2,7 @@
 //! process. Keep only a short, non-secret recovery record in the user's
 //! store. The service never sees a client filesystem path.
 use super::{
-    Approval, Broker, CHANGE, Policy, UNCONFIRMED,
+    Approval, Broker, CHANGE, Policy, RECORD_ERROR, UNAUTHORIZED, UNCONFIRMED, UNRESTORED,
     wire::{self, Channel, Interrupted, Reply, Request},
 };
 use anyhow::{Context, Result, ensure};
@@ -214,27 +214,26 @@ impl Pending {
             // baseline belongs to a launch that could never have sent Commit.
             policy.adapter.dns_mode = "disabled".into();
             let (mut ch, broker) = open(&policy)?;
-            ensure!(broker.approved(), UNCONFIRMED);
+            ensure!(broker.approved(), UNAUTHORIZED);
             let id = session.id;
             wire::write(&mut ch, &Request::Drain { id }, 1024)?;
-            ensure!(
-                ch.reply()? == Reply::Drained { id } && broker.approved(),
-                UNCONFIRMED
-            );
+            ensure!(ch.reply()? == Reply::Drained { id }, UNCONFIRMED);
+            ensure!(broker.approved(), UNAUTHORIZED);
             return Ok(());
         }
         // The old broker is pinned to the old service process on Windows.
         // Authenticate the current installation independently, and bracket
         // the service audit with ordinary desktop DNS observations.
         let (mut ch, broker) = open(&policy)?;
-        ensure!(broker.approved() && broker.before_recovery(), UNCONFIRMED);
+        ensure!(broker.approved(), UNAUTHORIZED);
+        ensure!(broker.before_recovery(), UNRESTORED);
         wire::write(&mut ch, &Request::Reconcile { session }, 2048)?;
         ensure!(
-            ch.reply()? == (Reply::Reconciled { id: self.record.id })
-                && broker.approved()
-                && broker.removed(),
+            ch.reply()? == (Reply::Reconciled { id: self.record.id }),
             UNCONFIRMED
         );
+        ensure!(broker.approved(), UNAUTHORIZED);
+        ensure!(broker.removed(), UNRESTORED);
         Ok(())
     }
 
@@ -249,8 +248,8 @@ impl Pending {
         }
         // A new service cannot replace the pre-activation DNS baseline
         // retained by the original desktop process.
-        ensure!(!self.armed() || original.removed(), UNCONFIRMED);
-        self.clear()
+        ensure!(!self.armed() || original.removed(), UNRESTORED);
+        self.clear().map_err(|_| anyhow::anyhow!(RECORD_ERROR))
     }
 }
 
@@ -262,7 +261,7 @@ pub(super) fn connect(policy: &Policy) -> Result<(Channel, Broker)> {
 pub fn reconcile(root: &Path) -> Result<()> {
     let pending = Pending::load(root.join(NAME))?;
     pending.verify(connect)?;
-    pending.clear()
+    pending.clear().map_err(|_| anyhow::anyhow!(RECORD_ERROR))
 }
 
 #[cfg(test)]

@@ -114,6 +114,56 @@ fn failed_spawn_requires_verified_recovery_before_any_acknowledgement() -> Resul
 }
 
 #[test]
+fn a_late_process_exit_is_audited_and_published_under_the_original_reservation() -> Result<()> {
+    let _serial = TRANSACTION.lock().unwrap();
+    let owner = Owner(501, 4000);
+    for (failures, clean) in [(0, true), (1, true), (1, false), (2, true)] {
+        let id = Uuid::new_v4();
+        let (mut client, mut service) = pair()?;
+        let mut waits = 0;
+        let mut audits = 0;
+        {
+            let _exclusive = EXCLUSIVE.lock().unwrap();
+            UNCLEAN.store(true, Ordering::Release);
+            let result = stop_owned(
+                || {
+                    waits += 1;
+                    ensure!(waits > failures, "process still exiting");
+                    Ok(())
+                },
+                || {
+                    assert!(UNCLEAN.load(Ordering::Acquire));
+                    audits += 1;
+                    Receipt { owner, id, clean }
+                },
+            );
+            publish_stop(&mut service, result)?;
+        }
+        drop(service);
+        assert_eq!(waits, (failures + 1).min(2));
+        assert_eq!(audits, usize::from(failures < 2));
+        assert_eq!(occupied(), failures == 2 || !clean);
+        assert_eq!(
+            receipt(id, Owner(501, 4001), Duration::ZERO)?,
+            Reply::Denied
+        );
+        if failures == 2 {
+            assert!(client.reply().is_err());
+            assert_eq!(receipt(id, owner, Duration::ZERO)?, Reply::Denied);
+        } else {
+            assert_eq!(client.reply()?, Reply::Stopped { clean });
+            assert_eq!(
+                receipt(id, owner, Duration::ZERO)?,
+                Reply::Stopped { clean }
+            );
+        }
+        *LAST.lock().unwrap() = None;
+        UNCLEAN.store(false, Ordering::Release);
+    }
+    Ok(())
+}
+
+#[test]
 fn late_receipt_waits_for_exclusive_stop_and_requires_the_same_owner() -> Result<()> {
     let _serial = TRANSACTION.lock().unwrap();
     let owner = Owner(501, 4000);

@@ -91,6 +91,18 @@ fn runtime_error(line: &str) -> Option<String> {
     if let Some(translated) = LOCALE.get().try_tr(line) {
         return Some(translated.to_owned());
     }
+    // Runtime error chains combine fixed messages with ": ". Never translate
+    // fragments of opaque provider data or arbitrary system error strings.
+    if line.contains(": ") && line.len() <= 1024 {
+        let locale = LOCALE.get();
+        if let Some(messages) = line
+            .splitn(4, ": ")
+            .map(|part| locale.try_tr(part))
+            .collect::<Option<Vec<_>>>()
+        {
+            return Some(messages.join(" "));
+        }
+    }
     if let Some(message) = bypass_error(line) {
         return Some(message);
     }
@@ -222,6 +234,22 @@ pub fn localized(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translates_known_tun_error_chains_without_touching_unknown_details() {
+        let previous = LOCALE.replace(jetclash_i18n::lookup("zh-CN").unwrap());
+        let unknown = "TUN service disconnected.: private.test: No TUN cleanup receipt.";
+        let raw = localized(unknown);
+        let message = localized(
+            "TUN service disconnected.: Could not confirm TUN cleanup. Check the core, system proxy, routes and DNS.: No TUN cleanup receipt.",
+        );
+        LOCALE.set(previous);
+        assert_eq!(raw, unknown);
+        assert_eq!(
+            message,
+            "TUN 服务连接已中断。 无法确认 TUN 已清理。请检查内核、系统代理、路由和 DNS。 未收到 TUN 清理确认。"
+        );
+    }
 
     #[test]
     fn translates_bypass_errors_line_by_line() {

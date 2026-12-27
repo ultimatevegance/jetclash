@@ -17,7 +17,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -31,6 +31,15 @@ const LOST: &str = msgid!("TUN service disconnected.");
 const REFUSED: &str = msgid!("Check the service installation and core configuration.");
 const UNVERIFIED: &str = msgid!("Could not verify the TUN device, routes or DNS.");
 const UNCONFIRMED: &str = msgid!("No TUN cleanup receipt.");
+const UNAUTHORIZED: &str = msgid!("Could not verify TUN service authorization.");
+const SESSION_ENDED: &str = msgid!("The TUN service stopped this session.");
+const ACTIVE_DNS: &str = msgid!("Could not verify the active TUN DNS settings.");
+const UNCLEAN: &str = msgid!("The TUN service could not confirm network cleanup.");
+const RECORD_ERROR: &str = msgid!("Could not clear the TUN recovery record.");
+#[cfg(target_os = "macos")]
+const UNRESTORED: &str = msgid!("Could not verify that the original DNS settings were restored.");
+#[cfg(windows)]
+const UNRESTORED: &str = UNVERIFIED;
 const START: Duration = Duration::from_secs(20);
 const CHANGE: Duration = Duration::from_secs(15);
 const CHECK: Duration = Duration::from_secs(5);
@@ -50,6 +59,7 @@ impl std::error::Error for UnknownLaunch {}
 struct Life {
     alive: AtomicBool,
     exited: AtomicBool,
+    interruption: OnceLock<&'static str>,
     writer: Mutex<()>,
 }
 
@@ -58,12 +68,18 @@ impl Life {
         Self {
             alive: AtomicBool::new(true),
             exited: AtomicBool::new(false),
+            interruption: OnceLock::new(),
             writer: Mutex::new(()),
         }
     }
 
     fn revoke(&self) {
         self.alive.store(false, Ordering::Release);
+    }
+
+    fn interrupt(&self, reason: &'static str) {
+        let _ = self.interruption.set(reason);
+        self.revoke();
     }
 
     /// Once a config write starts, only a complete, operation-specific
@@ -220,12 +236,14 @@ enum Command {
     Stop,
 }
 
+type Cleanup = Result<(), &'static str>;
+
 pub struct Session {
     access: Access,
     tx: mpsc::Sender<Command>,
-    monitor: Option<thread::JoinHandle<bool>>,
+    monitor: Option<thread::JoinHandle<Cleanup>>,
     pending: Arc<Pending>,
-    clean: bool,
+    cleanup: Cleanup,
 }
 
 /// The service holds the exclusive slot while the desktop still has its
@@ -336,7 +354,7 @@ impl Reservation {
         let monitor = thread::Builder::new()
             .name("jetclash-service-lease".into())
             .spawn(move || {
-                let clean = monitor(
+                let cleanup = monitor(
                     &mut ch,
                     rx,
                     &life,
@@ -346,16 +364,16 @@ impl Reservation {
                 );
                 drop(ch);
                 if life.exited.load(Ordering::Acquire) {
-                    return clean;
+                    return cleanup;
                 }
                 // A late stop receipt may be fetched through a fresh authenticated
                 // connection. A probe, a different session or a new daemon cannot
                 // attest the old process's exit.
                 if let Ok(clean) = receipt(&broker, id) {
                     life.exited.store(true, Ordering::Release);
-                    return clean && (!marker.armed() || broker.dns_removed());
+                    return confirm_cleanup(clean, marker.armed(), broker.as_ref());
                 }
-                false
+                Err(UNCONFIRMED)
             })
             .context(UnknownLaunch)?;
         Ok(Session {
@@ -363,7 +381,7 @@ impl Reservation {
             tx,
             monitor: Some(monitor),
             pending,
-            clean: false,
+            cleanup: Err(UNCONFIRMED),
         })
     }
 }
@@ -375,6 +393,9 @@ impl Session {
     pub fn healthy(&self) -> bool {
         self.access.alive() && self.monitor.as_ref().is_some_and(|m| !m.is_finished())
     }
+    pub fn interruption(&self) -> Option<&'static str> {
+        self.access.life.interruption.get().copied()
+    }
     pub fn commit(&self) -> Result<()> {
         let (tx, rx) = mpsc::sync_channel(1);
         if !self.healthy()
@@ -383,7 +404,7 @@ impl Session {
             || !self.healthy()
         {
             self.access.life.revoke();
-            bail!(UNVERIFIED);
+            bail!(self.interruption().unwrap_or(UNVERIFIED));
         }
         Ok(())
     }
@@ -393,24 +414,29 @@ impl Session {
             // controller request or follow a provider redirect during join.
             self.access.life.revoke();
             let _ = self.tx.send(Command::Stop);
-            let clean = monitor.join().unwrap_or(false);
-            self.clean = clean && self.access.exited() && self.pending.clear().is_ok();
+            self.cleanup = monitor.join().unwrap_or(Err(UNCONFIRMED)).and_then(|()| {
+                if !self.access.exited() {
+                    return Err(UNCONFIRMED);
+                }
+                self.pending.clear().map_err(|_| RECORD_ERROR)
+            });
         }
-        ensure!(self.clean && self.access.exited(), UNCONFIRMED);
+        self.cleanup.map_err(anyhow::Error::msg)?;
+        ensure!(self.access.exited(), UNCONFIRMED);
         Ok(())
     }
 
     /// Explicit Stop retry only. The first attempt and Drop never turn an
     /// uncertain shutdown into success based on a probe or reconnection.
     pub fn retry_cleanup(&mut self) -> Result<()> {
-        if self.clean || self.monitor.is_some() {
+        if self.cleanup.is_ok() || self.monitor.is_some() {
             return Ok(());
         }
         let broker = self.access.broker.as_ref();
         self.pending
             .retry(broker, receipt(broker, self.access.id), recovery::connect)?;
         self.access.life.exited.store(true, Ordering::Release);
-        self.clean = true;
+        self.cleanup = Ok(());
         Ok(())
     }
 }
@@ -458,6 +484,18 @@ impl Approval for Broker {
     }
 }
 
+// The service can attest process exit even if its network audit failed.
+// A clean service receipt still needs the desktop's original DNS baseline.
+fn confirm_cleanup(clean: bool, attempted: bool, guard: &impl Approval) -> Cleanup {
+    if !clean {
+        return Err(UNCLEAN);
+    }
+    if attempted && !guard.removed() {
+        return Err(UNRESTORED);
+    }
+    Ok(())
+}
+
 fn monitor(
     ch: &mut Channel,
     rx: mpsc::Receiver<Command>,
@@ -465,7 +503,7 @@ fn monitor(
     guard: &impl Approval,
     interval: Duration,
     arm: impl Fn() -> Result<()>,
-) -> bool {
+) -> Cleanup {
     let mut active = false;
     let mut attempted = false;
     let mut stopped = None;
@@ -479,10 +517,15 @@ fn monitor(
             }
             Err(RecvTimeoutError::Timeout) => None,
         };
-        if !life.alive.load(Ordering::Acquire)
-            || !guard.approved()
-            || commit.is_some() && !guard.before()
-        {
+        if !life.alive.load(Ordering::Acquire) {
+            break;
+        }
+        if !guard.approved() {
+            life.interrupt(UNAUTHORIZED);
+            break;
+        }
+        if commit.is_some() && !guard.before() {
+            life.interrupt(UNVERIFIED);
             break;
         }
         let (op, expected) = if commit.is_some() {
@@ -499,20 +542,25 @@ fn monitor(
         let result = wire::write(ch, &op, 1024).and_then(|()| ch.reply());
         let ok = match result {
             Ok(Reply::Stopped { clean }) => {
+                life.interrupt(SESSION_ENDED);
                 stopped = Some(clean);
                 false
             }
-            Ok(r) => {
-                r == expected
-                    && (!active && commit.is_none() || guard.verify(commit.is_some()))
-                    && (commit.is_none() || guard.approved())
-                    && life.alive.load(Ordering::Acquire)
+            Ok(r) if r != expected => false,
+            Ok(_) if (active || commit.is_some()) && !guard.verify(commit.is_some()) => {
+                life.interrupt(ACTIVE_DNS);
+                false
             }
+            Ok(_) if commit.is_some() && !guard.approved() => {
+                life.interrupt(UNAUTHORIZED);
+                false
+            }
+            Ok(_) => life.alive.load(Ordering::Acquire),
             // The stream is no longer framed. Dropping it also revokes the
             // service lease; a late response cannot attest another operation.
             Err(_) => {
                 life.revoke();
-                return false;
+                return Err(UNCONFIRMED);
             }
         };
         if let Some(tx) = commit {
@@ -535,7 +583,7 @@ fn monitor(
         }
     });
     life.exited.store(receipt.is_some(), Ordering::Release);
-    receipt == Some(true) && (!attempted || guard.removed())
+    confirm_cleanup(receipt.ok_or(UNCONFIRMED)?, attempted, guard)
 }
 
 #[cfg(test)]

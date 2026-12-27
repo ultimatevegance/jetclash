@@ -380,7 +380,11 @@ fn serve_reserved(
         return ch.respond(Reply::NotStarted { id });
     };
     let _ = child.serve(ch);
-    let Some(receipt) = child.stop() else {
+    publish_stop(ch, child.stop())
+}
+
+fn publish_stop(ch: &mut Channel, result: Option<Receipt>) -> Result<()> {
+    let Some(receipt) = result else {
         return Ok(());
     };
     UNCLEAN.store(!receipt.clean, Ordering::Release);
@@ -460,7 +464,17 @@ struct Child {
     process: platform::Process,
     audit: Audit,
     attempted: bool,
-    finished: bool,
+    stopping: bool,
+}
+
+fn stop_owned(
+    mut stop: impl FnMut() -> Result<()>,
+    finish: impl FnOnce() -> Receipt,
+) -> Option<Receipt> {
+    // Keep the second bounded wait under the original reservation. A late
+    // exit seen only by Drop would lose both the audit and its receipt.
+    stop().or_else(|_| stop()).ok()?;
+    Some(finish())
 }
 
 impl Child {
@@ -492,7 +506,7 @@ impl Child {
             process,
             audit,
             attempted: false,
-            finished: false,
+            stopping: false,
         })
     }
 
@@ -574,9 +588,10 @@ impl Child {
     }
 
     fn stop(&mut self) -> Option<Receipt> {
-        if self.finished {
+        if self.stopping {
             return None;
         }
+        self.stopping = true;
         self.state.changes.close();
         if let Ok(mut entry) = CURRENT.lock() {
             *entry = None;
@@ -589,20 +604,20 @@ impl Child {
             let _ = self.state.api.toggle(&self.state.policy, false);
         }
         // No exit receipt until wait() on our own process handle succeeds.
-        self.process.stop().ok()?;
-        self.finished = true;
-        let clean = self.work.finish(&self.state.policy, self.attempted);
-        Some(Receipt {
-            id: self.state.id,
-            owner: self.state.owner,
-            clean,
-        })
+        stop_owned(
+            || self.process.stop(),
+            || Receipt {
+                id: self.state.id,
+                owner: self.state.owner,
+                clean: self.work.finish(&self.state.policy, self.attempted),
+            },
+        )
     }
 }
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.stopping {
             let _ = self.stop();
         }
     }

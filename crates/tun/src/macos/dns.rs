@@ -2,8 +2,9 @@
 //! write of a temporary service key does not imply a usable default resolver.
 //! Run scutil only in the unprivileged desktop and never issue a DNS request.
 use crate::utility::run;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
+    io,
     net::IpAddr,
     os::unix::fs::MetadataExt,
     process::Command,
@@ -216,16 +217,19 @@ fn parse(text: &str) -> Option<Snapshot> {
     Some(Snapshot { default, managed })
 }
 
+fn sample(timeout: Duration) -> Result<Snapshot> {
+    let meta = std::fs::symlink_metadata(SCUTIL)?;
+    ensure!(
+        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0,
+        UNCONFIRMED
+    );
+    let (status, text) = run(Command::new(SCUTIL).arg("--dns"), timeout)?;
+    ensure!(status == 0, UNCONFIRMED);
+    parse(&text).context(UNCONFIRMED)
+}
+
 fn read(timeout: Duration) -> Option<Snapshot> {
-    let meta = std::fs::symlink_metadata(SCUTIL).ok()?;
-    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-        return None;
-    }
-    let (status, text) = run(Command::new(SCUTIL).arg("--dns"), timeout).ok()?;
-    if status != 0 {
-        return None;
-    }
-    parse(&text)
+    sample(timeout).ok()
 }
 
 fn settle(budget: Duration, mut probe: impl FnMut(Duration) -> bool) -> Result<()> {
@@ -287,9 +291,33 @@ impl Audit {
     }
 
     pub(super) fn check(&mut self) -> Result<()> {
+        self.check_with(sample)
+    }
+
+    fn check_with(&mut self, mut observe: impl FnMut(Duration) -> Result<Snapshot>) -> Result<()> {
         if self.next.is_some_and(|time| Instant::now() >= time) {
+            // Retry a failed read once, within this heartbeat. Never retry a
+            // parsed mismatch or an ambiguous/unsafe resolver configuration.
+            let deadline = Instant::now() + READ_LIMIT * 2;
+            let snapshot = observe(READ_LIMIT).or_else(|error| {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero()
+                    && error.downcast_ref::<io::Error>().is_some_and(|e| {
+                        matches!(
+                            e.kind(),
+                            io::ErrorKind::TimedOut
+                                | io::ErrorKind::Interrupted
+                                | io::ErrorKind::WouldBlock
+                        )
+                    })
+                {
+                    observe(remaining.min(READ_LIMIT))
+                } else {
+                    Err(error)
+                }
+            })?;
             ensure!(
-                read(READ_LIMIT).is_some_and(|s| s.active(&self.original, self.ipv6)),
+                Instant::now() < deadline && snapshot.active(&self.original, self.ipv6),
                 UNCONFIRMED
             );
             self.next = Some(Instant::now() + INTERVAL);
@@ -317,6 +345,54 @@ mod tests {
     const SCOPED: &str = "\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : fe80::1%en0\n  if_index : 4 (en0)\n  flags    : Scoped, Request A records\n  reach    : 0x00000002 (Reachable)\n";
     const ORDER: &str = "  order    : 200000\n";
     const SEARCH: &str = "  search domain[0] : lab.test\n";
+
+    #[test]
+    fn only_transient_read_errors_get_one_retry_before_renewal() {
+        let current = format!("{BASE}{ORDER}{}", OURS.replace(SEARCH, ""));
+        for (mode, expected_reads, accepted) in [
+            ("timeout", 2, true),
+            ("interrupted", 2, true),
+            ("repeat", 2, false),
+            ("drift-after-timeout", 2, false),
+            ("missing", 1, false),
+            ("drift", 1, false),
+            ("invalid", 1, false),
+            ("denied", 1, false),
+        ] {
+            let due = Instant::now();
+            let mut audit = Audit {
+                ipv6: true,
+                original: parse(BASE).unwrap().default,
+                next: Some(due),
+            };
+            let mut reads = 0;
+            let result = audit.check_with(|timeout| {
+                assert!(!timeout.is_zero() && timeout <= READ_LIMIT);
+                reads += 1;
+                match (mode, reads) {
+                    ("timeout" | "drift-after-timeout", 1) | ("repeat", _) => {
+                        Err(io::Error::from(io::ErrorKind::TimedOut).into())
+                    }
+                    ("interrupted", 1) => Err(io::Error::from(io::ErrorKind::Interrupted).into()),
+                    ("denied", 1) => Err(io::Error::from(io::ErrorKind::PermissionDenied).into()),
+                    ("missing", 1) => parse(BASE).context(UNCONFIRMED),
+                    ("drift" | "drift-after-timeout", _) => {
+                        parse(&current.replace("192.0.2.1", "192.0.2.2")).context(UNCONFIRMED)
+                    }
+                    ("invalid", 1) => parse("truncated").context(UNCONFIRMED),
+                    _ => parse(&current).context(UNCONFIRMED),
+                }
+            });
+            assert_eq!(reads, expected_reads, "{mode}");
+            assert_eq!(result.is_ok(), accepted, "{mode}");
+            assert_eq!(audit.next.unwrap() > due, accepted, "{mode}");
+            if accepted {
+                audit
+                    .check_with(|_| panic!("audit interval ignored"))
+                    .unwrap();
+            }
+        }
+    }
 
     #[test]
     fn transport_families_and_uplink_question_types_are_independent() {

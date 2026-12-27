@@ -183,14 +183,41 @@ static BOOL route(const struct rt_msghdr *h, unsigned index, JCRoute *rows,
     return YES;
 }
 
+static int routeDump(void *dst, size_t *size) {
+    int mib[] = {CTL_NET, PF_ROUTE, 0, AF_UNSPEC, NET_RT_DUMP, 0};
+    return sysctl(mib, 6, dst, size, NULL, 0);
+}
+
+static NSData *routeTable(int (*fetch)(void *, size_t *)) {
+    // A growing table can invalidate the size between sysctl calls. Never
+    // parse a partial dump; start over once with a fresh size and buffer.
+    const size_t limit = 32 * 1024 * 1024;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        size_t size = 0;
+        if (fetch(NULL, &size)) {
+            if (errno == EINTR) continue;
+            return nil;
+        }
+        if (!size || size > limit) return nil;
+        size = MIN(size + 16384, limit);
+        NSMutableData *buf = [NSMutableData dataWithLength:size];
+        if (!buf) return nil;
+        if (fetch(buf.mutableBytes, &size)) {
+            if (errno == ENOMEM || errno == EINTR) continue;
+            return nil;
+        }
+        if (!size || size > buf.length) return nil;
+        buf.length = size;
+        return buf;
+    }
+    return nil;
+}
+
 int jc_routes(unsigned index, JCRoute *rows, size_t capacity) {
     @autoreleasepool {
-        int mib[] = {CTL_NET, PF_ROUTE, 0, AF_UNSPEC, NET_RT_DUMP, 0};
-        size_t size = 0, count = 0;
-        if (sysctl(mib, 6, NULL, &size, NULL, 0) || !size || size > 32 * 1024 * 1024) return -1;
-        size += 16384;
-        NSMutableData *buf = [NSMutableData dataWithLength:size];
-        if (!buf || sysctl(mib, 6, buf.mutableBytes, &size, NULL, 0)) return -1;
+        NSData *buf = routeTable(routeDump);
+        if (!buf) return -1;
+        size_t size = buf.length, count = 0;
         const uint8_t *p = buf.bytes;
         while (size) {
             const struct rt_msghdr *h = (const struct rt_msghdr *)p;

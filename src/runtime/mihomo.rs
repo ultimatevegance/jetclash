@@ -1703,7 +1703,14 @@ impl Mihomo {
         if live.tunnel_lost() {
             #[cfg(any(target_os = "macos", windows))]
             ensure!(live.control != Control::StopOnly, UnconfirmedTun);
-            let error = anyhow::anyhow!(msgid!("TUN service disconnected."));
+            let reason = msgid!("TUN service disconnected.");
+            #[cfg(any(target_os = "macos", windows))]
+            let reason = live
+                .tunnel
+                .as_ref()
+                .and_then(Lease::interruption)
+                .unwrap_or(reason);
+            let error = anyhow::anyhow!(reason);
             return match self.shutdown() {
                 Ok(()) => Err(error),
                 Err(cleanup) => Err(cleanup.context(error)),

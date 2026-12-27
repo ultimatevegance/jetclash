@@ -28,7 +28,9 @@ pub(crate) fn run(cmd: &mut Command, timeout: Duration) -> Result<(i32, String)>
         let mut out = Vec::new();
         let mut buf = [0; 8192];
         loop {
-            ensure!(Instant::now() < deadline, "utility timeout");
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "utility timeout").into());
+            }
             match stdout.read(&mut buf) {
                 Ok(0) => {
                     if let Some(s) = child.try_wait()? {

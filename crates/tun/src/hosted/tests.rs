@@ -41,7 +41,7 @@ fn read(ch: &mut Channel) -> Result<Operation> {
 fn exercise(
     guard: Guard,
     run: impl FnOnce(&mut Channel, &mpsc::Sender<Command>) -> Result<()>,
-) -> Result<(bool, bool, usize)> {
+) -> Result<(Cleanup, bool, usize, Option<&'static str>)> {
     let (a, b) = Stream::pair()?;
     let (tx, rx) = mpsc::channel();
     let child = thread::spawn(move || {
@@ -59,6 +59,7 @@ fn exercise(
             clean,
             life.exited.load(Ordering::Acquire),
             guard.checks.load(Ordering::Relaxed),
+            life.interruption.get().copied(),
         )
     });
     let mut ch = Channel::new(b, IO);
@@ -94,7 +95,12 @@ fn checks_cannot_activate_and_only_a_clean_receipt_confirms_cleanup() -> Result<
                 assert!(read(ch)? == Operation::Stop);
                 ch.respond(Reply::Stopped { clean })
             })?;
-            assert_eq!(result, (clean && !stale_dns, true, 2));
+            let expected = match (clean, stale_dns) {
+                (false, _) => Err(UNCLEAN),
+                (true, true) => Err(UNRESTORED),
+                (true, false) => Ok(()),
+            };
+            assert_eq!(result, (expected, true, 2, None));
         }
     }
     Ok(())
@@ -125,7 +131,13 @@ fn approval_revocation_and_dns_changes_close_the_lease() -> Result<()> {
             assert!(read(ch)? == Operation::Stop);
             ch.respond(Reply::Stopped { clean: true })
         })?;
-        assert_eq!(result, (true, true, usize::from(attempted)));
+        let reason = match mode {
+            "denied" | "revoked" => Some(UNAUTHORIZED),
+            "before" => Some(UNVERIFIED),
+            "publish" => Some(ACTIVE_DNS),
+            _ => None,
+        };
+        assert_eq!(result, (Ok(()), true, usize::from(attempted), reason));
     }
     Ok(())
 }
@@ -146,13 +158,26 @@ fn disconnect_and_unrelated_replies_never_attest_exit() -> Result<()> {
             }
             Ok(())
         })?;
-        assert_eq!(result, (false, false, 0));
+        assert_eq!(result, (Err(UNCONFIRMED), false, 0, None));
     }
     let result = exercise(Guard::default(), |ch, _| {
         assert!(read(ch)? == Operation::Check);
         Ok(())
     })?;
-    assert_eq!(result, (false, false, 0));
+    assert_eq!(result, (Err(UNCONFIRMED), false, 0, None));
+    Ok(())
+}
+
+#[test]
+fn service_initiated_stop_and_cleanup_result_are_independent() -> Result<()> {
+    for clean in [false, true] {
+        let result = exercise(Guard::default(), |ch, _| {
+            assert!(read(ch)? == Operation::Check);
+            ch.respond(Reply::Stopped { clean })
+        })?;
+        let expected = if clean { Ok(()) } else { Err(UNCLEAN) };
+        assert_eq!(result, (expected, true, 0, Some(SESSION_ENDED)));
+    }
     Ok(())
 }
 
@@ -221,7 +246,7 @@ fn only_complete_config_replies_allow_the_session_to_continue() -> Result<()> {
                 });
                 assert!(read(&mut service)? == Operation::Stop);
                 service.respond(Reply::Stopped { clean: true })?;
-                assert!(task.join().unwrap());
+                assert_eq!(task.join().unwrap(), Ok(()));
                 Ok(())
             })?;
             drop(tx);
@@ -282,7 +307,7 @@ fn an_abandoned_commit_immediately_stops_instead_of_renewing_the_lease() -> Resu
         assert!(read(ch)? == Operation::Stop);
         ch.respond(Reply::Stopped { clean: true })
     })?;
-    assert_eq!(result, (true, true, 1));
+    assert_eq!(result, (Ok(()), true, 1, None));
     Ok(())
 }
 
@@ -313,7 +338,7 @@ fn a_stop_during_the_durability_barrier_prevents_commit() -> Result<()> {
     assert!(read(&mut server)? == Operation::Stop);
     server.respond(Reply::Stopped { clean: true })?;
     assert!(!result.recv_timeout(IO).unwrap_or(false));
-    assert!(task.join().unwrap());
+    assert_eq!(task.join().unwrap(), Ok(()));
     Ok(())
 }
 
@@ -522,7 +547,7 @@ fn arm_precedes_commit_even_if_the_reply_is_lost_and_failure_prevents_sending() 
         }
         drop(ch);
         assert!(!response.recv_timeout(IO).unwrap_or(false));
-        assert_eq!(task.join().unwrap(), !write_ok);
+        assert_eq!(task.join().unwrap().is_ok(), !write_ok);
         pending.clear()?;
     }
     Ok(())
@@ -608,7 +633,10 @@ fn late_receipt_never_starts_another_service_or_skips_dns() -> Result<()> {
         stale_dns: true,
         ..Guard::default()
     };
-    assert!(pending.retry(&stale, Ok(true), never).is_err() && interrupted(temp.path()));
+    let error = pending.retry(&stale, Ok(true), never).unwrap_err();
+    assert_eq!(error.to_string(), UNRESTORED);
+    assert_ne!(UNRESTORED, UNCONFIRMED);
+    assert!(interrupted(temp.path()));
     pending.retry(&Guard::default(), Ok(true), never)?;
     assert!(!interrupted(temp.path()));
     Ok(())
