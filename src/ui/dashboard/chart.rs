@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::base::TestSupportExt;
-use jetclash::{metrics::Sample, runtime::log::timestamp};
+use jetclash::{data::OverviewChart, metrics::Sample, runtime::log::timestamp};
 
 #[derive(Clone, Copy)]
 pub(super) enum Signal {
@@ -57,9 +57,22 @@ fn draw_series(
         area.move_to(first);
         for sample in &run[1..] {
             let next = point_at(sample);
-            let mid = (last.x + next.x) * 0.5;
+            // Stroking hundreds of tiny cubics dominates live window resize.
+            // Preserve every sample, using the original curve's quarter points
+            // for short spans and the full curve where it has room to show.
+            let delta = next - last;
             for path in [&mut line, &mut area] {
-                path.cubic_bezier_to(next, point(mid, last.y), point(mid, next.y));
+                if delta.x > px(16.) && delta.y.abs() > px(2.) {
+                    let mid = (last.x + next.x) * 0.5;
+                    path.cubic_bezier_to(next, point(mid, last.y), point(mid, next.y));
+                } else {
+                    if delta.x > px(3.) && delta.y.abs() > px(2.) {
+                        let inset = point(delta.x * (19. / 64.), delta.y * (10. / 64.));
+                        path.line_to(last + inset);
+                        path.line_to(next - inset);
+                    }
+                    path.line_to(next);
+                }
             }
             above_baseline |= next.y < b.bottom();
             last = next;
@@ -85,9 +98,89 @@ fn draw_series(
     }
 }
 
+/// Each slot keeps one real reading, even for a densely sampled window.
+/// Upload and download are always from the same instant, including on hover.
+struct Bars<const N: usize>([Option<usize>; N]);
+
+impl<const N: usize> Bars<N> {
+    fn new(samples: &[Sample], end: u64, span: u64, score: impl Fn(&Sample) -> u128) -> Self {
+        let mut slots = [None; N];
+        for (i, sample) in samples.iter().enumerate() {
+            let age = end.saturating_sub(sample.timestamp_ms);
+            if age >= span {
+                continue;
+            }
+            // Align the newest reading with the right edge. Pauses stay empty.
+            let slot = &mut slots[N - 1 - (age * N as u64 / span) as usize];
+            if slot.is_none_or(|prior| score(sample) >= score(&samples[prior])) {
+                *slot = Some(i);
+            }
+        }
+        Self(slots)
+    }
+
+    fn at(&self, x: f32) -> Option<usize> {
+        self.0[((x * N as f32) as usize).min(N - 1)]
+    }
+
+    fn rect(
+        bounds: Bounds<Pixels>,
+        slot: usize,
+        ratio: f32,
+        signal: Option<Signal>,
+    ) -> Bounds<Pixels> {
+        let step = bounds.size.width / N as f32;
+        let x = bounds.left() + step * (slot as f32 + 0.14);
+        // Both rates use the same scale and the same column. Single-series
+        // cards use the full height, starting at their bottom edge.
+        let extent = if signal.is_some() {
+            bounds.size.height * 0.5
+        } else {
+            bounds.size.height
+        };
+        let zero = bounds.top() + extent;
+        let h = (extent * ratio).max(px(1.)).min(extent);
+        let y = if matches!(signal, Some(Signal::Upload)) {
+            zero
+        } else {
+            zero - h
+        };
+        Bounds::new(point(x, y), size(step * 0.72, h))
+    }
+
+    fn draw(
+        &self,
+        w: &mut Window,
+        bounds: Bounds<Pixels>,
+        height: impl Fn(usize) -> f32,
+        color: Rgba,
+        signal: Option<Signal>,
+    ) {
+        for (slot, &index) in self.0.iter().enumerate() {
+            let Some(i) = index else { continue };
+            let ratio = height(i);
+            let rect = Self::rect(bounds, slot, ratio, signal);
+            let ink = if ratio == 0. {
+                color.alpha(0.32)
+            } else {
+                color
+            };
+            w.paint_quad(
+                fill(rect, ink).corner_radii(rect.size.width.min(rect.size.height) * 0.36),
+            );
+        }
+    }
+}
+
 /// A shared one-minute sample window feeds all three overview cards.
 /// The timeline grows from the trailing edge until a full minute is available.
-pub(super) fn sparkline(samples: Rc<[Sample]>, signal: Signal, color: Rgba, short: bool) -> Div {
+pub(super) fn sparkline(
+    samples: Rc<[Sample]>,
+    signal: Signal,
+    color: Rgba,
+    short: bool,
+    style: OverviewChart,
+) -> Div {
     let end = samples.last().map_or(0, |s| s.timestamp_ms);
     let peak = samples.iter().map(|s| signal.value(s)).max().unwrap_or(0);
     // GPUI only clips rectangular children. Leave just enough space for the
@@ -103,12 +196,18 @@ pub(super) fn sparkline(samples: Rc<[Sample]>, signal: Signal, color: Rgba, shor
             canvas(
                 |_, _, _| (),
                 move |b, _, w, _| {
+                    let ratio = |s: &Sample| signal.value(s) as f32 / peak.max(1) as f32 * 0.86;
+                    if style == OverviewChart::Bars {
+                        let bars =
+                            Bars::<30>::new(&samples, end, 60_000, |s| signal.value(s).into());
+                        bars.draw(w, b, |i| ratio(&samples[i]), color, None);
+                        return;
+                    }
                     let at = |s: &Sample| {
                         let x = 1. - end.saturating_sub(s.timestamp_ms) as f32 / 60_000.;
-                        let y = signal.value(s) as f32 / peak.max(1) as f32;
                         point(
                             b.left() + b.size.width * x,
-                            b.bottom() - b.size.height * (y * 0.86),
+                            b.bottom() - b.size.height * ratio(s),
                         )
                     };
                     draw_series(
@@ -207,6 +306,44 @@ impl Plot {
 }
 
 impl JetClash {
+    pub(super) fn overview_chart_controls(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let style = self.display_preferences().overview_chart;
+        let mut buttons = motion::track(
+            p,
+            "overview-chart",
+            Some(usize::from(style == OverviewChart::Bars)),
+        );
+        for (kind, id, label) in [
+            (OverviewChart::Line, "overview-line", t("Line chart")),
+            (OverviewChart::Bars, "overview-bars", t("Bar chart")),
+        ] {
+            let active = kind == style;
+            let ink = if active { p.primary } else { p.dim };
+            let button = p
+                .hit(id, label)
+                .aria_selected(active)
+                .size(px(32.))
+                .justify_center()
+                .rounded(px(p.radius.pill))
+                .when(!active, |s| s.hover(move |s| s.bg(p.hover)))
+                .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if app.display_preferences().overview_chart != kind {
+                        app.home.cursor = None;
+                        app.prefs(cx, |prefs| prefs.overview_chart = kind);
+                    }
+                }));
+            let button = match kind {
+                OverviewChart::Line => button.child(icon(Icon::Trend, 18., ink)),
+                OverviewChart::Bars => button.child(row().items_end().gap(px(2.)).children(
+                    [8., 15., 11.].map(|h| div().w(px(3.5)).h(px(h)).bg(ink).rounded(px(1.))),
+                )),
+            };
+            buttons = buttons.child(button);
+        }
+        buttons
+    }
+
     pub(super) fn chart_frame(
         &self,
         width: f32,
@@ -304,6 +441,8 @@ impl JetClash {
         detail: Option<Rc<[Sample]>>,
     ) -> Div {
         let narrow = width < 525.;
+        let show_bars =
+            detail.is_none() && self.display_preferences().overview_chart == OverviewChart::Bars;
         let (seconds, samples, clock_ms) = match detail {
             Some(samples) => (
                 self.home.statistics.seconds,
@@ -316,24 +455,50 @@ impl JetClash {
                 0,
             ),
         };
-        let plot = Plot::new(samples, seconds, self.home.cursor, clock_ms);
-        let selected = plot
-            .selected
-            .map(|i| (plot.samples[i], plot.x(&plot.samples[i])));
+        let cursor = self.home.cursor;
+        let plot = Plot::new(samples, seconds, cursor, clock_ms);
+        const COLUMNS: usize = 60;
+        let bars = show_bars.then(|| {
+            Bars::<COLUMNS>::new(&plot.samples, plot.end, plot.span, |s| {
+                u128::from(s.down) + u128::from(s.up)
+            })
+        });
+        let selected = match &bars {
+            Some(bars) => cursor.and_then(|x| {
+                let index = bars.at(x)?;
+                let slot = (x * COLUMNS as f32).floor().min((COLUMNS - 1) as f32);
+                Some((plot.samples[index], (slot + 0.5) / COLUMNS as f32))
+            }),
+            None => plot
+                .selected
+                .map(|i| (plot.samples[i], plot.x(&plot.samples[i]))),
+        };
         let mut lines = col().absolute().inset_0().justify_between();
         let mut scale = col()
             .justify_between()
             .h_full()
             .w(px(if narrow { 63. } else { 73. }))
             .flex_shrink_0();
-        for i in (0..=4).rev() {
+        for i in (0_u64..=4).rev() {
             if short && i % 2 == 1 {
                 continue;
             }
-            lines = lines.child(divider(p).bg(p.ink.alpha(if p.dark { 0.055 } else { 0.08 })));
+            let alpha = if show_bars && i == 2 {
+                0.22
+            } else if p.dark {
+                0.055
+            } else {
+                0.08
+            };
+            lines = lines.child(divider(p).bg(p.ink.alpha(alpha)));
+            let tick = if show_bars { i.abs_diff(2) * 2 } else { i };
             scale = scale.child(
-                text(format!("{}/s", value(plot.ceiling / 4 * i)), 11., p.muted)
-                    .whitespace_nowrap(),
+                text(
+                    format!("{}/s", value(plot.ceiling / 4 * tick)),
+                    11.,
+                    p.muted,
+                )
+                .whitespace_nowrap(),
             );
         }
         let waiting = plot.peak == 0 && selected.is_none();
@@ -342,8 +507,19 @@ impl JetClash {
             |_, _, _| (),
             move |b, _, w, _| {
                 bounds.set(b);
-                plot.draw(w, b, Signal::Upload, p);
-                plot.draw(w, b, Signal::Download, p);
+                for signal in [Signal::Upload, Signal::Download] {
+                    if let Some(bars) = &bars {
+                        bars.draw(
+                            w,
+                            b,
+                            |i| signal.value(&plot.samples[i]) as f32 / plot.ceiling as f32,
+                            signal.color(p),
+                            Some(signal),
+                        );
+                    } else {
+                        plot.draw(w, b, signal, p);
+                    }
+                }
             },
         )
         .size_full();
@@ -488,7 +664,49 @@ pub(super) fn time_axis(seconds: u64, narrow: bool, p: Palette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Plot, Sample};
+    use super::{Bars, Bounds, Plot, Sample, Signal, point, px, size};
+
+    #[test]
+    fn live_bars_share_a_column_and_extend_from_the_center() {
+        let chart = Bounds::new(point(px(10.), px(20.)), size(px(300.), px(160.)));
+        let down = Bars::<3>::rect(chart, 1, 0.75, Some(Signal::Download));
+        let up = Bars::<3>::rect(chart, 1, 0.25, Some(Signal::Upload));
+        assert_eq!(down.left(), up.left());
+        assert_eq!(down.right(), up.right());
+        assert_eq!((down.left() + down.right()) * 0.5, px(160.));
+        assert_eq!((down.top(), down.bottom()), (px(40.), px(100.)));
+        assert_eq!((up.top(), up.bottom()), (px(100.), px(120.)));
+        let mini = Bars::<3>::rect(chart, 1, 0.75, None);
+        assert_eq!((mini.top(), mini.bottom()), (px(60.), px(180.)));
+    }
+
+    #[test]
+    fn bars_keep_actual_rate_pairs_and_leave_pauses_empty() {
+        let sample = |timestamp_ms, up, down| Sample {
+            timestamp_ms,
+            up,
+            down,
+            segment_start_ms: 1,
+            connections: 1,
+        };
+        let readings = [
+            sample(1, 10, 50),
+            sample(200, 80, 10),
+            sample(1000, 0, 0),
+            sample(2900, u64::MAX, u64::MAX),
+            sample(3000, 1, u64::MAX),
+        ];
+        let bars = Bars::<3>::new(&readings, 3000, 3000, |s| {
+            u128::from(s.up) + u128::from(s.down)
+        });
+        assert_eq!(bars.at(0.), Some(1));
+        assert_eq!(bars.at(0.5), None);
+        assert_eq!(bars.at(1.), Some(3));
+        assert_eq!(bars.at(0.91), Some(3));
+        let idle = Bars::<3>::new(&readings[2..3], 3000, 3000, |_| 0);
+        assert_eq!(idle.at(0.2), Some(0));
+        assert_eq!(idle.at(0.4), None);
+    }
 
     #[test]
     fn cursor_selects_only_an_observed_time() {

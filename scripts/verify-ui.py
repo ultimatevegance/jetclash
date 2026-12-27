@@ -396,6 +396,9 @@ def traffic_statistics(app, *, named=False, narrow=False):
     app.click("span-21600")
     app.click("home")
     assert app.wait_visible("span-60")["selected"]
+    if named:
+        assert app.wait_visible("overview-bars")["selected"]
+        assert not app.element("overview-line")["selected"]
     app.click("traffic")
     assert app.wait_visible("span-21600")["selected"]
     app.click("span-300")
@@ -435,8 +438,32 @@ def traffic_only(home, executable, args, output, sink):
         assert "\n" + expected_hosts in "\n" + runtime
         assert re.search(rf"^mixed-port:\s*{port}\s*$", runtime, re.MULTILINE)
         with traffic(port, sink.server_address[1], named=True):
+            assert app.wait_visible("overview-line")["selected"]
+            assert not app.element("overview-bars")["selected"]
+            app.shot("overview-line", max(args.seconds, 3) * 1000)
+            app.click("overview-bars")
+            assert app.element("overview-bars")["selected"]
+            assert not app.element("overview-line")["selected"]
+            app.shot("overview-bars")
+            assert app.preferences()["overview_chart"] == "bars"
+            bounds = app.wait_visible("traffic-chart")["bounds"]
+            app.run(f"move {int(bounds['x']+bounds['width']-3)} {int(bounds['y']+bounds['height']/2)}")
+            app.run("wait 150")
+            assert re.search(r"\d\d:\d\d:\d\d", app.element("traffic-chart")["label"])
+            for seconds in (300, 3600, 86400, 60):
+                app.click(f"span-{seconds}")
+                assert app.element(f"span-{seconds}")["selected"]
+                assert app.element("overview-bars")["selected"]
+            if args.narrow:
+                app.run("resize 820 560")
+                app.shot("narrow-overview-bars")
+                app.click("overview-line")
+                assert app.element("overview-line")["selected"]
+                app.click("overview-bars")
+                app.run("resize 1192 770")
             app.click("traffic")
-            app.shot("traffic", max(args.seconds, 3) * 1000)
+            app.element("overview-bars", False)
+            app.shot("traffic")
             assert app.element("usage-group-1")["selected"]
             assert ".invalid" in app.wait_visible("usage-row-1")["label"]
             traffic_statistics(app, named=True, narrow=args.narrow)
@@ -445,6 +472,17 @@ def traffic_only(home, executable, args, output, sink):
             app.click("traffic")
             app.click("chart-share")
             app.shot("light")
+            app.click("home")
+            assert app.element("overview-bars")["selected"]
+            app.shot("light-overview-bars")
+    with Driver(home, args.lang, output, executable) as app:
+        app.wait_visible("copy-port")
+        assert app.wait_visible("overview-bars")["selected"]
+        app.click("overview-line")
+        app.run("wait 350")
+        assert app.preferences()["overview_chart"] == "line"
+        assert app.element("overview-line")["selected"]
+        print("Overview: default line, bars, hover, time range, chart independence and restart passed.")
 
 
 def sidebar(app, collapsed):

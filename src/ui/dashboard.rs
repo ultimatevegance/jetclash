@@ -243,7 +243,7 @@ impl JetClash {
         }
     }
 
-    fn overview_heading(&self, p: Palette, short: bool, cx: &Context<Self>) -> Div {
+    fn overview_heading(&self, p: Palette, short: bool, charts: bool, cx: &Context<Self>) -> Div {
         let (title, detail) = Self::network_scope(&self.core, self.state.network.pac);
         let mut line = row()
             .gap(px(12.))
@@ -258,6 +258,9 @@ impl JetClash {
                     .child(headline(title, p).truncate())
                     .when(!short, |s| s.child(text(detail, 14., p.muted).truncate())),
             );
+        if charts {
+            line = line.child(self.overview_chart_controls(p, cx));
+        }
         line = line.child(
             tool(
                 "overview-layout",
@@ -346,7 +349,7 @@ impl JetClash {
         let gap = 12.;
         let control_width = ((width - 2. * gap) / 3.).clamp(244., 416.);
         let mut body = col().flex_1().min_h_0().gap(px(gap)).child(
-            self.overview_heading(p, short, cx)
+            self.overview_heading(p, short, visible("overview") || show_graph, cx)
                 .when(!short, |s| s.mb(px(4.))),
         );
         if visible("overview") {
@@ -429,8 +432,14 @@ impl JetClash {
                 .p(px(inset))
                 .when(observed && samples.len() > 1, |s| {
                     s.child(
-                        chart::sparkline(samples.clone(), signal, color, short)
-                            .when(small, |d| d.w(relative(0.36))),
+                        chart::sparkline(
+                            samples.clone(),
+                            signal,
+                            color,
+                            short,
+                            self.display_preferences().overview_chart,
+                        )
+                        .when(small, |d| d.w(relative(0.36))),
                     )
                 })
                 .child(

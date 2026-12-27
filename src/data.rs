@@ -258,6 +258,27 @@ pub enum LogOrder {
     Desc,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OverviewChart {
+    #[default]
+    Line,
+    Bars,
+}
+
+#[test]
+fn overview_chart_defaults_to_lines_and_remembers_bars_independently() {
+    let mut prefs: Preferences = serde_json::from_str(r#"{"show_graph":false}"#).unwrap();
+    assert_eq!(prefs.overview_chart, OverviewChart::Line);
+    prefs.overview_chart = OverviewChart::Bars;
+    let json = serde_json::to_value(&prefs).unwrap();
+    assert_eq!(json["overview_chart"], "bars");
+    let saved: Preferences = serde_json::from_value(json).unwrap();
+    assert_eq!(saved.overview_chart, OverviewChart::Bars);
+    assert!(!saved.show_graph);
+    assert!(serde_json::from_str::<Preferences>(r#"{"overview_chart":"donut"}"#).is_err());
+}
+
 #[test]
 fn log_view_preferences_default_round_trip_and_reject_unknown_values() {
     let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
@@ -328,6 +349,7 @@ pub struct Preferences {
     pub auto_check_update: bool,
     pub show_memory: bool,
     pub show_graph: bool,
+    pub overview_chart: OverviewChart,
     pub pause_on_blur: bool,
     pub test_url: String,
     pub timeout_ms: u64,
@@ -389,6 +411,7 @@ impl Default for Preferences {
             tray_color: Default::default(),
             show_memory: true,
             show_graph: true,
+            overview_chart: OverviewChart::default(),
             tray_menu: Vec::new(),
             tray_event: String::new(),
             tray_inline_outbound_modes: false,
