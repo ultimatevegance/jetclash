@@ -613,6 +613,12 @@ class VerificationTests(unittest.TestCase):
                 with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
                       patch.dict(V["ENGINE"], native_target=lambda: target)):
                     PKG["archive"](app, archive)
+                    if system == "windows":
+                        # The minimal PE fixture has the service pin but no icon tree.
+                        with self.assertRaisesRegex(ValueError, r"PE32\+ resources"):
+                            V["verify"](self.dist, system, "x86_64", target)
+                        icons = Mock()
+                        self.enterContext(patch.dict(V["WINDOWS_ICON"], verify_exe=icons))
                     SMOKE["smoke"](self.dist, system, "x86_64", target)
                     installed, switch = self.calls[-1]
                     self.assertEqual(switch, "--verify-install")
@@ -620,6 +626,9 @@ class VerificationTests(unittest.TestCase):
                     self.assertFalse(installed.exists())
                     self.assertFalse(self.smoke_home.exists())
                     if system == "windows":
+                        icons.assert_any_call(exe)
+                        # The smoke test may also launch a resolved long path.
+                        self.assertIn([icons.call_args.args[0], "--verify-install"], self.calls)
                         # Reproduce native Windows ordering on the POSIX checks runner.
                         ordered = sorted(V["inventory"](app).items(), key=lambda pair: PureWindowsPath(pair[0]))
                         with zipfile.ZipFile(archive, "w") as package:
@@ -633,6 +642,7 @@ class VerificationTests(unittest.TestCase):
                         copy = V["unpack_candidate"](archive, PKG["digest"](archive), dest, system,
                                                      "x86_64", target)
                         self.assertEqual(copy, dest / app.name)
+                        icons.assert_called_with(copy / exe.name)
                         self.assertEqual((copy / service.name).read_bytes(), service.read_bytes())
                         original = service.read_bytes()
                         for data, error in ((None, "Missing Windows TUN service"),

@@ -17,6 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PKG = runpy.run_path(str(ROOT / "scripts/package-jetclash.py"))
 ENGINE = runpy.run_path(str(ROOT / "scripts/prepare-engines.py"))
+WINDOWS_ICON = runpy.run_path(str(ROOT / "scripts/windows-icon.py"))
 ARCHES = {"arm64": "aarch64", "x86_64": "x86_64"}
 
 
@@ -320,6 +321,7 @@ def verify(dist, system, arch, target, identity=None, release=False, *, archive=
             check_machine(service, system, arch)
             pin = f"jetclash-service:{PKG['digest'](service)}"
             require(PKG["contains_pin"](executable, pin), "Windows service pin mismatch")
+            WINDOWS_ICON["verify_exe"](executable)
             expected.add(service)
         icon = app / "JetClash.svg"
         require(icon.read_bytes() == (ROOT / "assets/mark.svg").read_bytes(), "SVG mismatch")

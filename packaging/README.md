@@ -90,7 +90,22 @@ validates the ZIP CRCs before publishing. ZIP entries use sorted paths,
 fixed dates and normalized modes. Identical ZIP bytes require identical
 input bytes, compressor and toolchain; timestamped signatures vary.
 
-## macOS icon
+## Application icons
+
+`assets/mark.svg` is the rounded midnight blue FlyCat artwork. The Linux
+desktop entry uses the scalable SVG. The README and website use PNG renders
+in `docs/jetclash.png` and `site/assets/jetclash.png`. Tray symbols have
+separate small-size artwork in `assets/tray*`.
+
+Windows MSVC builds link the seven sizes in `packaging/JetClash.ico` into
+`jetclash.exe` through `build.rs`. To regenerate the ICO, run
+`python3 scripts/windows-icon.py` with resvg 0.51.0, then use `--check` to
+compare the file with fresh renders. `scripts/verify-package.py` checks the
+linked resources against the ICO for each Windows package. To run that check
+alone, use `python3 scripts/windows-icon.py --exe path/to/jetclash.exe`.
+It reads the embedded resources without running the app or using resvg.
+
+### macOS icon
 
 Both architectures copy `packaging/JetClash.icns` offline. Packaging checks
 a combined SHA-256 digest of `assets/mark.svg` and the icon. Verification

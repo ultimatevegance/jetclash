@@ -40,7 +40,7 @@ SERVICE = "jetclash-service"
 SHADERS = ("quad", "opaque_quad", "shadow", "path_tile", "underline", "monochrome_sprite",
            "subpixel_sprite", "polychrome_sprite")
 ICON_SIZES = (16, 32, 128, 256, 512)
-ICON_SHA256 = "b780ce40101089644cb12cf5141a515041c89af94af93033aebf7052fb69be70"
+ICON_SHA256 = "5624f9bc0365c7c7c819a47b0413f6a714fa82fd73d79cd59e9915844199a535"
 
 
 def project_version():
