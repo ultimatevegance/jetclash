@@ -2,8 +2,10 @@
 use crate::controller::{Connection, Connections};
 use std::collections::{HashMap, VecDeque};
 
+mod labels;
 mod usage;
-pub use usage::{AppUsage, Usage};
+pub use labels::UsageGroup;
+pub use usage::{AppUsage, Usage, UsageBin, UsageOrder};
 use usage::{Interval, UsageHistory};
 
 const HISTORY_LIMIT: usize = 500;
@@ -203,17 +205,49 @@ impl Metrics {
         self.clear_usage();
     }
 
-    /// Forget all usage including app names. The next poll sets a new baseline.
+    /// Forget all usage including attribution labels. The next poll sets a new baseline.
     pub fn clear_usage(&mut self) {
-        self.usage = UsageHistory::default();
+        self.usage.clear();
     }
 
-    /// Observed traffic ending at the latest snapshot, up to 24 hours.
+    /// Advance the usage window without sampling. Use Unix milliseconds, as
+    /// for `observe`. Returns true when an established window moves forward.
+    pub fn advance_usage(&mut self, now_ms: u64) -> bool {
+        self.usage.advance(now_ms)
+    }
+
+    /// Observed traffic ending at the later of the latest snapshot and the
+    /// usage clock, up to 24 hours.
     /// Includes whole intervals for up to 5 min, then whole groups of intervals
     /// starting in the same second. An incomplete oldest minute in longer
     /// ranges contributes global totals only. Mean B/s = bytes * 1000 / observed_ms.
     pub fn usage(&self, seconds: u64) -> Usage {
-        self.usage.summary(seconds)
+        self.usage_by(seconds, UsageGroup::App, UsageOrder::Total)
+    }
+
+    /// Oldest first, up to 120 equal-width bins (rounded to milliseconds).
+    /// The window ends at the same time as `usage` and cannot begin before zero.
+    /// Whole measurements belong to the bin containing their start; as in
+    /// `usage`, ranges over five minutes use groups starting in the same second.
+    pub fn usage_bins(&self, seconds: u64, count: usize) -> Vec<UsageBin> {
+        self.usage.bins(seconds, count)
+    }
+
+    /// The same measured totals with up to ten retained labels in `Usage::apps`.
+    /// Missing, conflicting and omitted shares remain in the global totals.
+    pub fn usage_by(&self, seconds: u64, group: UsageGroup, order: UsageOrder) -> Usage {
+        self.usage_matching(seconds, group, order, |_| true)
+    }
+
+    /// Search distinct retained labels before ranking. Totals cover all traffic.
+    pub fn usage_matching(
+        &self,
+        seconds: u64,
+        group: UsageGroup,
+        order: UsageOrder,
+        matches: impl Fn(&str) -> bool,
+    ) -> Usage {
+        self.usage.summary(seconds, group, order, matches)
     }
 
     /// Whether the last day contains any measured time, including idle time.
@@ -230,6 +264,17 @@ impl Metrics {
     /// `width` points. A one-pixel chart shows the latest reading.
     pub fn series(&self, seconds: u64, width: usize) -> Vec<Sample> {
         self.traffic.series(seconds.saturating_mul(1000), width)
+    }
+
+    /// Slide the rate window forward past the latest reading without adding
+    /// samples. A lagging clock is clamped to the latest snapshot.
+    pub fn series_at(&self, now_ms: u64, seconds: u64, width: usize) -> Vec<Sample> {
+        let Some(latest) = self.traffic.raw.back() else {
+            return Vec::new();
+        };
+        let age = now_ms.saturating_sub(latest.timestamp_ms);
+        let range = seconds.saturating_mul(1000).min(DAY_MS);
+        self.traffic.series(range.saturating_sub(age), width)
     }
 }
 
@@ -361,6 +406,22 @@ mod tests {
                 .collect(),
             ..Connections::default()
         }
+    }
+
+    #[test]
+    fn rate_window_moves_without_changing_samples_or_adding_a_tail() {
+        let mut m = Metrics::default();
+        assert!(m.series_at(0, 30, 1).is_empty());
+        for i in 0..=610 {
+            m.observe(i * 1000, snapshot(i, i, &[]));
+        }
+        let original = m.series(3600, 1000);
+        assert_eq!(m.series_at(0, 3600, 1000), original);
+        assert_eq!(m.series_at(620_000, 30, 100).len(), 20);
+        assert_eq!(m.series_at(620_000, 30, 1)[0].timestamp_ms, 610_000);
+        assert!(m.series_at(640_000, 30, 1).is_empty());
+        assert!(m.series_at(u64::MAX, u64::MAX, 100).is_empty());
+        assert_eq!(m.series(3600, 1000), original);
     }
 
     #[test]

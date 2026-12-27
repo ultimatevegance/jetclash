@@ -135,7 +135,7 @@ impl JetClash {
     pub(super) fn version_button(
         &self,
         small: bool,
-        stacked: bool,
+        compact: bool,
         p: Palette,
         cx: &Context<Self>,
     ) -> Button {
@@ -154,29 +154,41 @@ impl JetClash {
             .h(px(40.))
             .px(px(8.))
             .gap(px(12.))
-            .when(available && !stacked, |s| s.px(px(4.)).gap(px(6.)))
+            .when(available, |s| s.px(px(4.)).gap(px(6.)))
+            .when(compact, |s| s.px(px(2.)).gap(px(4.)))
             .rounded(px(p.radius.pill))
             .flex_shrink_0()
             .hover(move |s| s.bg(p.hover))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .when(small, |s| s.justify_center().px_0())
             .when(small && available, |s| s.flex_col().gap(px(2.)))
-            .child(art(Art::Mark, 20.))
+            .child(art(
+                Art::Mark,
+                if compact && !small && available {
+                    16.
+                } else {
+                    20.
+                },
+            ))
             .when(small && available, |s| s.child(new_badge()))
             .when(!small, |s| {
-                let name = text("JetClash", 14., p.ink)
+                let tight = compact && available;
+                let name = text("JetClash", if tight { 12. } else { 14. }, p.ink)
                     .font_weight(FontWeight::MEDIUM)
                     .min_w_0()
                     .truncate()
-                    .when(!stacked, |s| s.flex_1())
-                    .when(stacked, |s| s.line_height(px(17.)))
+                    .flex_1()
                     .when(i18n::rtl(), |s| s.text_right());
                 let version = flow()
-                    .gap(px(5.))
+                    .gap(px(if tight { 3. } else { 5. }))
                     .flex_shrink_0()
-                    .child(text(VERSION, 12., p.muted).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        text(VERSION, if tight { 11. } else { 12. }, p.muted)
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap(),
+                    )
                     .when(available, |s| s.child(new_badge()));
-                let labels = if stacked { col() } else { flow().gap(px(8.)) };
+                let labels = flow().gap(px(if compact { 3. } else { 8. }));
                 s.child(labels.flex_1().min_w_0().child(name).child(version))
             })
             .on_click(cx.listener(|app, _, w, cx| app.about(w, cx)))

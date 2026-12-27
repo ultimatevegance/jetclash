@@ -806,7 +806,7 @@ impl JetClash {
                         }
                     }
                     app.poll_desktop(w, cx);
-                    app.refresh_uptime(w, cx);
+                    app.refresh_clocks(w, cx);
                     app.suspended
                 }) else {
                     break;

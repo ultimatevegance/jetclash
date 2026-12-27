@@ -4,6 +4,7 @@ use jetclash::{
     controller::{Connection, RuleTable, RuleView},
     data::LogOrder,
     display::{Matcher, bytes},
+    metrics::UsageGroup,
     runtime::log::{Level, Record, timestamp},
 };
 use std::{collections::VecDeque, sync::Weak};
@@ -16,6 +17,7 @@ use columns::{Column, Layout};
 #[derive(Default)]
 pub(super) struct Inspector {
     history: bool,
+    traffic: Option<TrafficFilter>,
     paused_connections: Option<PausedConnections>,
     protocol: &'static str,
     sort: Column,
@@ -37,6 +39,31 @@ pub(super) struct Inspector {
     log_view: Option<(Option<Level>, bool)>,
     configure: bool,
     index: Index,
+}
+
+// Drilling into a label is a temporary exact filter, independent of the
+// user's normal connection search, protocol, sort and paused snapshot.
+struct TrafficFilter {
+    group: UsageGroup,
+    name: String,
+    counts: [usize; 2],
+    search: (String, Search),
+    history: bool,
+    paused: Option<PausedConnections>,
+    editor: Option<columns::Editor>,
+    protocol: &'static str,
+    sort: Column,
+    ascending: bool,
+}
+
+impl TrafficFilter {
+    fn matches(&self, c: &Connection) -> bool {
+        self.group.label(c).as_deref() == Some(self.name.as_str())
+    }
+
+    fn counts(&self, active: &[Connection], closed: &[Connection]) -> [usize; 2] {
+        [active, closed].map(|rows| rows.iter().filter(|c| self.matches(c)).count())
+    }
 }
 
 struct PausedConnections {
@@ -382,13 +409,20 @@ fn connection_rows(
     if matches!(matcher, Matcher::Invalid) {
         return Rows::default();
     }
-    let mut indices: Vec<_> = if state.protocol.is_empty() && matches!(matcher, Matcher::All) {
+    let mut indices: Vec<_> = if state.traffic.is_none()
+        && state.protocol.is_empty()
+        && matches!(matcher, Matcher::All)
+    {
         (0..rows.len()).collect()
     } else {
         rows.iter()
             .enumerate()
             .filter(|(_, c)| {
                 (state.protocol.is_empty() || c.network.eq_ignore_ascii_case(state.protocol))
+                    && state
+                        .traffic
+                        .as_ref()
+                        .is_none_or(|filter| filter.matches(c))
                     && (matches!(matcher, Matcher::All) || connection_matches(c, matcher))
             })
             .map(|(i, _)| i)
@@ -546,6 +580,52 @@ fn rule_text(rule: RuleView<'_>) -> String {
 }
 
 impl Inspector {
+    fn focus_traffic(
+        &mut self,
+        metrics: &Metrics,
+        group: UsageGroup,
+        name: String,
+        search: (String, Search),
+    ) {
+        let mut filter = TrafficFilter {
+            group,
+            name,
+            counts: [0; 2],
+            search,
+            history: self.history,
+            paused: self.paused_connections.take(),
+            editor: self.editor.take(),
+            protocol: std::mem::take(&mut self.protocol),
+            sort: self.sort,
+            ascending: self.ascending,
+        };
+        filter.counts = filter.counts(&metrics.live().items, &metrics.history);
+        self.history = filter.counts[0] == 0 && filter.counts[1] != 0;
+        self.traffic = Some(filter);
+        self.detail = None;
+        self.overview = None;
+        self.resize = None;
+        self.sort = Column::Start;
+        self.sort_open = false;
+        self.ascending = false;
+        self.index.key = None;
+    }
+
+    pub(super) fn leave_traffic_filter(&mut self) -> Option<(String, Search)> {
+        let filter = self.traffic.take()?;
+        self.history = filter.history;
+        self.paused_connections = filter.paused;
+        self.protocol = filter.protocol;
+        self.sort = filter.sort;
+        self.ascending = filter.ascending;
+        self.detail = None;
+        self.editor = filter.editor;
+        self.resize = None;
+        self.sort_open = false;
+        self.index.key = None;
+        Some(filter.search)
+    }
+
     fn sync_paused_connections(&mut self, running: bool, instance: Option<Uuid>) -> bool {
         if self
             .paused_connections
@@ -1684,6 +1764,28 @@ impl JetClash {
         }
     }
 
+    pub(super) fn view_traffic_connections(
+        &mut self,
+        group: UsageGroup,
+        name: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Watch::Traffic || self.modal() {
+            return;
+        }
+        self.navigate(Watch::Connections, w, cx);
+        let search = (
+            self.search.read(cx).value().to_string(),
+            self.search_options,
+        );
+        self.inspect
+            .focus_traffic(&self.metrics, group, name, search);
+        self.search_options = Search::default();
+        self.search.update(cx, |s, cx| s.set_value("", w, cx));
+        self.reindex(cx);
+    }
+
     fn toggle_pause_connections(&mut self, cx: &mut Context<Self>) {
         if self.inspect.paused_connections.take().is_none() && self.core.running {
             let live = &self.metrics.live().items;
@@ -1725,12 +1827,22 @@ impl JetClash {
             self.inspect.index.key = None;
         }
         let conn_paused = self.inspect.paused_connections.is_some();
-        let revision = if conn_paused && !self.inspect.history {
+        // Pausing freezes the active rows only. A drill-down's closed
+        // counter still depends on newly closed connections.
+        let revision = if conn_paused && !self.inspect.history && self.inspect.traffic.is_none() {
             0
         } else {
             self.revision
         };
         if self.needs_index(revision, cx) {
+            if let Some(filter) = &mut self.inspect.traffic {
+                let active = self
+                    .inspect
+                    .paused_connections
+                    .as_ref()
+                    .map_or(&self.metrics.live().items, |paused| &paused.items);
+                filter.counts = filter.counts(active, &self.metrics.history);
+            }
             let matcher = self.matcher(cx);
             self.inspect.index.rows = connection_rows(&self.metrics, &mut self.inspect, &matcher);
         }
@@ -1751,8 +1863,15 @@ impl JetClash {
         let history = state.history;
         let compact = self.connection_prefs().connection_compact;
         let layout = Layout::new_with_resize(self.connection_prefs(), width, history, state.resize);
-        let active = state.connection_slice(&self.metrics, false).len();
-        let closed = self.metrics.history.len();
+        let [active, closed] = state.traffic.as_ref().map_or_else(
+            || {
+                [
+                    state.connection_slice(&self.metrics, false).len(),
+                    self.metrics.history.len(),
+                ]
+            },
+            |filter| filter.counts,
+        );
         let total = if history { closed } else { active };
         let n = state.index.rows.len;
         let tabs = choices(p, "connections", Some(history as usize)).children(
@@ -1776,7 +1895,7 @@ impl JetClash {
                 }),
         );
         let controls = flow().gap(px(8.)).flex_shrink_0()
-            .child(tool("connection-columns",t("Customize columns"),Icon::Settings,p)
+            .when(state.traffic.is_none(), |s| s.child(tool("connection-columns",t("Customize columns"),Icon::Settings,p)
                 .on_click(cx.listener(move|app,_,_,cx|{
                     app.inspect.editor = Some(columns::Editor::new(app.connection_prefs(),width));
                     cx.notify();
@@ -1784,8 +1903,8 @@ impl JetClash {
             .child(tool("connection-density",if compact{t("Detailed rows")}else{t("Compact rows")},
                 if compact {Icon::List}else{Icon::Split},p).on_click(cx.listener(|app,_,_,cx|{
                     app.prefs(cx,|prefs|prefs.connection_compact = !prefs.connection_compact);
-                })))
-            .when(total>0 || (history && self.metrics.has_usage()),|s|if history{
+                }))))
+            .when(state.traffic.is_none() && (total>0 || (history && self.metrics.has_usage())),|s|if history{
                 s.child(action("clear-history",t("Clear history"),Some(Icon::Trash),false,p)
                     .on_click(cx.listener(|app,_,_,cx|{
                         app.metrics.clear_history();
@@ -1801,18 +1920,21 @@ impl JetClash {
         let bar = toolbar()
             .child(tabs)
             .child(spacer())
-            .when(width >= 970. && !history && self.core.running, |s| {
-                s.child(
-                    flow()
-                        .gap(px(6.))
-                        .flex_shrink_0()
-                        .child(dot(p.green, 6.))
-                        .child(icon(Icon::ArrowUp, 14., p.traffic.upload))
-                        .child(text(rate(self.metrics.up), 12., p.dim))
-                        .child(icon(Icon::ArrowDown, 14., p.traffic.download))
-                        .child(text(rate(self.metrics.down), 12., p.dim)),
-                )
-            })
+            .when(
+                state.traffic.is_none() && width >= 970. && !history && self.core.running,
+                |s| {
+                    s.child(
+                        flow()
+                            .gap(px(6.))
+                            .flex_shrink_0()
+                            .child(dot(p.green, 6.))
+                            .child(icon(Icon::ArrowUp, 14., p.traffic.upload))
+                            .child(text(rate(self.metrics.up), 12., p.dim))
+                            .child(icon(Icon::ArrowDown, 14., p.traffic.download))
+                            .child(text(rate(self.metrics.down), 12., p.dim)),
+                    )
+                },
+            )
             .when(!history && (self.core.running || conn_paused), |s| {
                 s.child(
                     action(
@@ -1825,7 +1947,7 @@ impl JetClash {
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_pause_connections(cx))),
                 )
             })
-            .when(!history, |s| s.child(overview))
+            .when(!history && state.traffic.is_none(), |s| s.child(overview))
             .child(controls);
         let filters = toolbar()
             .px(px(16.))
@@ -1864,34 +1986,67 @@ impl JetClash {
                 s.child(text(t("Paused"), 12., p.dim))
             })
             .child(layout.controls(state, p, cx));
-        columns::bind_resize(surface(), cx).child(bar).child(
-            sheet(p)
-                .child(filters)
-                .when(state.sort_open, |s| {
-                    s.child(layout.sort_choices(state, p, cx))
-                })
-                .child(divider(p))
-                .when(n == 0, |s| {
-                    s.child(self.inspect_empty(
-                        Icon::Connections,
-                        if history {
-                            t("No closed connections")
-                        } else {
-                            t("No active connections")
-                        },
-                        if !state.protocol.is_empty() {
-                            t("Select All to include other protocols.")
-                        } else if history {
-                            t("The last 500 closed connections appear here.")
-                        } else {
-                            t("Requests routed through the core appear here.")
-                        },
-                        p,
-                        cx,
-                    ))
-                })
-                .when(n > 0, |s| s.child(layout.table(self, p, cx))),
-        )
+        columns::bind_resize(surface(), cx)
+            .when_some(state.traffic.as_ref(), |s, filter| {
+                s.child(
+                    row()
+                        .flex_shrink_0()
+                        .gap(px(10.))
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .child(
+                            action(
+                                "traffic-back",
+                                t("Traffic statistics"),
+                                Some(if i18n::rtl() { Icon::Right } else { Icon::Left }),
+                                false,
+                                p,
+                            )
+                            .on_click(
+                                cx.listener(|app, _, w, cx| app.navigate(Watch::Traffic, w, cx)),
+                            ),
+                        )
+                        .child(strong(filter.name.clone(), 14., p.ink).min_w_0().truncate())
+                        .child(spacer())
+                        .child(tool("traffic-reset", t("Clear"), Icon::X, p).on_click(
+                            cx.listener(|app, _, w, cx| {
+                                if let Some((query, options)) = app.inspect.leave_traffic_filter() {
+                                    app.search_options = options;
+                                    app.search.update(cx, |s, cx| s.set_value(query, w, cx));
+                                    app.reindex(cx);
+                                }
+                            }),
+                        )),
+                )
+            })
+            .child(bar)
+            .child(
+                sheet(p)
+                    .child(filters)
+                    .when(state.sort_open, |s| {
+                        s.child(layout.sort_choices(state, p, cx))
+                    })
+                    .child(divider(p))
+                    .when(n == 0, |s| {
+                        s.child(self.inspect_empty(
+                            Icon::Connections,
+                            if history {
+                                t("No closed connections")
+                            } else {
+                                t("No active connections")
+                            },
+                            if !state.protocol.is_empty() {
+                                t("Select All to include other protocols.")
+                            } else if history {
+                                t("The last 500 closed connections appear here.")
+                            } else {
+                                t("Requests routed through the core appear here.")
+                            },
+                            p,
+                            cx,
+                        ))
+                    })
+                    .when(n > 0, |s| s.child(layout.table(self, p, cx))),
+            )
     }
 }
 
@@ -1902,6 +2057,52 @@ mod tests {
         connection_rows, log_rows, rule_text,
     };
     use jetclash::{display::Search, metrics::Metrics};
+
+    #[test]
+    fn traffic_drilldown_matches_one_canonical_field_and_restores_filters() {
+        use jetclash::metrics::UsageGroup;
+        let mut m = Metrics::default();
+        m.history = ["CDN.Example.", "other.example", "sub.cdn.example"]
+            .map(|host| Connection {
+                host: host.into(),
+                process: "cdn.example".into(),
+                network: "tcp".into(),
+                ..Default::default()
+            })
+            .into();
+        let mut state = Inspector {
+            protocol: "udp",
+            editor: Some(super::columns::Editor::new(&Default::default(), 900.)),
+            ..Default::default()
+        };
+        state.focus_traffic(
+            &m,
+            UsageGroup::Host,
+            "cdn.example".into(),
+            (
+                "original.*".into(),
+                Search {
+                    use_regular_expression: true,
+                    ..Default::default()
+                },
+            ),
+        );
+        assert!(state.history);
+        assert!(state.editor.is_none());
+        let rows = connection_rows(&m, &mut state, &Matcher::All);
+        assert_eq!((rows.len, rows.at(0)), (1, 0));
+        assert_eq!(
+            connection_rows(&m, &mut state, &Search::default().compile("missing")).len,
+            0
+        );
+        let (query, options) = state.leave_traffic_filter().unwrap();
+        assert!(options.use_regular_expression);
+        assert_eq!(query, "original.*");
+        assert!(!state.history);
+        assert_eq!(state.protocol, "udp");
+        assert!(state.editor.is_some());
+        assert!(state.traffic.is_none());
+    }
 
     #[test]
     fn connection_filter_and_start_order_keep_original_indices() {

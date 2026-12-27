@@ -206,12 +206,16 @@ impl JetClash {
         self.profile_menu = None;
         if page != self.page {
             self.tun_service.dismiss_followup();
-            let current = self.inspect.before_impact_search().unwrap_or_else(|| {
-                (
-                    self.search.read(cx).value().to_string(),
-                    self.search_options,
-                )
-            });
+            let current = self
+                .inspect
+                .leave_traffic_filter()
+                .or_else(|| self.inspect.before_impact_search())
+                .unwrap_or_else(|| {
+                    (
+                        self.search.read(cx).value().to_string(),
+                        self.search_options,
+                    )
+                });
             let (query, options) = self.page_searches.switch(self.page, page, current);
             if self.page == Watch::Rules {
                 self.inspect.leave_library();

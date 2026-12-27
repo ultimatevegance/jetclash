@@ -135,7 +135,12 @@ struct Plot {
 }
 
 impl Plot {
-    fn new(samples: impl Into<Rc<[Sample]>>, seconds: u64, cursor: Option<f32>) -> Self {
+    fn new(
+        samples: impl Into<Rc<[Sample]>>,
+        seconds: u64,
+        cursor: Option<f32>,
+        clock_ms: u64,
+    ) -> Self {
         let samples = samples.into();
         let peak = samples
             .iter()
@@ -152,7 +157,7 @@ impl Plot {
                 .find(|v| *v >= target)
                 .unwrap_or(u64::MAX)
         };
-        let end = samples.last().map_or(0, |s| s.timestamp_ms);
+        let end = samples.last().map_or(0, |s| s.timestamp_ms).max(clock_ms);
         let mut plot = Self {
             samples,
             end,
@@ -202,20 +207,20 @@ impl Plot {
 }
 
 impl JetClash {
-    pub(super) fn chart(&self, width: f32, short: bool, p: Palette, cx: &Context<Self>) -> Div {
-        let narrow = width < 525.;
+    pub(super) fn chart_frame(
+        &self,
+        width: f32,
+        short: bool,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let detailed = self.page == Watch::Traffic;
-        let (seconds, samples) = if detailed {
-            let stats = &self.home.statistics;
-            (stats.seconds, stats.snapshot(&self.metrics).samples.clone())
+        let narrow = width < 525. || (detailed && width < 790.);
+        let seconds = if detailed {
+            self.home.statistics.seconds
         } else {
-            let seconds = self.home.seconds;
-            (seconds, self.metrics.series(seconds, 480).into())
+            self.home.seconds
         };
-        let plot = Plot::new(samples, seconds, self.home.cursor);
-        let selected = plot
-            .selected
-            .map(|i| (plot.samples[i], plot.x(&plot.samples[i])));
         let five_minutes = (300, "5m", t("5 min"));
         let hour = (3600, "1h", t("1 hr"));
         let day = (86400, "24h", t("24 hr"));
@@ -250,6 +255,71 @@ impl JetClash {
                     })),
             );
         }
+        let controls = if detailed {
+            self.chart_choices(width, p, cx)
+        } else {
+            row()
+                .min_w_0()
+                .gap(px(7.))
+                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                .when(!narrow, |s| {
+                    s.child(icon(Icon::Trend, 18., p.traffic.accent))
+                })
+                .child(
+                    headline(t("Live traffic"), p)
+                        .text_color(p.traffic.accent)
+                        .min_w_0()
+                        .truncate(),
+                )
+        };
+        let stacked = detailed && width < 670.;
+        card(p)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .h_full()
+            .p(px(if short { 12. } else { 16. }))
+            .child(
+                row()
+                    .gap(px(7.))
+                    .flex_shrink_0()
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .when(stacked, |s| {
+                        s.flex_col()
+                            .items_start()
+                            .when(i18n::rtl(), |s| s.items_end())
+                    })
+                    .child(controls)
+                    .when(!stacked, |s| s.child(spacer()))
+                    .child(times),
+            )
+    }
+
+    pub(super) fn rate_chart(
+        &self,
+        width: f32,
+        short: bool,
+        p: Palette,
+        cx: &Context<Self>,
+        detail: Option<Rc<[Sample]>>,
+    ) -> Div {
+        let narrow = width < 525.;
+        let (seconds, samples, clock_ms) = match detail {
+            Some(samples) => (
+                self.home.statistics.seconds,
+                samples,
+                self.home.statistics.clock_ms,
+            ),
+            None => (
+                self.home.seconds,
+                self.metrics.series(self.home.seconds, 480).into(),
+                0,
+            ),
+        };
+        let plot = Plot::new(samples, seconds, self.home.cursor, clock_ms);
+        let selected = plot
+            .selected
+            .map(|i| (plot.samples[i], plot.x(&plot.samples[i])));
         let mut lines = col().absolute().inset_0().justify_between();
         let mut scale = col()
             .justify_between()
@@ -370,35 +440,7 @@ impl JetClash {
                     .whitespace_nowrap(),
                 )
         };
-        let marks = match seconds {
-            60 => ["−60s", "−45s", "−30s", "−15s"],
-            300 => ["−5m", "−225s", "−150s", "−75s"],
-            3600 => ["−1h", "−45m", "−30m", "−15m"],
-            21600 => ["−6h", "−4h30", "−3h", "−1h30"],
-            _ => ["−24h", "−18h", "−12h", "−6h"],
-        };
-        card(p)
-            .flex_1()
-            .min_h_0()
-            .h_full()
-            .p(px(if short { 12. } else { 16. }))
-            .child(
-                row()
-                    .gap(px(7.))
-                    .flex_shrink_0()
-                    .when(i18n::rtl(), |s| s.flex_row_reverse())
-                    .when(!narrow, |s| {
-                        s.child(icon(Icon::Trend, 18., p.traffic.accent))
-                    })
-                    .child(
-                        headline(t("Live traffic"), p)
-                            .text_color(p.traffic.accent)
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(spacer())
-                    .child(times),
-            )
+        self.chart_frame(width, short, p, cx)
             .child(
                 row()
                     .gap(px(if narrow { 12. } else { 20. }))
@@ -424,15 +466,24 @@ impl JetClash {
                         .child(chart),
                 ),
             )
-            .child(
-                row()
-                    .ml(px(if narrow { 63. } else { 73. }))
-                    .mt(px(6.))
-                    .justify_between()
-                    .children(marks.into_iter().map(|m| text(m, 11., p.muted)))
-                    .child(text(t("Now"), 11., p.muted)),
-            )
+            .child(time_axis(seconds, narrow, p))
     }
+}
+
+pub(super) fn time_axis(seconds: u64, narrow: bool, p: Palette) -> Div {
+    let marks = match seconds {
+        60 => ["−60s", "−45s", "−30s", "−15s"],
+        300 => ["−5m", "−225s", "−150s", "−75s"],
+        3600 => ["−1h", "−45m", "−30m", "−15m"],
+        21600 => ["−6h", "−4h30", "−3h", "−1h30"],
+        _ => ["−24h", "−18h", "−12h", "−6h"],
+    };
+    row()
+        .ml(px(if narrow { 63. } else { 73. }))
+        .mt(px(6.))
+        .justify_between()
+        .children(marks.into_iter().map(|m| text(m, 11., p.muted)))
+        .child(text(t("Now"), 11., p.muted))
 }
 
 #[cfg(test)]
@@ -448,14 +499,20 @@ mod tests {
             down: 2200,
             connections: 2,
         });
-        let chart = Plot::new(samples.to_vec(), 60, Some(0.50));
+        let chart = Plot::new(samples.to_vec(), 60, Some(0.50), 0);
         assert!(chart.selected.is_none());
         assert!(chart.ceiling > chart.peak);
         assert_eq!(
-            Plot::new(samples.to_vec(), 60, Some(0.03)).selected,
+            Plot::new(samples.to_vec(), 60, Some(0.03), 0).selected,
             Some(1)
         );
-        assert_eq!(Plot::new(samples.to_vec(), 60, Some(1.)).selected, Some(2));
-        assert!(Plot::new(vec![], 60, Some(1.)).selected.is_none());
+        assert_eq!(
+            Plot::new(samples.to_vec(), 60, Some(1.), 0).selected,
+            Some(2)
+        );
+        assert!(Plot::new(vec![], 60, Some(1.), 0).selected.is_none());
+        let paused = Plot::new(vec![samples[2]], 60, Some(1.), 90_000);
+        assert!(paused.selected.is_none());
+        assert_eq!(paused.x(&samples[2]), 0.5);
     }
 }

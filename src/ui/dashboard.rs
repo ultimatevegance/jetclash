@@ -74,6 +74,7 @@ fn rule_indices(groups: &[Group], targets: Option<&[String]>) -> Rc<[usize]> {
 impl Dashboard {
     pub(super) fn leave_chart(&mut self) {
         self.cursor = None;
+        self.statistics.confirming_clear = false;
         self.invalidate_statistics();
     }
 
@@ -363,7 +364,7 @@ impl JetClash {
                     .min_h_0()
                     .gap(px(gap))
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
-                    .child(self.chart(plot_width, short, p, cx))
+                    .child(self.rate_chart(plot_width, short, p, cx, None))
                     .child(
                         self.controls(p, short, false, cx)
                             .w(px(control_width))
@@ -971,13 +972,22 @@ impl JetClash {
             })
     }
 
-    // Reuse the desktop poll on pages without live traffic. A render from any
-    // other source already caught up if it painted this second.
-    pub(super) fn refresh_uptime(&self, w: &Window, cx: &mut Context<Self>) {
+    fn advance_statistics(&mut self) -> bool {
+        self.home.statistics.advance(
+            &mut self.metrics,
+            jetclash::data::now().saturating_mul(1000),
+        )
+    }
+
+    // Advance retention even while hidden or stopped. Redraw a visible
+    // traffic window when its time range changes without a new observation.
+    pub(super) fn refresh_clocks(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let shifted = self.advance_statistics();
         if !self.suspended
-            && self.home.displayed_uptime.get().is_some()
             && w.is_visible()
-            && self.home.displayed_uptime.get() != uptime(&self.core, Instant::now())
+            && ((self.page == Watch::Traffic && shifted)
+                || (self.home.displayed_uptime.get().is_some()
+                    && self.home.displayed_uptime.get() != uptime(&self.core, Instant::now())))
         {
             cx.notify();
         }

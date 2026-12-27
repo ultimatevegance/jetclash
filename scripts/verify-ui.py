@@ -6,6 +6,8 @@ external servers, credentials or clipboard are needed. The desktop compositor
 and native titlebar buttons are outside GPUI's captured surface.
 JETCLASH_UI_BINARY can pin a previously built debug driver. --extended needs
 the driver with the offline GitHub rule preview fixture.
+--traffic-only uses reserved names mapped to one loopback echo server and
+exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
 starting the core or any test servers. It never clicks Install or a release URL.
 """
@@ -36,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BINARY = ROOT / "target" / "debug" / ("jetclash.exe" if os.name == "nt" else "jetclash")
 BINARY = Path(os.environ.get("JETCLASH_UI_BINARY") or DEFAULT_BINARY).expanduser().resolve()
 LOCAL = "127.0.0.1"
+TRAFFIC_HOSTS = ("media.invalid", "updates.invalid", "sync.invalid", "chat.invalid", "mail.invalid")
 # Must match the debug-only, network-free branch of rules::fetch.
 RULE_FIXTURE = b"+.example.invalid\napi.example.invalid\n"
 THEMES = ("default", "sky", "lavender", "mint", "netflix", "uber", "brutalism", "glass", "mouve")
@@ -95,10 +98,15 @@ class Echo(socketserver.BaseRequestHandler):
             pass
 
 
-def transfer(port, destination, stop, result, index):
+def transfer(port, destination, stop, result, index, host):
     # Every connection crosses the app's actual SOCKS listener. Vary both
     # directions and the concurrency so all three graphs get real samples.
     started = time.monotonic()
+    if host is None:
+        address = b"\x01" + socket.inet_aton(LOCAL)
+    else:
+        assert host in TRAFFIC_HOSTS
+        address = b"\x03" + bytes([len(host)]) + host.encode("ascii")
     try:
         while not stop.is_set():
             if index > 0 and math.sin((time.monotonic() - started) / (1.9 + index) + index) < 0:
@@ -107,7 +115,7 @@ def transfer(port, destination, stop, result, index):
             with socket.create_connection((LOCAL, port), timeout=3) as stream:
                 stream.sendall(b"\x05\x01\x00")
                 assert read_exact(stream, 2) == b"\x05\x00"
-                stream.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(LOCAL) + struct.pack("!H", destination))
+                stream.sendall(b"\x05\x01\x00" + address + struct.pack("!H", destination))
                 reply = read_exact(stream, 4)
                 assert reply[:2] == b"\x05\x00" and reply[3] in (1, 4), reply
                 read_exact(stream, 6 if reply[3] == 1 else 18)
@@ -117,6 +125,9 @@ def transfer(port, destination, stop, result, index):
                         break
                     up = int(20 + 13 * math.sin(t / 2.5 + 1) + 5 * math.cos(t / 1.4)) * 1024
                     down = int(96 + 53 * math.sin(t / 3.6) + 32 * math.sin(t / 1.65)) * 1024
+                    if host:
+                        up *= (1, 2, 3, 2, 1)[index]
+                        down //= index + 1
                     stream.sendall(struct.pack("!II", up, down) + bytes(up))
                     read_exact(stream, down)
                     result["bytes"] += up + down
@@ -127,11 +138,12 @@ def transfer(port, destination, stop, result, index):
 
 
 @contextlib.contextmanager
-def traffic(port, destination):
+def traffic(port, destination, *, named=False):
     stop = threading.Event()
     result = {"bytes": 0}
-    threads = [threading.Thread(target=transfer, args=(port, destination, stop, result, i), daemon=True)
-               for i in range(5)]
+    threads = [threading.Thread(target=transfer,
+               args=(port, destination, stop, result, i, name if named else None), daemon=True)
+               for i, name in enumerate(TRAFFIC_HOSTS)]
     for thread in threads:
         thread.start()
     try:
@@ -297,22 +309,141 @@ def launch_preferences(app, enabled):
         app.close_modal()
 
 
-def traffic_statistics(app):
+def traffic_statistics(app, *, named=False, narrow=False):
     """Use the live SOCKS fixture, including unassigned bytes on hosts without process lookup."""
     app.wait_visible("traffic-chart")
     app.wait_visible("usage-row-0")
     assert app.element("span-300")["selected"]
-    for seconds in (3600, 21600, 86400, 300):
+    assert app.element("chart-rates")["selected"]
+    app.click("usage-group-1")
+    target = TRAFFIC_HOSTS[0] if named else LOCAL
+    assert target in app.wait_visible("usage-row-0")["label"]
+    app.click("chart-volume")
+    for seconds, interval in ((3600, "2m"), (21600, "15m"), (86400, "1h"), (300, "10s")):
         app.click(f"span-{seconds}")
         app.run("wait 270")
         assert app.element(f"span-{seconds}")["selected"]
+        assert app.element("chart-volume")["selected"]
+        assert interval in app.element("traffic-chart")["label"]
         assert "%" in app.element("usage-row-0")["label"]
+    app.shot("traffic-volume")
+    chart = app.element("traffic-chart")
+    bounds = chart["bounds"]
+    app.run(f"move {int(bounds['x'])+2} {int(bounds['y']+bounds['height']/2)}")
+    app.run("wait 120")
+    assert app.element("traffic-chart")["label"] != chart["label"]
+    app.click("chart-share")
+    assert app.element("span-300")["selected"]
+    assert target in app.wait_visible("share-label-0")["label"]
+    app.shot("traffic-share")
+    for order in ("upload", "download", "total"):
+        app.click("usage-" + order)
+        assert app.element("usage-" + order)["selected"]
+        assert target in app.element("share-label-0")["label"]
+    app.click("usage-group-2")
+    assert "DIRECT" in app.wait_visible("usage-row-0")["label"]
+    app.click("usage-group-3")
+    assert "TCP" in app.wait_visible("usage-row-0")["label"]
+    app.click("usage-group-0")
+    assert app.element("usage-group-0")["selected"]
+    app.click("usage-group-1")
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run("type never-matches.invalid")
+    app.wait_visible("clear-query")
+    app.element("usage-row-0", False)
+    app.element("share-label-0", False)
+    app.click("clear-query")
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run(f"type {target}")
+    assert target in app.wait_visible("share-label-0")["label"]
+    app.element("usage-row-1", False)
+    app.click("share-label-0")
+    app.wait_visible("traffic-back")
+    assert app.element("connections")["selected"]
+    assert app.element("connection-tab-0")["selected"]
+    app.element("close-connections", False)
+    app.element("connection-overview", False)
+    app.element("connection-columns", False)
+    app.element("connection-density", False)
+    app.element("clear-query", False)
+    app.shot("traffic-connections")
+    app.click("connection-tab-1")
+    app.element("clear-history", False)
+    app.click("traffic-back")
+    assert app.wait_visible("chart-share")["selected"]
+    app.element("clear-query")
+    app.element("usage-row-1", False)
+    app.click("clear-query")
+    app.click("usage-row-0")
+    app.wait_visible("traffic-reset")
+    app.click("traffic-reset")
+    app.element("traffic-back", False)
+    app.click("traffic")
+    app.wait_visible("usage-clear")
+    app.click("usage-clear")
+    app.click("usage-cancel")
+    app.element("usage-confirm", False)
+    assert target in app.element("share-label-0")["label"]
+    if narrow:
+        app.run("resize 820 560")
+        for chart in ("share", "volume", "rates"):
+            app.click("chart-" + chart)
+            app.shot("narrow-traffic-" + chart)
+            assert app.element("chart-" + chart)["selected"]
+        app.run("resize 1192 770")
+    app.click("chart-rates")
     app.click("span-21600")
     app.click("home")
     assert app.wait_visible("span-60")["selected"]
     app.click("traffic")
     assert app.wait_visible("span-21600")["selected"]
     app.click("span-300")
+    if named:
+        app.click("usage-clear")
+        app.click("usage-confirm")
+        app.element("usage-confirm", False)
+        app.element("usage-row-0", False)
+        # A burst from any stream can lead the first interval after a reset.
+        # The always-open destination must reappear with newly measured traffic.
+        app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+        app.run(f"type {target}")
+        app.wait_visible("clear-query")
+        assert target in app.wait_visible("usage-row-0")["label"]
+        app.click("clear-query")
+    print("Traffic: three charts, four ranges, grouping, sorting, search, drill-down and return passed.")
+
+
+def traffic_only(home, executable, args, output, sink):
+    with socket.socket() as listener:
+        listener.bind((LOCAL, 0))
+        port = listener.getsockname()[1]
+    hosts = "hosts:\n" + "".join(f"  {name}: {LOCAL}\n" for name in TRAFFIC_HOSTS)
+    profile = dict(id=str(uuid.uuid4()), name="Loopback", source=None, updated=0,
+                   yaml=hosts + (ROOT / "assets/local.yaml").read_text())
+    seed = dict(format=1, profiles=[profile], active=profile["id"],
+                network=dict(mixed_port=port, tun=False, allow_lan=False, dns_enabled=False,
+                             extra_yaml="find-process-mode: 'off'"),
+                preferences=dict(design_theme="mouve", accent="8451C9", appearance="dark",
+                                 start_core=True, check_app_on_launch=False, auto_check_update=False,
+                                 hotkeys_enabled=False, home_ip=False, test_sites=[], live_interval_ms=500))
+    (home / "state.json").write_text(json.dumps(seed))
+    with Driver(home, args.lang, output, executable) as app:
+        app.wait_visible("copy-port")
+        runtime = (home / "runtime/config.yaml").read_text()
+        expected_hosts = "hosts:\n" + "".join(f'  {name}: "{LOCAL}"\n' for name in TRAFFIC_HOSTS)
+        assert "\n" + expected_hosts in "\n" + runtime
+        assert re.search(rf"^mixed-port:\s*{port}\s*$", runtime, re.MULTILINE)
+        with traffic(port, sink.server_address[1], named=True):
+            app.click("traffic")
+            app.shot("traffic", max(args.seconds, 3) * 1000)
+            assert app.element("usage-group-1")["selected"]
+            assert ".invalid" in app.wait_visible("usage-row-1")["label"]
+            traffic_statistics(app, named=True, narrow=args.narrow)
+            app.appearance()
+            app.click("appearance-light")
+            app.click("traffic")
+            app.click("chart-share")
+            app.shot("light")
 
 
 def sidebar(app, collapsed):
@@ -1243,6 +1374,10 @@ def preview_transfer(app, tr, check_action):
     assert app.element("about-app")["label"].endswith(" · " + offer)
     app.run("wait 500")
     app.shot("sidebar-new")
+    app.run("resize 820 560")
+    app.shot("sidebar-new-compact")
+    assert app.element("about-app")["label"].endswith(" · " + offer)
+    app.run("resize 1192 770")
     app.click("about-app")
     app.wait_visible("download-app")
     app.shot("update-available")
@@ -1341,7 +1476,9 @@ def main():
     parser.add_argument("--narrow", action="store_true", help="Also inspect pages at 820x560")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--app-update-only", action="store_true",
-                       help="Only exercise offline app updates and IP visibility across two launches")
+                        help="Only exercise offline app updates and IP visibility across two launches")
+    modes.add_argument("--traffic-only", action="store_true",
+                       help="Only test the traffic page against named loopback destinations")
     modes.add_argument("--forwarding-only", action="store_true",
                         help="Only test two loopback forwards, core stop/start and app relaunch")
     parser.add_argument("--extended", action="store_true",
@@ -1390,6 +1527,14 @@ def main():
             with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
                 if image.find(RULE_FIXTURE) < 0:
                     parser.error("--extended requires a debug ui-driver build with the offline rule fixture")
+        if args.traffic_only:
+            threading.Thread(target=sink.serve_forever, daemon=True).start()
+            try:
+                traffic_only(home, executable, args, output, sink)
+            finally:
+                sink.shutdown()
+            finish_screenshots(output)
+            return
         choice, tag = (2, "zh-CN") if args.lang == "en" else (1, "en")
         for service in (server, sink):
             threading.Thread(target=service.serve_forever, daemon=True).start()
@@ -1444,6 +1589,10 @@ def main():
         finally:
             server.shutdown()
             sink.shutdown()
+    finish_screenshots(output)
+
+
+def finish_screenshots(output):
     if shutil.which("magick"):
         for path in output.glob("*.png"):
             if path.stem.endswith("-small"):
