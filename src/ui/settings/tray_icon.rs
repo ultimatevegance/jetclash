@@ -193,20 +193,35 @@ impl JetClash {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Picker, TrayColor, TrayStyle, colors, matches, styles};
+    use super::{Arc, Picker, colors, matches, styles};
 
     #[test]
-    fn previews_are_reused_until_the_theme_changes() {
-        let mut picker = Picker::default();
-        let sample = |picker: &mut Picker| picker.image(TrayStyle::Paw, TrayColor::Mono);
-        let original = sample(&mut picker);
-        picker.sync(false);
-        assert!(Arc::ptr_eq(&original, &sample(&mut picker)));
-        picker.sync(true);
-        let dark = sample(&mut picker);
-        assert!(!Arc::ptr_eq(&original, &dark));
-        picker.sync(false);
-        assert!(picker.images.is_empty());
+    fn theme_changes_only_invalidate_previews_that_render_differently() {
+        for (_, style, _) in styles() {
+            let mut picker = Picker::default();
+            let mut previews = colors().map(|(_, color, _)| {
+                let light = style.settings_preview(color, false).unwrap();
+                let dark = style.settings_preview(color, true).unwrap();
+                (color, light != dark, picker.image(style, color))
+            });
+            for dark in [true, false] {
+                picker.sync(dark);
+                for (color, changes, previous) in &mut previews {
+                    let current = picker.image(style, *color);
+                    assert_eq!(
+                        !Arc::ptr_eq(previous, &current),
+                        *changes,
+                        "{style:?} {color:?} dark={dark}"
+                    );
+                    *previous = current;
+                }
+                picker.sync(dark);
+                for (color, _, current) in &previews {
+                    assert!(Arc::ptr_eq(current, &picker.image(style, *color)));
+                }
+                assert_eq!(picker.images.len(), previews.len());
+            }
+        }
     }
 
     #[test]

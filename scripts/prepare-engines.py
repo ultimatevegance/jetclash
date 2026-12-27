@@ -119,13 +119,20 @@ def matches(path, digest):
     return sha(data) == digest
 
 
-def transient(error):
+PINNED_URLS = {
+    asset.url for target in MIHOMO_SHA for asset in assets(target, GEO_SHA) if asset.url
+}
+
+
+def transient(error, url=None):
     if isinstance(error, urllib.error.HTTPError):
         return error.code in (408, 429, 500, 502, 503, 504)
     if isinstance(error, urllib.error.URLError):
         error = error.reason
     if isinstance(error, socket.gaierror):
-        return error.errno == socket.EAI_AGAIN
+        # macOS can report EAI_NONAME during a temporary DNS outage.
+        return error.errno == socket.EAI_AGAIN or (
+            error.errno == socket.EAI_NONAME and url in PINNED_URLS)
     return isinstance(error, (TimeoutError, ConnectionResetError, ConnectionAbortedError,
                               IncompleteRead)) or (
         isinstance(error, OSError) and error.errno in (errno.ETIMEDOUT, errno.ENETRESET))
@@ -146,7 +153,7 @@ def download(url):
                     raise IncompleteRead(data, size - len(data))
                 return data
         except (OSError, HTTPException) as exc:
-            if attempt == 2 or not transient(exc):
+            if attempt == 2 or not transient(exc, url):
                 raise
             if isinstance(exc, urllib.error.HTTPError):
                 exc.close()

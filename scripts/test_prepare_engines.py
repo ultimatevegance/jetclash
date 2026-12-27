@@ -66,11 +66,41 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(module["fetch"](asset, None), b"ok")
             sleep.assert_called_once_with(1)
 
+    def test_pinned_dns_failure_recovers(self):
+        url = next(module["assets"]("x86_64-apple-darwin", {})).url
+        with patch("urllib.request.urlopen") as request, patch("time.sleep") as sleep:
+            response = request.return_value.__enter__.return_value
+            response.headers = {}
+            response.read.return_value = b"ok"
+            request.side_effect = [URLError(socket.gaierror(socket.EAI_NONAME, "no host")),
+                                   request.return_value]
+            self.assertEqual(module["download"](url), b"ok")
+            self.assertEqual(request.call_args_list, [call(url, timeout=120)] * 2)
+            sleep.assert_called_once_with(1)
+
+    def test_pinned_dns_failure_stops_after_three_attempts(self):
+        with patch("urllib.request.urlopen") as request, patch("time.sleep") as sleep:
+            request.side_effect = URLError(socket.gaierror(socket.EAI_NONAME, "no host"))
+            with self.assertRaises(URLError):
+                module["download"](module["GEOIP_URL"])
+            self.assertEqual(request.call_count, 3)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    def test_unpinned_dns_failure_never_retries(self):
+        for url in ("https://example.org/file", module["GEOIP_URL"] + ".other"):
+            with self.subTest(url=url), patch("urllib.request.urlopen") as request, \
+                    patch("time.sleep") as sleep:
+                request.side_effect = URLError(socket.gaierror(socket.EAI_NONAME, "no host"))
+                with self.assertRaises(URLError):
+                    module["download"](url)
+                request.assert_called_once()
+                sleep.assert_not_called()
+
     def test_permanent_errors_and_bad_digest_never_retry(self):
-        asset = Asset("file", "https://example.org/file", sha(b"ok"))
+        asset = Asset("geoip.dat", module["GEOIP_URL"], sha(b"ok"))
         for failure in (HTTPError(asset.url, 404, "missing", {}, None),
                         URLError(ssl.SSLCertVerificationError("certificate")),
-                        URLError(socket.gaierror(socket.EAI_NONAME, "no host")), OSError(), None):
+                        OSError(), None):
             with self.subTest(failure=failure), patch("urllib.request.urlopen") as request, \
                     patch("time.sleep") as sleep, tempfile.TemporaryDirectory() as tmp:
                 request.side_effect = failure
