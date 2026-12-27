@@ -19,6 +19,9 @@ mod windows_acl;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "windows/snapshot.rs"]
 mod windows_snapshot;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "windows/scm/transition.rs"]
+mod windows_transition;
 #[cfg(windows)]
 use windows as platform;
 #[cfg(target_os = "linux")]

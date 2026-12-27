@@ -19,6 +19,7 @@ use windows_sys::Win32::{
 
 #[cfg(test)]
 mod runner;
+mod transition;
 
 pub const NAME: &str = "JetClashTun";
 const DISPLAY: &str = "JetClash TUN";
@@ -257,17 +258,37 @@ impl Service {
     }
 
     fn quiesce(&self) -> Result<()> {
-        let end = Instant::now() + Duration::from_millis(500);
-        while self.status()?.dwCurrentState == SERVICE_RUNNING {
+        const GRACE: Duration = Duration::from_millis(500);
+        let retry_until = Instant::now() + GRACE;
+        let running = || {
+            let state = self.status()?;
+            match state.dwCurrentState {
+                SERVICE_RUNNING => Ok(Some(state.dwProcessId)),
+                SERVICE_STOP_PENDING | SERVICE_STOPPED => Ok(None),
+                _ => bail!(INVALID),
+            }
+        };
+        while let Some(pid) = running()? {
             let mut status = SERVICE_STATUS::default();
             // SAFETY: only an administrator may issue this private control.
             // The running service refuses it until every lease is closed.
             if unsafe { ControlService(self.raw(), MAINTENANCE, &mut status) } != 0 {
+                // QueryServiceStatusEx can lag a successful control. Allow a
+                // full transition interval even if a status probe delayed us.
+                let transition_until = Instant::now() + GRACE;
+                transition::await_departure(pid, running, || {
+                    let left = transition_until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(25)));
+                    true
+                })?;
                 break;
             }
             // Retry briefly so an in-flight read-only status probe does not
             // race with maintenance, while an active lease still fails fast.
-            ensure!(Instant::now() < end, INVALID);
+            ensure!(Instant::now() < retry_until, INVALID);
             std::thread::sleep(Duration::from_millis(25));
         }
         self.wait(SERVICE_STOPPED)?;
