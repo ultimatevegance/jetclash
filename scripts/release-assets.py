@@ -8,27 +8,34 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import tomllib
 
 
 REPO = "ultimatevegance/jetclash"
 REPO_ID = 1503425207
 WORKFLOW_ID = 460609037
-# Approved for v1.0.3 candidate verification and tag publication.
-RELEASE_REF = "refs/tags/v1.0.3"
+# Approved for candidate verification and tag publication.
+RELEASE_REF = "refs/tags/v1.0.4"
 WITHDRAWN = frozenset({"v0.0.1"})
 # A distribution change is a reviewed source change. Never select the
 # authorization model based on whether a certificate happens to be available.
 MACOS_DISTRIBUTION = "local"
+# The protected publisher checks out only this file. Never discover names
+# from the downloaded artifact or require a local Cargo.toml here.
+PREFIX = "JetClash-" + RELEASE_REF.removeprefix("refs/tags/")
 GROUPS = {
-    "aarch64-apple-darwin": {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip"},
-    "x86_64-apple-darwin": {"JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip"},
-    "x86_64-pc-windows-msvc": {"JetClash-windows-x86_64.zip"},
-    "x86_64-unknown-linux-gnu": {"JetClash-linux-x86_64.zip", "JetClash-linux-amd64.deb",
+    "aarch64-apple-darwin": {f"{PREFIX}-macos-arm64.dmg", f"{PREFIX}-macos-arm64.zip"},
+    "x86_64-apple-darwin": {f"{PREFIX}-macos-x86_64.dmg", f"{PREFIX}-macos-x86_64.zip"},
+    "x86_64-pc-windows-msvc": {f"{PREFIX}-windows-x86_64.zip"},
+    "x86_64-unknown-linux-gnu": {f"{PREFIX}-linux-x86_64.zip", f"{PREFIX}-linux-amd64.deb",
                                  "JetClash-engine-sources.tar.gz"},
 }
 ASSETS = set.union(*GROUPS.values())
 SUMS = "SHA256SUMS.txt"
+SIGNATURE = SUMS + ".sig"
+OPENSSL = "/usr/bin/openssl"  # Protected Ubuntu publisher, never search the workspace.
 
 
 def require(condition, message):
@@ -78,7 +85,7 @@ def sums(folder, names):
     return "".join(f"{digest(folder / name)}  {name}\n" for name in sorted(names)).encode()
 
 
-def verify(folder, names):
+def verified_manifest(folder, names):
     require(not folder.is_symlink() and {p.name for p in folder.iterdir()} == names | {SUMS},
             "Unexpected or missing release files")
     path = folder / SUMS
@@ -87,7 +94,11 @@ def verify(folder, names):
     # Hash the same bytes we compare, including the final LF.
     manifest = path.read_bytes()
     require(manifest == sums(folder, names), "Asset SHA-256 mismatch")
-    return hashlib.sha256(manifest).hexdigest()
+    return manifest
+
+
+def verify(folder, names):
+    return hashlib.sha256(verified_manifest(folder, names)).hexdigest()
 
 
 def stage(dist, output, target):
@@ -136,10 +147,14 @@ def api(endpoint, method="GET", *, payload=None, upload=None):
         conn.close()
 
 
-def text_at(path, sha):
+def bytes_at(path, sha):
     data = api(f"contents/{path}?ref={sha}")
     require(data["type"] == "file" and data["encoding"] == "base64", "Invalid release metadata")
-    return base64.b64decode(data["content"]).decode("utf-8")
+    return base64.b64decode(data["content"].replace("\n", ""), validate=True)
+
+
+def text_at(path, sha):
+    return bytes_at(path, sha).decode("utf-8")
 
 
 def check_tag(tag, sha):
@@ -265,7 +280,7 @@ def check_publication_source(tag, sha):
         candidate_source(selected[0], selected[1], sha)
 
 
-def new_draft(tag, sha, notes):
+def check_new_release(tag, sha):
     # Never reuse or edit an existing release, even a partially uploaded draft.
     page = 1
     while True:
@@ -275,6 +290,9 @@ def new_draft(tag, sha, notes):
             break
         page += 1
     check_publication_source(tag, sha)
+
+
+def new_draft(tag, sha, notes):
     draft = api("releases", "POST", payload={"tag_name": tag, "target_commitish": sha,
                 "name": "JetClash " + tag, "body": notes, "draft": True, "prerelease": False})
     require(draft["draft"] and draft["tag_name"] == tag and not draft["assets"],
@@ -293,22 +311,66 @@ def check_draft(draft, tag, expected):
                 "Remote asset size, state or SHA-256 mismatch")
 
 
+def openssl(*args, stdin=b""):
+    # Pass key material only over stdin. Neither credential belongs in the
+    # child environment, command line, diagnostics or temporary files.
+    result = subprocess.run([OPENSSL, *args], input=stdin, env={}, capture_output=True)
+    require(result.returncode == 0, "OpenSSL update signing or verification failed")
+    return result.stdout
+
+
+def sign_manifest(work, tag, manifest, public):
+    require(len(public) == 32, "Invalid tagged update public key")
+    encoded = os.environ.pop("JETCLASH_UPDATE_KEY", "")
+    require(re.fullmatch("[A-Za-z0-9+/]{64}", encoded), "Missing or invalid update signing key")
+    private = base64.b64decode(encoded, validate=True)
+    # RFC 8410: canonical PKCS#8 with a 32-byte seed, and matching Ed25519 SPKI.
+    require(private.startswith(bytes.fromhex("302e020100300506032b657004220420")),
+            "Expected Ed25519 PKCS#8 update signing key")
+    require(openssl("version").startswith(b"OpenSSL 3."), "Expected OpenSSL 3")
+    spki = bytes.fromhex("302a300506032b6570032100") + public
+    require(openssl("pkey", "-inform", "DER", "-pubout", "-outform", "DER", stdin=private) == spki,
+            "Update signing key differs from tagged public key")
+    message = work / "message"
+    with message.open("xb") as stream:
+        stream.write(b"JetClash update v1\n" + tag.encode("ascii") + b"\n" + manifest)
+    options = ("-rawin", "-in", str(message), "-keyform", "DER", "-inkey", "/dev/stdin")
+    signature = openssl("pkeyutl", "-sign", *options, stdin=private)
+    require(len(signature) == 64, "Invalid update signature length")
+    path = work / SIGNATURE
+    with path.open("xb") as stream:
+        stream.write(signature)
+    openssl("pkeyutl", "-verify", "-pubin", *options, "-sigfile", str(path), stdin=spki)
+    return signature
+
+
 def publish(folder):
     release_push()
     ref, sha = os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"]
-    require(verify(folder, ASSETS) == os.environ["MANIFEST_SHA256"], "Manifest changed in transit")
+    manifest = verified_manifest(folder, ASSETS)
+    checksum = hashlib.sha256(manifest).hexdigest()
+    require(checksum == os.environ["MANIFEST_SHA256"], "Manifest changed in transit")
     require(text_at("scripts/release-assets.py", sha).encode("utf-8") == Path(__file__).read_bytes(),
             "Publisher differs from tested tag")
     tag = version_tag(text_at("Cargo.toml", sha), ref)
     notes = text_at(f"docs/releases/{tag}.md", sha)
     require(notes.strip(), "Empty release notes")
-    expected = {}
-    for name in sorted(ASSETS | {SUMS}):
+    # Bind the remote inventory to the exact digests we are about to sign.
+    expected = {SUMS: (len(manifest), "sha256:" + checksum)}
+    for line in manifest.decode("ascii").splitlines():
+        hexdigest, name = line.split("  ", 1)
         path = folder / name
-        expected[name] = (path.stat().st_size, "sha256:" + digest(path))
-    release = new_draft(tag, sha, notes)
-    for name in expected:
-        api(f"{release}/assets?name={name}", "POST", upload=folder / name)
+        require(digest(path) == hexdigest, "Asset changed before signing")
+        expected[name] = (path.stat().st_size, "sha256:" + hexdigest)
+    public = bytes_at("crates/update-key.bin", sha)
+    check_new_release(tag, sha)
+    with tempfile.TemporaryDirectory() as tmp:
+        signature = sign_manifest(Path(tmp), tag, manifest, public)
+        expected[SIGNATURE] = (len(signature), "sha256:" + hashlib.sha256(signature).hexdigest())
+        release = new_draft(tag, sha, notes)
+        for name in expected:
+            path = (Path(tmp) if name == SIGNATURE else folder) / name
+            api(f"{release}/assets?name={name}", "POST", upload=path)
     check_publication_source(tag, sha)
     check_draft(api(release), tag, expected)
     result = api(release, "PATCH", payload={"draft": False})

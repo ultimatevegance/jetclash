@@ -4,13 +4,15 @@ uv run --no-project --with playwright python scripts/check-site.py --browser --s
 uv run --no-project --with axe-playwright-python python scripts/check-site.py --axe
 """
 import argparse
+import re
 from functools import partial
+from html import unescape
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 build = run_path(str(Path(__file__).with_name("build-site.py")))
 SITE = build["SITE"]
@@ -20,26 +22,25 @@ SHOTS = "home profiles proxies connections impact".split()
 VERSION = build["VERSION"]
 DOWNLOAD = f'{build["REPO"]}/releases/download/{VERSION}/' if VERSION else None
 RELEASE = run_path(str(Path(__file__).with_name("release-assets.py")))
-FILES = {"JetClash-macos-arm64.dmg", "JetClash-macos-arm64.zip",
-         "JetClash-macos-x86_64.dmg", "JetClash-macos-x86_64.zip",
-         "JetClash-windows-x86_64.zip", "JetClash-linux-x86_64.zip",
-         "JetClash-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
-         "SHA256SUMS.txt"}
-assert FILES == set(RELEASE["ASSETS"]) | {RELEASE["SUMS"]}
-PREVIEW_FORBIDDEN = (
-    "/releases/",
-    "v0.0.1",
-    "v0.1.0",
-    "v1.0.0",
-    "v1.0.1",
-    "v1.0.2",
-    "v1.0.3",
-    "JetClash-macos-",
-    "JetClash-windows-",
-    "JetClash-linux-",
-    "JetClash-engine-sources",
-    "SHA256SUMS.txt",
+FILES = set()
+if VERSION:
+    FILES = {f"JetClash-{VERSION}-{suffix}" for suffix in build["INSTALLERS"]}
+    FILES.update({"JetClash-engine-sources.tar.gz", "SHA256SUMS.txt", "SHA256SUMS.txt.sig"})
+    assert len(FILES) == 10
+    assert FILES == set(RELEASE["ASSETS"]) | {RELEASE["SUMS"], RELEASE["SIGNATURE"]}
+PREVIEW_FORBIDDEN = re.compile(
+    r"/releases(?:[/?#]|$)|v[0-9]+\.[0-9]+\.[0-9]+|JetClash-(?:macos|windows|linux|engine-sources)|SHA256SUMS\.txt",
+    re.IGNORECASE,
 )
+
+
+def missing_downloads(releases):
+    if not VERSION:
+        return set()
+    available = {asset["browser_download_url"] for release in releases
+                 if release["tag_name"] == VERSION and not release["draft"] and not release["prerelease"]
+                 for asset in release["assets"] if asset["state"] == "uploaded" and asset["size"] > 0}
+    return {DOWNLOAD + name for name in FILES} - available
 
 
 class Page(HTMLParser):
@@ -82,7 +83,7 @@ class Page(HTMLParser):
                     if tag == "link":
                         assert url.startswith(BASE)
                     else:
-                        assert tag == "a" and url.startswith(build["REPO"])
+                        assert tag == "a" and (url == build["REPO"] or url.startswith(build["REPO"] + "/"))
                         if "/releases/download/" in url:
                             assert DOWNLOAD and url.startswith(DOWNLOAD), url
                             downloads.add(url[len(DOWNLOAD):])
@@ -91,7 +92,7 @@ class Page(HTMLParser):
                     if file.is_dir():
                         file = file / "index.html"
                     assert SITE in file.parents and file.is_file(), file
-        assert downloads == (FILES if VERSION else set()), downloads
+        assert downloads == FILES, downloads
 
 
 def static():
@@ -114,15 +115,16 @@ def static():
     assert len(banners) == 2
     pages = dict(build["pages"]())
     assert set(pages) == {SITE / folder / "index.html" for folder in ["", *LANGS]}
+    assert set(SITE.rglob("*.html")) == set(pages)
     for path, html in pages.items():
         assert path.read_text(encoding="utf8") == html, f"Run scripts/build-site.py: {path}"
         Page(path).check(path.parent.name if path.parent != SITE else "en")
         if not VERSION:
-            for obsolete in PREVIEW_FORBIDDEN:
-                assert obsolete not in html, (path, obsolete)
+            assert not PREVIEW_FORBIDDEN.search(unquote(unescape(html))), path
             assert f'class="primary" href="{build["REPO"]}"' in html
         required = (VERSION, "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38",
-                    "JetClash-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
+                    f"JetClash-{VERSION}-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
+                    "SHA256SUMS.txt.sig", "Ed25519", "/Applications/JetClash.app",
                     "GPL-3.0", "CC BY-SA 4.0") if VERSION else ()
         for text in (*required, "Mihomo", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO"):
             assert text in html

@@ -8,7 +8,15 @@ JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/Me
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/) 下载 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包，并可使用附带的 `SHA256SUMS.txt` 校验完整性。
+前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/) 下载 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包。请核对下载来源，并将安装包的 SHA-256 与 `SHA256SUMS.txt` 比对。从 [v1.0.4](docs/releases/v1.0.4.md) 起，正式版另附 [Ed25519 签名](packaging/README.md#app-update-signature)文件 `SHA256SUMS.txt.sig`。
+
+**从 v1.0.3 升级？** 请先手动安装一次新版。替换前请备份数据、关闭 TUN 并退出 JetClash。受保护目录中的安装、DEB 系统包和 `.portable` 模式仍需手动更新。DEB 请通过系统包管理器升级；便携模式请一并保留 `.portable` 和 `JetClashData`。请勿为更新而放宽目录权限或以管理员身份运行桌面应用。
+
+### 应用内更新
+
+点击侧栏底部的 JetClash 图标可检查更新。启动时检查更新默认关闭，发现新版本时会显示 **NEW**。支持应用内更新的安装可手动下载并查看进度，随时取消，或转到后台下载，通过应用内通知跟踪进度。
+
+JetClash 验证清单签名、安装包摘要和 ZIP 内容后，才会提供「安装并重启」选项。请先关闭 TUN 并完成待处理的任务。未经确认不会自动安装。如应用提示前往发布页，请按上述步骤手动升级。
 
 开发者也可以直接 [从源码构建](#从源码构建)（未签名的开发构建请保持 TUN 关闭）。
 
@@ -34,7 +42,9 @@ JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/Me
 - **对比连接：** 在规则模式下，应用规则集前点击「对比当前连接」，保持页面打开并重建目标连接后即可查看新旧命中规则与代理链差异，并支持一键撤销。
 - **[连接](docs/network-debugging.md)：** 实时查看活动连接、导出匿名汇总报告，或直接从任意连接行为**当前配置**新建/编辑本地规则。连接、规则和日志的搜索条件在切换页面时独立保留。
 - **概览与网络检测：** 通过**概览**顶部布局按钮（或「设置 → 外观 → 概览卡片与侧栏顺序」）一键显示 **公网 IP**（国旗、IP、地理位置与 ASN/运营商）、**常用站点测速** 与 **系统信息** 卡片，或在 **网络检测** 页面按需运行站点延迟与流媒体/AI 解锁检测。
-- **菜单栏与托盘：** 状态栏图标随代理模式变色，支持菜单栏单行实时网速显示、分色节点延迟列表、快捷切换模式/配置与一键开关系统代理及 TUN。
+- **概览隐私与计时：** 时钟显示本次内核运行时长。点击「公网 IP」卡片上的眼睛图标可隐藏或显示地址，重启后仍保留选择。
+- **流量统计：** 可选最近 5 分钟、1 小时、6 小时或 24 小时，对比上下行流量、平均速率、峰值速率和连接数峰值。支持按名称搜索用量靠前的应用，其他应用和未识别流量合并显示。窗口可见时，即使焦点切到其他应用，图表也会继续刷新。统计只覆盖实际采样时段，数据保存在内存中，清除历史或退出应用后清空。
+- **菜单栏与托盘：** 可直接查看和切换当前模式、配置与所选节点，在手动策略组中测试延迟。状态栏图标随代理模式变色，节点延迟分色显示，可一键开关系统代理、TUN 和实时网速。macOS 菜单栏的上下行网速显示宽度保持稳定。
 - **多语言与主题：** 内置 13 种界面语言（含完整阿拉伯语/波斯语 RTL 排版）和 9 套精选配色主题，支持浅色、深色与跟随系统外观。
 - **关于与更新：** 点击侧栏底部的 JetClash 图标即可查看应用与内核版本、阅读更新日志并检查应用与内核更新。
 
@@ -45,11 +55,12 @@ JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/Me
 - **访问控制：** 控制器密钥用于验证 Mihomo API 请求，不会限制本机对代理端口或转发端口的访问。
 - **系统代理与 TUN：** 以普通用户身份运行 JetClash。系统代理开关无需反复弹窗授权；开启 TUN 时，首次由管理员授权安装隔离的 JetClash 服务，后续即可在**概览**、托盘或快捷键中一键启停。macOS 和 Windows 开启 TUN 期间，服务会以系统权限运行内置 Mihomo 核心，停止内核即自动结束接管。
   - 在「设置 → 网络与代理 → JetClash TUN 服务」点击「检查」，可按需安装、修复或卸载服务。服务授权长期有效直至主动撤销，重启内核时 TUN 默认保持关闭。
+  - 开关 TUN 时，界面会显示切换进度。系统调整路由和 DNS 时，已有连接仍可能短暂停顿。
   - **TUN 状态未知：** 在概览或托盘中选择「重试清理 TUN」，确认恢复后再启动内核回到普通代理模式。
   - **配置兼容：** 仅使用可信配置。文件或 HTTPS 代理集请先在普通代理模式下刷新缓存；编译 TUN 配置时会自动过滤无害的第三方客户端元数据字段并校验节点。
-  - **macOS 13 及以上：** 将应用移至 `/Applications/JetClash.app`。默认安装包采用本地签名（未经过 Apple 公证），首次打开前请核对来源和 `SHA256SUMS.txt`，在「隐私与安全性」中放行；安装服务时按提示授权并在「登录项」允许后台运行。替换应用版本后请运行「修复服务」。
+  - **macOS 13 及以上：** 将应用移至 `/Applications/JetClash.app`。默认安装包采用本地签名（未经过 Apple 公证），首次打开前请核对来源和 `SHA256SUMS.txt`，在「隐私与安全性」中放行；安装服务时按提示授权并在「登录项」允许后台运行。替换应用后，请先点击「检查」，再通过「修复服务」为新版本重新授权，然后开启 TUN。
   - **Windows x64：** 将完整校验后的安装包放入受保护的 `%ProgramFiles%\JetClash` 目录，并通过 UAC 授权服务。卸载应用前请先卸载服务。
-  - **Linux x86_64：** 使用 `JetClash-linux-amd64.deb` 系统包可获得基于 `systemd` + `polkit` 的 TUN 支持（便携 ZIP 版支持普通代理模式）。
+  - **Linux x86_64：** 使用 `JetClash-v<version>-linux-amd64.deb` 系统包可获得基于 `systemd` + `polkit` 的 TUN 支持（便携 ZIP 版支持普通代理模式）。
   - **验证范围：** 详见[平台实现与验收说明](PORTING.md#desktop-and-system-integration)及[TUN 验收清单](packaging/TUN.md)。
 
 ## 从源码构建

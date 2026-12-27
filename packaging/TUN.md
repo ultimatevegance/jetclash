@@ -7,6 +7,7 @@
 - 从同一份受信源码、锁文件及经过校验的引擎快照构建。使用 Python 3.11+，先运行 `python3 scripts/prepare-engines.py --verify`。构建、静态验证和分发签名分开进行；普通 CI 不接触发布凭据。
 - `python3 -m unittest discover -s packaging` 使用合成包和模拟的系统调用测试拒绝路径。通过测试不能证明操作系统授权、流量接管或异常恢复有效。
 - 只在隔离的签名环境使用发行身份。对最终分发字节计算摘要，从可信渠道核对来源和预期值。与安装包一起下载的校验和只能帮助核对文件完整性。Linux 应通过签名的 APT 仓库元数据或可独立验证的签名清单绑定 `.deb` 摘要。
+- 候选产物有九个文件。仅七个应用下载文件名带版本号，包内路径和 `JetClash-engine-sources.tar.gz` 不变。正式发布时另附第十个文件 `SHA256SUMS.txt.sig`。用独立可信的公钥按[签名格式](README.md#app-update-signature)验证 Ed25519 签名，再按清单核对八个文件。更新签名不能代替系统授权或交互验收。
 - macOS 和 Windows 上可由原普通用户执行桌面程序的 [`--tun-service-status`](README.md#check-tun-service-status-without-opening-the-window)，在窗口无法打开时检查服务。它与设置中的「检查」使用同一探测逻辑，不读取配置、不申请授权、不开启 TUN。macOS 可能唤醒已批准的后台服务。`ready` 仅表示服务就绪，仍须单独核对网络和清理回执。
 
 ## macOS
@@ -15,7 +16,7 @@
 
 ### 默认分发：本地签名
 
-无需购买证书。以下命令构建并检查正式优化配置，`--debug` 仅用于本地开发：
+v1.0.4 使用本地签名，未经过 Apple 公证。升级后在「设置 → 网络与代理 → JetClash TUN 服务」点击「检查」，再选择「修复服务」并重新授权。无需购买证书。以下命令构建并检查正式优化配置，`--debug` 仅用于本地开发：
 
 ```sh
 python3 scripts/package-jetclash.py
@@ -172,8 +173,9 @@ macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时�
 ```sh
 python3 scripts/package-deb.py
 python3 scripts/package-deb.py --verify
-dpkg-deb --info dist/JetClash-linux-amd64.deb
-dpkg-deb --contents dist/JetClash-linux-amd64.deb
+deb="dist/$(python3 scripts/package-deb.py --print-name)"
+dpkg-deb --info "$deb"
+dpkg-deb --contents "$deb"
 ```
 
 `--verify` 使用同一构建环境中的受信 release 二进制、资源、维护脚本和源码重建规范编码，逐字节核验候选包，不解包执行。保留对应构建产物及压缩工具环境。它不能独立为陌生二进制背书。

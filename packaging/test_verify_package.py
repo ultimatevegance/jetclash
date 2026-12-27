@@ -43,7 +43,7 @@ class VerificationTests(unittest.TestCase):
         self.app = self.dist / "JetClash.app"
         self.contents = self.app / "Contents"
         self.resources = self.contents / "Resources"
-        self.zip = self.dist / "JetClash-macos-arm64.zip"
+        self.zip = self.dist / PKG["package_name"]("macos", "arm64")
         self.output = self.zip.with_suffix(".dmg")
         self.args = self.dist, "macos", "arm64", "aarch64-apple-darwin"
         self.core = self.contents / "MacOS/mihomo"
@@ -597,6 +597,7 @@ class VerificationTests(unittest.TestCase):
                 continue
             with self.subTest(system=system):
                 app = self.dist / f"JetClash-{system}-x86_64"
+                archive = self.dist / PKG["package_name"](system, "x86_64")
                 shutil.copytree(self.resources, app)
                 (app / "JetClash.icns").unlink()
                 shutil.copyfile(ROOT / "assets/mark.svg", app / "JetClash.svg")
@@ -611,7 +612,7 @@ class VerificationTests(unittest.TestCase):
                     exe.write_bytes(exe.read_bytes() + f"jetclash-service:{PKG['digest'](service)}".encode())
                 with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
                       patch.dict(V["ENGINE"], native_target=lambda: target)):
-                    PKG["archive"](app, app.with_suffix(".zip"))
+                    PKG["archive"](app, archive)
                     SMOKE["smoke"](self.dist, system, "x86_64", target)
                     installed, switch = self.calls[-1]
                     self.assertEqual(switch, "--verify-install")
@@ -620,7 +621,6 @@ class VerificationTests(unittest.TestCase):
                     self.assertFalse(self.smoke_home.exists())
                     if system == "windows":
                         # Reproduce native Windows ordering on the POSIX checks runner.
-                        archive = app.with_suffix(".zip")
                         ordered = sorted(V["inventory"](app).items(), key=lambda pair: PureWindowsPath(pair[0]))
                         with zipfile.ZipFile(archive, "w") as package:
                             for name, file in ordered:
@@ -642,20 +642,20 @@ class VerificationTests(unittest.TestCase):
                                 service.unlink()
                             else:
                                 service.write_bytes(data)
-                            PKG["archive"](app, app.with_suffix(".zip"))
+                            PKG["archive"](app, archive)
                             with self.assertRaisesRegex(ValueError, error):
                                 V["verify"](self.dist, system, "x86_64", target)
                         service.write_bytes(original)
                     for path in (exe, core):
                         original = path.read_bytes()
                         path.write_bytes(machine_fixture(system, arm=True))
-                        PKG["archive"](app, app.with_suffix(".zip"))
+                        PKG["archive"](app, archive)
                         with (patch.dict(V["ENGINE"]["MIHOMO_SHA"], {target: ("", PKG["digest"](core))}),
                               self.assertRaisesRegex(ValueError, "expected x86_64")):
                             V["verify"](self.dist, system, "x86_64", target)
                         path.write_bytes(original)
                     core.write_bytes(b"other")
-                    PKG["archive"](app, app.with_suffix(".zip"))
+                    PKG["archive"](app, archive)
                     with self.assertRaisesRegex(ValueError, "Mihomo digest"):
                         V["verify"](self.dist, system, "x86_64", target)
 

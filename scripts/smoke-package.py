@@ -23,7 +23,7 @@ def smoke(dist, system, arch, target):
     if target != VERIFY["ENGINE"]["native_target"]():
         raise ValueError("Smoke testing requires the native architecture")
     app = VERIFY["verify"](dist, system, arch, target)
-    archive = dist / f"JetClash-{system}-{arch}.zip"
+    archive = dist / VERIFY["PKG"]["package_name"](system, arch)
     with tempfile.TemporaryDirectory(prefix="jetclash-zip-") as tmp:
         installed = Path(tmp).absolute()
         VERIFY["check_zip"](app, archive, extract_to=installed)

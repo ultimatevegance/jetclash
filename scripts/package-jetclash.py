@@ -43,6 +43,18 @@ ICON_SIZES = (16, 32, 128, 256, 512)
 ICON_SHA256 = "b780ce40101089644cb12cf5141a515041c89af94af93033aebf7052fb69be70"
 
 
+def project_version():
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+        raise ValueError("Invalid package version")
+    return version
+
+
+def package_name(system, arch, extension="zip"):
+    # Only the download is versioned. Installed and archived paths stay stable.
+    return f"JetClash-v{project_version()}-{system}-{arch}.{extension}"
+
+
 def host():
     details = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
     target = next(line[6:] for line in details.splitlines() if line.startswith("host: "))
@@ -405,9 +417,8 @@ def stage(work, debug, target, system, arch, identity, *, keychain=None):
     if mac:
         executable_dir.mkdir()
         core = core.rename(executable_dir / "mihomo")
-        version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
         plist = app / "Contents/Info.plist"
-        plist.write_bytes(plistlib.dumps(info_plist(version)))
+        plist.write_bytes(plistlib.dumps(info_plist(project_version())))
         subprocess.run(["/usr/bin/plutil", "-lint", plist], check=True)
         embed_launch_plist(app / "Contents", identity)
         sign(app, core, identity, debug, upstream, keychain=keychain)
@@ -499,7 +510,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".jetclash-", dir=dist) as tmp:
         work = Path(tmp)
         app = stage(work, args.debug, target, system, arch, args.developer_id)
-        zipped = work / f"JetClash-{system}-{arch}.zip"
+        zipped = work / package_name(system, arch)
         archive(app, zipped)
         publish(dist, app, zipped)
         print(dist / app.name, dist / zipped.name, sep="\n")

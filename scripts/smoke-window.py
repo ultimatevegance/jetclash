@@ -36,7 +36,7 @@ def smoke(dist, system, arch, target, zip_sha256=None):
     if system != "macos" or target != VERIFY["ENGINE"]["native_target"]():
         raise ValueError("Use a native macOS ZIP")
     os.chdir(ROOT)
-    archive = dist / f"JetClash-macos-{arch}.zip"
+    archive = dist / PKG["package_name"]("macos", arch)
     with tempfile.TemporaryDirectory(prefix="jetclash-window-") as tmp:
         root = Path(tmp).resolve(strict=True)
         if zip_sha256 is None:

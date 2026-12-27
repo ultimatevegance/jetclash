@@ -47,7 +47,7 @@ def build(dist, system, arch, target, *, seal=None):
     if target != VERIFY["ENGINE"]["native_target"]():
         raise ValueError("DMG installation checks require the native architecture")
     app = VERIFY["verify"](dist, system, arch, target)
-    output = dist / f"JetClash-macos-{arch}.dmg"
+    output = dist / VERIFY["PKG"]["package_name"]("macos", arch, "dmg")
     if output.is_symlink():
         raise ValueError(f"Refusing to replace symlink: {output}")
     archive = output.with_suffix(".zip")

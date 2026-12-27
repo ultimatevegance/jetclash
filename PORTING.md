@@ -68,13 +68,19 @@ Configuration preflight runs before the pre-change backup. A failed preflight le
 
 Manual, scheduled, pre-change and WebDAV snapshots clear `network.controller_secret`. Restore and migration keep the current computer's value and check it again at confirmation. Import and export preserve the original archived state. Older backups, profile text, proxy credentials and subscription URLs may contain secrets. The local state file retains any controller credential configured by the user.
 
-Application release checks display release information. Launch checks are configurable; checking does not install an application. Ordinary core updates use stable native assets, verify the expected digest, and support switching, rollback and recovery to the bundled core. Offline tests cover selection and rejection paths. A live release download and installation require separate evidence.
+Application checks at startup remain opt-in. **NEW** signals an available release. **Download update** starts a transfer; check progress, cancellation and the in-app notification after choosing **Download in background**. The updater verifies the [Ed25519 signature and release inventory](packaging/README.md#app-update-signature), native ZIP digest and contents before offering **Install and restart**. Only that explicit action can commit replacement. Check that active TUN, pending work or failed core shutdown blocks the handoff.
+
+Upgrade from v1.0.3 manually once. Test replacement as a standard user with application data outside the package. Verify that profiles and preferences survive restart and that protected packages, DEB installations and `.portable` layouts use the manual release page. Preserve ownership, permissions and portable data. After upgrading a local macOS build, check and repair the TUN service with fresh authorization.
+
+Ordinary core updates use stable native assets, verify the expected digest, and support switching, rollback and recovery to the bundled core. Offline tests cover selection and rejection paths. A live release download and installation require separate evidence.
 
 Local backups support manual and automatic creation, retention and confirmed restore with a backup of the previous state. Legacy 2.5.3 directory and ZIP imports convert supported profiles and preferences with warnings; conversion itself runs no scripts or downloads. Review skipped settings and paused schedules before activation. Treat archives as sensitive. WebDAV tests use a local server and credential unit tests use a mock. Real WebDAV servers and OS credential stores remain unverified.
 
 ## Desktop and system integration
 
 The desktop code handles tray actions, global shortcuts, autostart, single-instance forwarding and deep links. The native UI driver exercises GPUI controls and restart persistence. Tray hosts, login sessions, shortcut conflicts, native window controls and OS URL handlers need their own checks.
+
+On each tray host, switch modes, profiles and nodes and check the menu summaries and current selections. Run **Test latency** from a manual group and toggle **Show speed in tray** off and on. On macOS check that changing rates leave the menu bar width stable. In Overview, check that the runtime clock resets on core restart and the **Public IP** eye button keeps its setting across app restarts.
 
 | Platform | Implemented interfaces | Acceptance boundary |
 | --- | --- | --- |

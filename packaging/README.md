@@ -42,14 +42,17 @@ DB-IP derived GeoIP snapshot and pinned GeoSite data on every builder.
 
 ## Outputs
 
+`<version>` is the package version from `Cargo.toml` without the leading `v`.
+Only the seven application downloads include the version. The installed paths,
+ZIP roots and `JetClash-engine-sources.tar.gz` keep their original names.
 `<arch>` is `arm64` or `x86_64`. Each ZIP includes the indicated top-level
 directory. Extract the complete directory, retaining Unix executable modes.
 
 | Host | Directory | Archive |
 | --- | --- | --- |
-| macOS | `dist/JetClash.app` | `dist/JetClash-macos-<arch>.zip` |
-| Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-linux-<arch>.zip` |
-| Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-windows-<arch>.zip` |
+| macOS | `dist/JetClash.app` | `dist/JetClash-v<version>-macos-<arch>.zip` |
+| Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-v<version>-linux-<arch>.zip` |
+| Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-v<version>-windows-<arch>.zip` |
 
 macOS places `jetclash`, `mihomo` and `jetclash-service` in `Contents/MacOS`.
 The default build embeds the fixed local job definition in the binaries.
@@ -72,7 +75,7 @@ Start the desktop without elevation. Installing the service requires UAC
 approval. The [acceptance checklist](TUN.md) covers system integration.
 The Linux ZIP cannot request privileged setup. On a native Linux amd64
 builder, `python3 scripts/package-deb.py` creates the separate system package
-`dist/JetClash-linux-amd64.deb`. Check it with `python3 scripts/package-deb.py
+`dist/JetClash-v<version>-linux-amd64.deb`. Check it with `python3 scripts/package-deb.py
 --verify`. Package installation leaves the TUN grant empty.
 
 The app license and notices are at `Contents/Resources` on macOS or the
@@ -191,7 +194,7 @@ python3 -I scripts/smoke-window.py --dist dist
 
 To test a ZIP from a `candidate` run, check out that commit and use the
 ZIP's SHA-256 from the trusted **assemble** job. The directory only needs
-to contain the native `JetClash-macos-<arch>.zip`:
+to contain the native `JetClash-v<version>-macos-<arch>.zip`:
 
 ```sh
 python3 -I scripts/smoke-window.py --dist "$ARCHIVE_DIR" --zip-sha256 "$ZIP_SHA256"
@@ -269,7 +272,7 @@ mounts it read-only without opening Finder, checks the `/Applications`
 link and compares the mounted app with the ZIP. It copies the mounted app
 to a separate temporary directory, detaches the image, then rechecks the
 copy against the ZIP, verifies signatures and runs `--verify-install` there.
-Only a successful check replaces `dist/JetClash-macos-<arch>.dmg`.
+Only a successful check replaces `dist/JetClash-v<version>-macos-<arch>.dmg`.
 The check never writes to `/Applications`. No desktop session or
 preference changes are required. The image itself is unsigned.
 
@@ -339,9 +342,28 @@ Cargo and signing. They exercise the bundle layout, metadata, signature
 policy, verified staging, profile selection and deterministic ZIPs
 without touching Keychain.
 
+## App update signature
+
+The candidate contains nine files: seven application downloads, the engine
+source archive and `SHA256SUMS.txt` covering those eight assets. Only the
+protected publisher adds `SHA256SUMS.txt.sig`. This is a raw 64-byte Ed25519
+signature over the following bytes, in order:
+
+1. ASCII `JetClash update v1` followed by one LF.
+2. The exact ASCII release tag including `v` (for example `v1.0.4`) followed by one LF.
+3. The original bytes of `SHA256SUMS.txt`, including its final LF.
+
+Verify with the 32-byte public key in `crates/update-key.bin` from an
+independently trusted checkout. Preserve the manifest's ordering, two spaces
+between digest and filename, and LF endings. Verify the signature before
+trusting a digest, then check the package against its exact filename.
+The [updater](../crates/updates/src/app/download.rs) also checks the newer
+tag, full inventory and native ZIP. This signature is separate from macOS
+code signing. v1.0.4 uses local ad-hoc signing without Apple notarization.
+
 ## Release hold (maintainers)
 
-The previous release was withdrawn. Do not recreate that tag or redistribute
+Release `v0.0.1` was withdrawn. Do not recreate that tag or redistribute
 its artifacts. Before approving a new release, verify helper installation,
 administrator approval and denial, TUN routing and DNS, shutdown and crash
 recovery, repair and removal in isolated test environments on the target OSes.
@@ -429,8 +451,12 @@ recovery, repair and removal in isolated test environments on the target OSes.
    path builds and notarizes files on the tag and requires separate review
    of those final bytes. Leave release creation to the workflow: an
    existing release or draft for the tag stops publication.
-3. After approval the workflow creates a draft, uploads and verifies the
-   assets, then publishes it. Before creating the draft and again after the
+3. Keep `JETCLASH_UPDATE_KEY` in the protected `release-approval` environment
+   only (base64 of the Ed25519 PKCS#8 DER private key). Never include it in
+   builds, artifacts or logs. After approval, the publisher checks the key
+   against the tagged public key, signs and verifies the manifest, then
+   creates a draft, uploads and verifies the assets, then publishes it.
+   Before creating the draft and again after the
    upload, it checks `main`, the tag and, for local signing, the original
    candidate run and artifact. If any check fails, publication stops.
    Inspect any remaining draft before retrying. The publisher cannot resume
@@ -439,6 +465,10 @@ recovery, repair and removal in isolated test environments on the target OSes.
    independent work. With the maintainer's approval, delete only that
    draft in GitHub Releases, keeping the tested tag, then rerun the failed
    publication job. Never delete or overwrite a public release as a retry.
-4. Confirm that the public release has seven application downloads,
-   `JetClash-engine-sources.tar.gz` and `SHA256SUMS.txt`. Only then enable
-   downloads in the site generator, regenerate all pages and verify the links.
+4. Confirm that the public release has ten files: seven application downloads,
+   `JetClash-engine-sources.tar.gz`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`.
+   Verify the [signature](#app-update-signature) and all eight digests. Check
+   whether Pages is already running or deployed for this commit. A push before
+   publication validates the site but skips deployment. If needed, run
+   `gh workflow run pages.yml --ref main` once after publication, then verify
+   the deployment and the live download links for each language.

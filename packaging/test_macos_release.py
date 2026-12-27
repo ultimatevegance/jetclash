@@ -151,7 +151,7 @@ class DistributionTests(unittest.TestCase):
         self.dist = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.args = self.dist, "arm64", "aarch64-apple-darwin", IDENTITY
         self.app = self.dist / "JetClash.app"
-        self.zip = self.dist / "JetClash-macos-arm64.zip"
+        self.zip = self.dist / PKG["package_name"]("macos", "arm64")
         self.dmg = self.zip.with_suffix(".dmg")
         self.keychain = self.dist / "signing.keychain-db"
         self.keychain.touch()

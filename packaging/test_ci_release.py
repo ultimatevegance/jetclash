@@ -1,9 +1,15 @@
 """Offline fixtures: synthetic artifacts and an in-memory GitHub API."""
 
+import base64
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
@@ -11,9 +17,10 @@ from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 R = runpy.run_path(str(ROOT / "scripts/release-assets.py"))
-TAG = "v0.1.0"
+TAG = R["RELEASE_REF"].removeprefix("refs/tags/")
 SHA = "a" * 40
 CARGO = f'[package]\nversion="{TAG[1:]}"\n'
+SIG = "SHA256SUMS.txt.sig"
 
 
 class NativeTests(unittest.TestCase):
@@ -201,6 +208,8 @@ class ReleaseTests(unittest.TestCase):
                 (dist / name).write_bytes(b"\x00\xff\r\n" + name.encode())
             R["stage"](dist, self.incoming / ("native-" + target), target)
         self.calls = []
+        self.uploads = {}
+        self.public = bytes(range(32))
         self.history = []
         self.tag_sha = SHA
         self.main_sha = SHA
@@ -214,8 +223,39 @@ class ReleaseTests(unittest.TestCase):
                                      GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
                                      GITHUB_REF="refs/tags/" + TAG, CANDIDATE_RUN=self.run,
                                      CANDIDATE_ARTIFACT=self.artifact))
+        os.environ.pop("JETCLASH_UPDATE_KEY", None)
         self.enterContext(patch.dict(R["publish"].__globals__, api=self.api, RELEASE_REF="refs/tags/" + TAG,
+                                     sign_manifest=self.fake_sign,
                                      text_at=self.text_at, candidate_source=self.candidate_source))
+
+    def fake_sign(self, work, tag, manifest, public):
+        signature = bytes(64)
+        (work / SIG).write_bytes(signature)
+        return signature
+
+    def signing_fixture(self):
+        # Publication runs on Ubuntu; other hosts may only have LibreSSL.
+        candidates = [R["OPENSSL"]]
+        if sys.platform == "darwin":
+            candidates += ["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"]
+        if os.name == "nt":
+            self.skipTest("Publisher uses Unix stdin")
+        candidates.append(shutil.which("openssl"))
+        for exe in candidates:
+            if exe and Path(exe).is_file() and subprocess.check_output(
+                    [exe, "version"], env={}).startswith(b"OpenSSL 3."):
+                break
+        else:
+            if sys.platform.startswith("linux"):
+                self.fail("OpenSSL 3 required on the publishing platform")
+            self.skipTest("OpenSSL 3 unavailable")
+        self.enterContext(patch.dict(R["publish"].__globals__, OPENSSL=exe, sign_manifest=R["sign_manifest"]))
+        private = subprocess.check_output([exe, "genpkey", "-algorithm", "Ed25519", "-outform", "DER"], env={})
+        self.spki = subprocess.check_output([exe, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                                            input=private, env={})
+        self.public = self.spki[-32:]
+        os.environ["JETCLASH_UPDATE_KEY"] = base64.b64encode(private).decode("ascii")
+        return exe
 
     def text_at(self, path, sha):
         self.assertEqual(sha, SHA)
@@ -224,6 +264,8 @@ class ReleaseTests(unittest.TestCase):
 
     def api(self, endpoint, method="GET", *, payload=None, upload=None):
         self.calls.append((method, endpoint))
+        if endpoint == f"contents/crates/update-key.bin?ref={SHA}":
+            return {"type": "file", "encoding": "base64", "content": base64.encodebytes(self.public).decode()}
         if endpoint == "releases?per_page=100&page=1":
             return self.history
         if endpoint == "git/ref/heads/main":
@@ -240,6 +282,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(method, "POST")
             self.assertEqual(endpoint, "releases/42/assets?name=" + upload.name)
             data = upload.read_bytes()
+            self.assertNotIn(upload.name, self.uploads)
+            self.uploads[upload.name] = data
             self.draft["assets"].append({"name": upload.name, "size": len(data), "state": "uploaded",
                                          "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
             return self.draft["assets"][-1]
@@ -286,7 +330,7 @@ class ReleaseTests(unittest.TestCase):
 
         with patch.dict(R["publish"].__globals__, api=changed), self.assertRaisesRegex(ValueError, "changed"):
             R["publish"](self.folder)
-        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertEqual(len(self.draft["assets"]), 10)
         self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
     def test_lightweight_tag_is_insufficient_for_local_distribution(self):
@@ -322,7 +366,7 @@ class ReleaseTests(unittest.TestCase):
             with patch.dict(os.environ, CANDIDATE_MANIFEST=bad), self.assertRaisesRegex(ValueError, "differs"):
                 R["release_assembly"](self.incoming, self.folder)
         with patch.dict(os.environ, CANDIDATE_MANIFEST=manifest):
-            (self.folder / "JetClash-macos-arm64.dmg").write_bytes(b"rebuilt")
+            (self.folder / f"JetClash-{TAG}-macos-arm64.dmg").write_bytes(b"rebuilt")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 R["release_assembly"](self.incoming, self.folder)
             (self.folder / R["SUMS"]).write_bytes(R["sums"](self.folder, R["ASSETS"]))
@@ -341,6 +385,25 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "tag push"):
                 R["select_candidate"]()
         self.assertFalse(self.calls)
+
+    def test_download_names_match_cargo_and_trusted_tag(self):
+        package = runpy.run_path(str(ROOT / "scripts/package-jetclash.py"))
+        self.assertEqual(TAG, "v" + package["project_version"]())
+        self.assertIn(f"tags: [{TAG}]", (ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+        downloads = {f"JetClash-{TAG}-{suffix}" for suffix in (
+            "macos-arm64.dmg", "macos-arm64.zip", "macos-x86_64.dmg", "macos-x86_64.zip",
+            "windows-x86_64.zip", "linux-x86_64.zip", "linux-amd64.deb")}
+        self.assertEqual(R["ASSETS"], downloads | {"JetClash-engine-sources.tar.gz"})
+        self.assertEqual((R["SUMS"], R["SIGNATURE"]), ("SHA256SUMS.txt", SIG))
+        self.assertEqual(runpy.run_path(str(ROOT / "scripts/package-deb.py"))["NAME"],
+                         f"JetClash-{TAG}-linux-amd64.deb")
+        with patch.dict(package["package_name"].__globals__, ROOT=self.incoming):
+            cargo = self.incoming / "Cargo.toml"
+            cargo.write_text('[package]\nversion="2.10.3"')
+            self.assertEqual(package["package_name"]("windows", "x86_64"), "JetClash-v2.10.3-windows-x86_64.zip")
+            cargo.write_text('[package]\nversion="../bad"')
+            with self.assertRaisesRegex(ValueError, "package version"):
+                package["package_name"]("windows", "x86_64")
 
     def test_version(self):
         self.assertEqual(R["version_tag"](CARGO, "refs/heads/main"), TAG)
@@ -400,14 +463,90 @@ class ReleaseTests(unittest.TestCase):
     def test_draft_then_publish(self):
         self.assemble()
         self.assertEqual(len(list(self.folder.iterdir())), 9)
-        self.assertIn("JetClash-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
+        self.assertIn(f"JetClash-{TAG}-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
         for path in self.folder.iterdir():
             if path.name != R["SUMS"]:
                 self.assertEqual(path.read_bytes(), b"\x00\xff\r\n" + path.name.encode())
         R["publish"](self.folder)
         self.assertEqual(self.candidate_source.call_args_list, [call(self.run, self.artifact, SHA)] * 2)
-        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertEqual(len(self.draft["assets"]), 10)
         self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
+
+    def test_only_verified_publish_step_receives_key(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
+        publish = workflow.split("\n  publish:\n")[1]
+        self.assertIn("environment: release-approval", publish)
+        self.assertIn("sparse-checkout: /scripts/release-assets.py", publish)
+        self.assertLess(publish.index("sha256sum --check --strict"), publish.index("JETCLASH_UPDATE_KEY"))
+        self.assertEqual(workflow.count("JETCLASH_UPDATE_KEY"), 2)
+        self.assertIn("- run: python -I scripts/release-assets.py publish\n        env:\n"
+                      "          GH_TOKEN: ${{ github.token }}\n"
+                      "          JETCLASH_UPDATE_KEY: ${{ secrets.JETCLASH_UPDATE_KEY }}", publish)
+
+    def test_real_signature_binds_exact_candidate_and_tag(self):
+        self.assemble()
+        before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+        exe = self.signing_fixture()
+        secret = os.environ["JETCLASH_UPDATE_KEY"]
+        with patch("subprocess.run", wraps=subprocess.run) as run:
+            R["publish"](self.folder)
+        for invocation in run.call_args_list:
+            self.assertEqual(invocation.kwargs["env"], {})
+            self.assertTrue(invocation.kwargs["capture_output"])
+            self.assertNotIn(secret, str(invocation.args))
+        self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
+        signature = self.uploads.pop(SIG)
+        self.assertEqual(len(signature), 64)
+        self.assertEqual(self.uploads, before)
+        self.assertEqual(self.calls[-1], ("PATCH", "releases/42"))
+        message = self.incoming / "message"
+        key = self.incoming / "public"
+        sig = self.incoming / SIG
+        key.write_bytes(self.spki)
+        sig.write_bytes(signature)
+        original = f"JetClash update v1\n{TAG}\n".encode("ascii") + before["SHA256SUMS.txt"]
+        for data in (original, original[1:], original.replace(TAG.encode(), b"v0.1.1"), original[:-1]):
+            message.write_bytes(data)
+            result = subprocess.run([exe, "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                                     "-inkey", key, "-sigfile", sig, "-in", message], env={}, capture_output=True)
+            self.assertEqual(result.returncode == 0, data == original)
+
+    def test_invalid_keys_or_signature_never_create_draft(self):
+        self.assemble()
+        self.signing_fixture()
+        secret = os.environ.pop("JETCLASH_UPDATE_KEY")
+        public = self.public
+        log = io.StringIO()
+        with redirect_stdout(log), redirect_stderr(log):
+            for encoded, self.public in [(None, public), ("", public), (secret + "\n", public),
+                                         ("!" * 64, public), ("A" * 64, public),
+                                         (secret, public[:-1]), (secret, bytes(32))]:
+                with patch.dict(os.environ, {} if encoded is None else {"JETCLASH_UPDATE_KEY": encoded}), \
+                        self.assertRaises(ValueError) as exc:
+                    R["publish"](self.folder)
+                self.assertNotIn(secret, str(exc.exception))
+            self.public = public
+            for bad in (bytes(63), bytes(64)):
+                def corrupt(*args, **kwargs):
+                    if "-sign" in args:
+                        return bad
+                    return R["openssl"](*args, **kwargs)
+
+                with patch.dict(os.environ, JETCLASH_UPDATE_KEY=secret), \
+                        patch.dict(R["publish"].__globals__, openssl=corrupt), \
+                        self.assertRaisesRegex(ValueError, "length|verification"):
+                    R["publish"](self.folder)
+        self.assertEqual(log.getvalue(), "")
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_candidate_cannot_supply_signature(self):
+        self.assemble()
+        signature = self.folder / SIG
+        signature.write_bytes(b"existing")
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            R["publish"](self.folder)
+        self.assertEqual(signature.read_bytes(), b"existing")
+        self.assertFalse(self.calls)
 
     def test_candidate_must_still_be_valid_after_approval_and_after_upload(self):
         self.assemble()
@@ -418,7 +557,7 @@ class ReleaseTests(unittest.TestCase):
         self.candidate_source.side_effect = ["sha256:" + "d" * 64, ValueError("rerun")]
         with self.assertRaisesRegex(ValueError, "rerun"):
             R["publish"](self.folder)
-        self.assertEqual(len(self.draft["assets"]), 9)
+        self.assertEqual(len(self.draft["assets"]), 10)
         self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
     def test_publisher_rejects_empty_large_or_linked_manifests(self):
@@ -506,12 +645,26 @@ class ReleaseTests(unittest.TestCase):
         def corrupt(endpoint, *args, **kwargs):
             response = real_api(endpoint, *args, **kwargs)
             if endpoint == "releases/42":
-                response["assets"][-1]["digest"] = "sha256:" + "0" * 64
+                signature = next(item for item in response["assets"] if item["name"] == SIG)
+                signature["digest"] = "sha256:" + "0" * 64
             return response
 
         with patch.dict(R["publish"].__globals__, api=corrupt):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 R["publish"](self.folder)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
+
+    def test_missing_remote_signature_stays_draft(self):
+        self.assemble()
+
+        def missing(endpoint, *args, **kwargs):
+            response = self.api(endpoint, *args, **kwargs)
+            if endpoint == "releases/42":
+                response["assets"] = [item for item in response["assets"] if item["name"] != SIG]
+            return response
+
+        with patch.dict(R["publish"].__globals__, api=missing), self.assertRaisesRegex(ValueError, "inventory"):
+            R["publish"](self.folder)
         self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
 

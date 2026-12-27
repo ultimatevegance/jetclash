@@ -11,7 +11,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 import zipfile
 
 
@@ -128,7 +127,7 @@ def unpack_candidate(archive, expected_sha256, dest, system, arch, target):
             and target.partition("-")[0] == ARCHES[arch], "Expected a native distribution")
     require(not dest.is_symlink() and dest.is_dir() and not any(dest.iterdir()),
             "Candidate extraction requires an empty private directory")
-    require(archive.name == f"JetClash-{system}-{arch}.zip"
+    require(archive.name == PKG["package_name"](system, arch)
             and not archive.is_symlink() and archive.is_file()
             and 0 < archive.stat().st_size <= 512 * 1024 * 1024
             and PKG["digest"](archive) == expected_sha256, "Candidate ZIP SHA-256 mismatch")
@@ -234,7 +233,7 @@ def check_notarization(app, identity):
 def check_macos(app, arch, upstream, identity=None, release=False):
     contents = app / "Contents"
     plist = contents / "Info.plist"
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
+    version = PKG["project_version"]()
     require(plistlib.loads(plist.read_bytes()) == PKG["info_plist"](version),
             f"Unexpected bundle metadata (expected JetClash {version})")
     icon = contents / "Resources/JetClash.icns"
@@ -300,7 +299,9 @@ def verify(dist, system, arch, target, identity=None, release=False, *, archive=
     require(identity is None or (mac and PKG["DEVELOPER"].fullmatch(identity)),
             "Expected a full macOS Developer ID Application identity")
     app = dist / ("JetClash.app" if mac else stem)
-    files = check_zip(app, archive if archive is not None else dist / (stem + ".zip"))
+    if archive is None:
+        archive = dist / PKG["package_name"](system, arch)
+    files = check_zip(app, archive)
     resources = app / "Contents/Resources" if mac else app
     expected = check_resources(resources)
     upstream = ENGINE["MIHOMO_SHA"][target][1]
@@ -328,7 +329,7 @@ def verify(dist, system, arch, target, identity=None, release=False, *, archive=
         for path in files:
             mode = 0o755 if path.name in ("jetclash", "mihomo", PKG["SERVICE"]) else 0o644
             require(stat.S_IMODE(path.stat().st_mode) == mode, f"Wrong permissions: {path}")
-    print(f"Verified {app} and {stem}.zip ({target})")
+    print(f"Verified {app} and {archive.name} ({target})")
     return app
 
 

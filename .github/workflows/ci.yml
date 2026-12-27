@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: [v1.0.3]
+    tags: [v1.0.4]
   # Only "assemble" and "candidate" retain manual builds for seven days.
   workflow_dispatch:
     inputs:
@@ -237,8 +237,9 @@ jobs:
         run: |
           python scripts/package-deb.py
           python scripts/package-deb.py --verify
-          dpkg-deb --info dist/JetClash-linux-amd64.deb
-          dpkg-deb --contents dist/JetClash-linux-amd64.deb
+          deb="dist/$(python scripts/package-deb.py --print-name)"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
           cargo fetch --locked
           python scripts/engine-sources.py --cache-dir .cache/upstream
           python scripts/dependency-notices.py --cache-dir .cache/upstream --check
@@ -464,7 +465,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: /scripts/release-assets.py
-      - name: Match main publisher to the tested script before exposing the token
+      - name: Match main publisher to the tested script before exposing credentials
         env:
           EXPECTED: ${{ needs.checks.outputs.publisher }}
         run: |
@@ -483,6 +484,7 @@ jobs:
       - run: python -I scripts/release-assets.py publish
         env:
           GH_TOKEN: ${{ github.token }}
+          JETCLASH_UPDATE_KEY: ${{ secrets.JETCLASH_UPDATE_KEY }}
           MANIFEST_SHA256: ${{ needs.assemble.outputs.manifest }}
           CANDIDATE_RUN: ${{ needs.assemble.outputs.source-run }}
           CANDIDATE_ARTIFACT: ${{ needs.assemble.outputs.source-artifact }}

@@ -8,7 +8,15 @@ JetClash is a native desktop proxy client built with Rust, GPUI, and a bundled s
 
 ## Downloads
 
-Download signed-checksum release packages for **macOS (Apple Silicon & Intel)**, **Windows x64**, and **Linux x86_64 (DEB & ZIP)** from [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) or the [official website](https://ultimatevegance.github.io/jetclash/).
+Download JetClash for **macOS (Apple Silicon & Intel)**, **Windows x64**, and **Linux x86_64 (DEB & ZIP)** from [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) or the [official website](https://ultimatevegance.github.io/jetclash/). Verify the source and compare the package SHA-256 with `SHA256SUMS.txt`. Starting with [v1.0.4](docs/releases/v1.0.4.md), releases include a separate [Ed25519 signature](packaging/README.md#app-update-signature) (`SHA256SUMS.txt.sig`).
+
+**Upgrading from v1.0.3?** Install the new version manually once. Back up your data, turn off TUN and quit JetClash before replacing the package. Continue to update protected installations, DEB packages and `.portable` setups manually. Use the system package manager for DEB upgrades. Keep `.portable` and `JetClashData` together and preserve both. Never relax directory permissions or run the desktop as administrator to update.
+
+### In-app updates
+
+Click the JetClash logo at the bottom of the sidebar to check for updates. Startup checks are opt-in. **NEW** indicates an available release. On supported installations, choose **Download update** to see progress. You can cancel or choose **Download in background** and follow the in-app notification.
+
+JetClash verifies the signed manifest, package digest and ZIP contents before offering **Install and restart**. Turn off TUN and finish pending tasks first. Installation always requires your confirmation. If JetClash directs you to the release page, follow the manual steps above.
 
 Developers can also [build from source](#build-from-source) with the pinned stable Mihomo core and GeoData. Keep TUN off in unsigned development builds.
 
@@ -34,7 +42,9 @@ Screenshots show the native app with synthetic data.
 - **Compare connections:** In Rule mode, select **Compare connections** before applying a rule list. Keep the view open, reconnect to the target, then select **Check new connections** to compare matched rules and proxy chains side by side.
 - **[Connections](docs/network-debugging.md):** Inspect active flows, freeze anonymous summaries, or create/edit a local rule for the **active profile** directly from a row. Connections, Rules, and Logs each preserve their own search filters across page switches.
 - **Overview & Diagnostics:** Use the layout button in **Overview** (or **Settings → Appearance → Overview and sidebar layout**) to show **Public IP** (country flag, IP, location, ASN/ISP), **Sites**, or **System information** cards, or open **Diagnostics** for on-demand latency and streaming/AI unlock tests.
-- **Menu bar & Tray:** Native status bar integration with proxy-mode-colored icon, inline live upload/download speed, color-coded node latencies, quick mode/profile switching, and System Proxy / TUN toggles.
+- **Overview privacy & uptime:** The clock shows how long the current core has been running. Use the eye button on **Public IP** to hide or show the address. JetClash remembers your choice across restarts.
+- **Traffic statistics:** Compare download and upload volumes, average and peak rates, and peak connections over 5 minutes, 1 hour, 6 hours or 24 hours. Search the top apps by name. Unidentified traffic and the remaining apps share a separate row. The charts keep updating while the window is visible, even when another app has focus. Statistics cover observed intervals and stay in memory until you clear history or quit.
+- **Menu bar & Tray:** See the current mode, profile and selected nodes, switch selections, or choose **Test latency** in a manual group. The icon reflects the proxy mode, node latencies are color-coded, and you can toggle System Proxy, TUN and live speeds. On macOS the upload/download display keeps a stable width.
 - **Localization & Themes:** 13 interface languages (including full Arabic/Persian RTL support) and 9 built-in color themes with light, dark, and system appearance modes.
 - **About & Updates:** Click the JetClash logo at the bottom of the sidebar to inspect app and core versions, view release notes, or check for app and core updates.
 
@@ -45,11 +55,12 @@ Screenshots show the native app with synthetic data.
 - **Access:** The controller secret authenticates Mihomo API calls. It does not restrict access to the proxy listener or local forwards.
 - **System Proxy & TUN:** Run JetClash as a standard user. System Proxy toggles work without repeated privilege prompts. For TUN, approve installation of the isolated JetClash service once, then confirm routing from **Overview**, the tray, or a shortcut. During a TUN session on macOS and Windows, the service runs the bundled Mihomo core with system privileges; stopping the core ends the session cleanly.
   - **Settings → Network → JetClash TUN service → Check** provides setup, repair, and removal actions. Authorization stays in place until revoked, and restarting the core leaves TUN off until requested.
+  - JetClash shows when TUN is switching. Existing connections may pause briefly while the system changes routes and DNS.
   - **TUN status unknown:** Choose **Retry TUN cleanup** in Overview or the tray to verify cleanup before resuming ordinary proxy mode.
   - **Profiles:** Use trusted profiles. For file or HTTPS proxy providers, refresh the cache in ordinary proxy mode first. JetClash validates nodes and strips harmless third-party client metadata before handing the compiled document to the service.
-  - **macOS 13+:** Place the app at `/Applications/JetClash.app`. Default builds are locally (ad-hoc) signed without Apple notarization. Verify the download source and `SHA256SUMS.txt`, confirm first launch in **Privacy & Security**, approve service installation separately, and allow background operation in **Login Items** if prompted. After replacing the app, run **Repair service**.
+  - **macOS 13+:** Place the app at `/Applications/JetClash.app`. Default builds are locally (ad-hoc) signed without Apple notarization. Verify the download source and `SHA256SUMS.txt`, confirm first launch in **Privacy & Security**, approve service installation separately, and allow background operation in **Login Items** if prompted. After replacing the app, choose **Check** then **Repair service** to authorize the new build before using TUN.
   - **Windows x64:** Copy the full verified package into a protected `%ProgramFiles%\JetClash` directory and approve the service through UAC. Uninstall the service before removing the app.
-  - **Linux x86_64:** Install `JetClash-linux-amd64.deb` for `systemd` + `polkit` TUN support (the portable ZIP supports ordinary proxy mode).
+  - **Linux x86_64:** Install `JetClash-v<version>-linux-amd64.deb` for `systemd` + `polkit` TUN support (the portable ZIP supports ordinary proxy mode).
   - **Validation:** See [platform implementation notes](PORTING.md#desktop-and-system-integration) and the [TUN validation checklist](packaging/TUN.md).
 
 ## Build from source

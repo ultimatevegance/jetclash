@@ -121,7 +121,7 @@ def verify_app(dist, arch, target, identity):
 
 def verify_outputs(dist, arch, target, identity):
     app = verify_app(dist, arch, target, identity)
-    image = dist / f"JetClash-macos-{arch}.dmg"
+    image = dist / PKG["package_name"]("macos", arch, "dmg")
     digest = RELEASE["digest"](image)
     verify_image_signature(image, identity)
     DMG["verify_image"](image, app, image.with_suffix(".zip"), "macos", arch, target)
@@ -136,7 +136,7 @@ def build(dist, arch, target, identity, keychain, credentials):
     with tempfile.TemporaryDirectory(prefix=".signed-", dir=dist) as tmp:
         work = Path(tmp)
         app = PKG["stage"](work, False, target, "macos", arch, identity, keychain=keychain)
-        archive = work / f"JetClash-macos-{arch}.zip"
+        archive = work / PKG["package_name"]("macos", arch)
         PKG["archive"](app, archive)
         VERIFY["verify"](work, "macos", arch, target, identity)
         ticket = app / "Contents/CodeResources"
@@ -182,7 +182,8 @@ def main():
     else:
         keychain = Path.home() / "Library/Keychains/signing_temp.keychain-db" if args.ci else None
         build(dist, arch, target, identity, keychain, credentials)
-    for filename in sorted(RELEASE["GROUPS"][target]):
+    for extension in ("dmg", "zip"):
+        filename = PKG["package_name"]("macos", arch, extension)
         print(f"{RELEASE['digest'](dist / filename)}  {filename}")
 
 

@@ -121,7 +121,7 @@ def service_from_zip(tmp, mac):
     verify = runpy.run_path(str(ROOT / "scripts/verify-package.py"))
     system = "macos" if mac else "windows"
     arch = "arm64" if target.startswith("aarch64-") else "x86_64"
-    archive = ROOT / "candidate" / f"JetClash-{system}-{arch}.zip"
+    archive = ROOT / "candidate" / PKG["package_name"](system, arch)
     digest = candidate_digests()[archive.name]
     dest = tmp / "verified"
     dest.mkdir()
@@ -471,7 +471,7 @@ def packaged(tmp, generation, target, mac):
     # substitute a rebuild for a missing, changed or invalid release archive.
     candidate = CANDIDATE in os.environ and generation != "previous"
     dist = ROOT / ("candidate" if candidate else "dist")
-    archive = dist / f"JetClash-{system}-{arch}.zip"
+    archive = dist / PKG["package_name"](system, arch)
     smoke = runpy.run_path(str(ROOT / "scripts/smoke-package.py"))
     verify = smoke["VERIFY"]
     extracted = tmp / generation

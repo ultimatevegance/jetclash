@@ -39,7 +39,7 @@ class CandidateTests(unittest.TestCase):
                 name: R["digest"](self.folder / name) for name in R["ASSETS"]
             })
             self.guard.assert_called_once()
-            (self.folder / "JetClash-linux-amd64.deb").write_bytes(b"other")
+            (self.folder / S["PKG"]["package_name"]("linux", "amd64", "deb")).write_bytes(b"other")
             with self.assertRaisesRegex(ValueError, "Asset SHA-256"):
                 S["candidate_digests"]()
             self.manifest.write_bytes(R["sums"](self.folder, R["ASSETS"]))
@@ -86,7 +86,7 @@ class CandidateTests(unittest.TestCase):
         smoke = Mock()
         verify = Mock()
         scripts = [dict(VERIFY={"unpack_candidate": verify}, check_copy=smoke), R]
-        (self.folder / "JetClash-windows-x86_64.zip").unlink()
+        (self.folder / S["PKG"]["package_name"]("windows", "x86_64")).unlink()
         for scope, generation in (("window", "window"), ("installed", "upgrade")):
             with patch.dict(os.environ, JETCLASH_TEST_SCOPE=scope), \
                     patch("runpy.run_path", side_effect=scripts), patch("subprocess.run") as build:
@@ -109,8 +109,8 @@ class CandidateTests(unittest.TestCase):
                 scope = "window" if generation == "window" else "installed"
                 ext = "" if mac else ".exe"
                 directory = Path(tmp) / generation
-                archive = self.folder / f"JetClash-{system}-{arch}.zip"
-                app = directory / ("JetClash.app" if mac else archive.stem)
+                archive = self.folder / S["PKG"]["package_name"](system, arch)
+                app = directory / ("JetClash.app" if mac else f"JetClash-{system}-{arch}")
                 binaries = app / "Contents/MacOS" if mac else app
                 desktop = binaries / ("jetclash" + ext)
                 service = binaries / ("jetclash-service" + ext)
@@ -171,7 +171,7 @@ class CandidateTests(unittest.TestCase):
                 inputs = [service, core, *(data / name for name in S["PKG"]["DATA"])]
 
                 def unpack(archive, digest, dest, *args):
-                    self.assertEqual(archive, self.folder / f"JetClash-{system}-{arch}.zip")
+                    self.assertEqual(archive, self.folder / S["PKG"]["package_name"](system, arch))
                     self.assertEqual(digest, R["digest"](archive))
                     self.assertEqual((dest, *args), (original.parent, system, arch, target))
                     for path in [desktop, *inputs]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build or statically verify JetClash-linux-amd64.deb against trusted local release artifacts."""
+"""Build or statically verify the JetClash Debian package against trusted local release artifacts."""
 
 import argparse
 import gzip
@@ -15,14 +15,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
 V = runpy.run_path(str(ROOT / "scripts/verify-package.py"))
 PKG, ENGINE, require = V["PKG"], V["ENGINE"], V["require"]
 TARGET = "x86_64-unknown-linux-gnu"
-NAME = "JetClash-linux-amd64.deb"
+NAME = PKG["package_name"]("linux", "amd64", "deb")
 LIB = "usr/lib/jetclash"
 UNITS = "usr/lib/systemd/system"
 NATIVE = "crates/tun/native/linux"
@@ -96,8 +95,7 @@ def payload():
 
 
 def controls(files):
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
-    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid package version")
+    version = PKG["project_version"]()
     control = f"""Package: jetclash
 Version: {version}
 Architecture: amd64
@@ -182,9 +180,14 @@ def verify(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", action="store_true", help="compare with local build; do not run Cargo")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--verify", action="store_true", help="compare with local build; do not run Cargo")
+    action.add_argument("--print-name", action="store_true", help="print the versioned package filename")
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
+    if args.print_name:
+        print(NAME)
+        return
     output = args.dist.absolute() / NAME
     require(not args.dist.is_symlink() and not output.is_symlink(), "Linked package destination")
     if args.verify:

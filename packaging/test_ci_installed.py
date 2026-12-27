@@ -154,7 +154,7 @@ class InstalledTests(unittest.TestCase):
                 root = Path(tmp)
                 staged = root / "dist/JetClash-windows-x86_64"
                 staged.mkdir(parents=True)
-                archive = staged.with_suffix(".zip")
+                archive = staged.parent / S["PKG"]["package_name"]("windows", "x86_64")
                 desktop, service = staged / "jetclash.exe", staged / "jetclash-service.exe"
                 desktop.write_bytes(b"desktop")
                 service.write_bytes(b"JETCLASH_TEST_SCOPE" if change == "fixture" else b"service")
