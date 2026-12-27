@@ -11,7 +11,7 @@ Native Rust and GPUI|Renders directly on the GPU for instant startup, low memory
 Collapsible proxies and smart tests|Browse proxy groups in expandable cards or split view, sort by latency or name, star frequent nodes and auto-retry transient timeouts.
 Profiles, quota tiers and enhancements|Three-tier quota colors highlight remaining subscription traffic at a glance, with scheduled refreshes, per-profile DNS overrides and YAML/JS transforms.
 System proxy and authorized TUN|Toggle desktop system proxy without repeated prompts, or authorize the isolated TUN service once for full-device routing and crash-safe recovery.
-Menu bar status and diagnostics|Choose from four tray icons, including FlyCat, and three color modes. See live speeds in a fixed-width macOS menu bar display. In the tray, check each group’s current selection and test its latency. Run public IP, site latency and media access checks on demand.
+Menu bar status and diagnostics|Pair four tray icons, including FlyCat, with three color modes. The tray menu shows core uptime. On macOS, live speeds have a fixed width. New installs list groups directly in the tray menu by default. Check selections, test group latency and check public IP, site latency and media access.
 Port forwarding, backups and themes|Pin local TCP/UDP forwards to specific nodes, create secret-free local or WebDAV backups and choose from 13 languages and 9 themes.
 What changes when a rule list updates?|Before updating a GitHub rule list, see which active destinations enter or leave the list. Earlier rules can still take priority.|Open a new connection after applying the update. Compare the matched rule and every proxy hop, undo the change or share just the counts.|Rule library guide
 Downloads|Intel Macs and the Windows and Linux builds require an x86-64-v2 CPU.|The macOS app is ad-hoc signed and has not been notarized by Apple.
@@ -35,7 +35,7 @@ macOS · Windows · Linux|13 种语言 · 9 套主题 · 开源|为日常速度�
 可折叠节点与智能测速|支持折叠卡片与分栏视图浏览策略组，按默认/名称/延迟排序、收藏常用节点，并在偶发超时时自动单次重试。
 配置管理、余量分色与增强|三档余量进度颜色让订阅剩余流量一目了然，配合定时自动更新、独立 DNS 覆写与 YAML/JS 增强流水线。
 系统代理与授权 TUN 服务|切换系统代理无需反复弹窗授权；开启 TUN 时仅需一次性管理员授权安装隔离服务，并具备异常恢复机制。
-菜单栏状态与网络检测|托盘图标默认使用飞耳，四款图案可自由搭配单色、彩色或彩色状态。macOS 菜单栏以固定宽度显示实时网速。托盘菜单可查看各组当前选择、按组测试延迟，并支持按需检测公网 IP、站点延迟和流媒体解锁情况。
+菜单栏状态与网络检测|托盘默认使用飞耳，四款图标可搭配单色、彩色或彩色状态。托盘菜单显示内核运行时长，macOS 菜单栏定宽显示实时网速。全新安装默认在主菜单列出代理组，可查看当前选择、按组测试延迟。还可检测公网 IP、站点延迟和流媒体解锁情况。
 端口转发、备份与多主题|支持固定节点的本地 TCP/UDP 端口转发、自动剔除密钥的本地与 WebDAV 备份，以及 13 种语言和 9 套精选配色。
 更新规则列表会有哪些变化？|更新 GitHub 上的规则列表前，先看看当前连接的哪些目标地址会被加入或移出列表。排在前面的规则仍可能优先生效。|应用更新后，新建一条连接。对比命中的规则和途经的每个节点，也可以撤销更改，或只分享变更数量。|规则库指南
 下载客户端|Intel Mac、Windows 和 Linux 版本需要支持 x86-64-v2 的处理器。|macOS 应用仅使用临时签名（ad-hoc），未经 Apple 公证。
@@ -59,7 +59,7 @@ macOS · Windows · Linux|13 種語言 · 9 套主題 · 開放原始碼|為日�
 可折疊節點與智慧測速|以折疊卡片或雙欄檢視瀏覽策略群組，依延遲或名稱排序、收藏常用節點，並在短暫逾時時自動重試一次。
 設定檔、用量分色與增強|三段色彩進度條一眼看清剩餘訂閱流量，搭配排程自動更新、個別 DNS 覆寫與 YAML/JS 增強轉換。
 系統代理與授權 TUN 服務|切換系統代理無需反覆彈出授權視窗；啟用 TUN 僅需一次性管理員授權安裝隔離服務，並提供異常網路復原。
-選單列狀態與網路診斷|系統匣圖示預設為飛耳，四款圖案皆可搭配單色、彩色或狀態色。macOS 選單列以固定寬度顯示即時網速。系統匣選單可查看各組目前的選擇、分組測試延遲，並支援按需檢測公網 IP、網站延遲和串流解鎖情況。
+選單列狀態與網路診斷|系統匣預設使用飛耳，四款圖示可搭配單色、彩色或狀態色。系統匣選單顯示核心運作時間，macOS 選單列以固定寬度顯示即時網速。全新安裝預設在主選單列出代理群組，可查看目前選擇、分組測試延遲。也可檢測公網 IP、網站延遲和串流解鎖情況。
 連接埠轉發、備份與主題|支援綁定節點的本機 TCP/UDP 轉發、不含金鑰的本機與 WebDAV 備份，以及 13 種語言與 9 套主題。
 更新規則清單會有哪些變化？|更新 GitHub 上的規則清單前，先看看目前連線的哪些目的位址會加入或移出清單。排在前面的規則仍可能優先套用。|套用更新後，建立新連線。比對符合的規則和途經的每個節點，也可以復原變更，或只分享變更筆數。|規則庫指南
 下載用戶端|Intel Mac、Windows 和 Linux 版本需要支援 x86-64-v2 的處理器。|macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。
@@ -83,7 +83,7 @@ Rust と GPUI のネイティブ性能|GPU で直接描画するため起動が�
 折りたたみプロキシと自動再測定|展開式カードまたは分割表示でプロキシを管理。遅延・名前順ソート、お気に入り、一時的なタイムアウトの自動再試行に対応。
 プロファイル管理と残量カラー|使用率に応じた 3 色バーでサブスクリプション残量をひと目で把握。定期更新、プロファイル別 DNS 上書き、YAML/JS 変換も備えます。
 システムプロキシと承認制 TUN|システムプロキシは毎回の認証なしで切替可能。TUN は初回のみ管理者承認で分離サービスを導入し、異常時の復旧にも対応します。
-メニューバー表示と診断機能|FlyCat など 4 種類のトレイアイコンと 3 種類のカラーモードを組み合わせられます。macOS のメニューバーに通信速度を固定幅で表示。トレイで各グループの選択状況を確認し、グループごとに遅延を測定できます。グローバル IP、サイトの応答速度、動画サービスへのアクセスも確認できます。
+メニューバー表示と診断機能|FlyCat など 4 種類のアイコンと 3 種類のカラーモードを選べます。トレイメニューでコアの稼働時間を確認できます。macOS では通信速度を固定幅で表示します。新規インストール時は標準でトレイのメインメニューにグループを一覧表示します。各グループの選択と遅延、グローバル IP、サイトの応答速度、動画サービスへのアクセスを確認できます。
 ポート転送・バックアップ・テーマ|ノード指定のローカル TCP/UDP 転送、シークレット除外のローカル／WebDAV バックアップ、13 言語・9 テーマに対応。
 ルールリストを更新すると何が変わりますか？|GitHub のルールリストを更新する前に、現在の接続先のうち、リストに追加されるものと除外されるものを確認できます。上位のルールが優先される場合もあります。|更新を適用したら、新しい接続を開始します。適用されたルールと経由した各プロキシを比較し、変更を元に戻したり、件数だけを共有したりできます。|ルールライブラリガイド
 ダウンロード|Intel Mac、Windows、Linux 版には x86-64-v2 対応の CPU が必要です。|macOS アプリはアドホック署名のみで、Apple の公証を受けていません。
@@ -107,7 +107,7 @@ macOS · Windows · Linux|13개 언어 · 9개 테마 · 오픈 소스|일상의
 접이식 프록시와 스마트 측정|접이식 카드 또는 분할 보기에서 그룹을 관리하고 지연·이름순 정렬, 즐겨찾기, 일시적 타임아웃 자동 재시도를 지원합니다.
 프로필, 사용량 색상 및 향상|3단계 색상 막대로 남은 구독 트래픽을 직관적으로 표시하며 예약 갱신, 프로필별 DNS 재정의, YAML/JS 변환을 제공합니다.
 시스템 프록시와 승인된 TUN|반복 인증 없이 시스템 프록시를 전환하고, macOS·Windows·Linux에서 최초 1회 관리자 승인으로 격리된 TUN 서비스를 안전하게 사용합니다.
-메뉴 막대 상태와 진단|FlyCat을 포함한 트레이 아이콘 4종과 색상 모드 3종을 자유롭게 조합하세요. macOS 메뉴 막대에 실시간 속도를 고정 너비로 표시합니다. 트레이에서 그룹별 현재 선택을 확인하고 지연 시간을 측정하세요. 공인 IP, 사이트 지연 시간, 미디어 접근 여부도 확인할 수 있습니다.
+메뉴 막대 상태와 진단|FlyCat 등 트레이 아이콘 4종과 색상 모드 3종을 조합하세요. 트레이 메뉴에서 코어 가동 시간을 확인하세요. macOS에서는 실시간 속도가 고정 너비로 표시됩니다. 새로 설치하면 기본적으로 트레이 첫 메뉴에 그룹이 표시됩니다. 그룹별 선택과 지연 시간, 공인 IP, 사이트 지연 시간, 미디어 접근 여부를 확인하세요.
 포트 포워딩, 백업 및 테마|특정 노드에 고정하는 로컬 TCP/UDP 포워딩, 비밀키를 제외한 로컬·WebDAV 백업, 13개 언어와 9개 테마를 제공합니다.
 규칙 목록을 업데이트하면 무엇이 바뀌나요?|GitHub의 규칙 목록을 업데이트하기 전에 현재 연결된 대상 중 어떤 대상이 목록에 추가되거나 목록에서 빠지는지 확인하세요. 앞에 있는 규칙이 여전히 우선할 수 있습니다.|업데이트를 적용한 후 새로 연결하세요. 적용된 규칙과 경유한 각 프록시를 비교하고, 변경을 취소하거나 건수만 공유할 수 있습니다.|규칙 라이브러리 가이드
 다운로드|Intel Mac, Windows 및 Linux 버전에는 x86-64-v2를 지원하는 CPU가 필요합니다.|macOS 앱은 임시 서명(ad-hoc)만 적용되었으며 Apple의 공증을 받지 않았습니다.
@@ -131,7 +131,7 @@ Natives Rust und GPUI|Rendert direkt auf der GPU für sofortigen Start, geringen
 Aufklappbare Proxys und smarte Tests|Durchsuche Proxy-Gruppen als Karten oder in geteilter Ansicht, sortiere nach Latenz oder Name, markiere Favoriten und wiederhole Timeouts automatisch.
 Profile, Kontingentfarben und Erweiterungen|Dreistufige Balken zeigen das verbleibende Kontingent auf einen Blick – plus automatische Updates, DNS-Überschreibungen und YAML/JS-Skripte.
 Systemproxy und autorisiertes TUN|Schalte den Systemproxy ohne wiederholte Abfragen um oder autorisiere den isolierten TUN-Dienst einmalig für geräteweites Routing samt sicherer Wiederherstellung.
-Menüleisten-Status und Diagnose|Kombiniere vier Tray-Symbole, darunter FlyCat, mit drei Farbmodi. Die macOS-Menüleiste zeigt die aktuelle Geschwindigkeit mit fester Breite an. Im Tray siehst du die Auswahl jeder Gruppe und kannst ihre Latenz testen. Prüfe auch öffentliche IP, Website-Latenz und Medienzugriff.
+Menüleisten-Status und Diagnose|Kombiniere vier Tray-Symbole wie FlyCat mit drei Farbmodi. Im Tray-Menü siehst du die Laufzeit des Kerns. Unter macOS hat die Geschwindigkeitsanzeige eine feste Breite. Bei Neuinstallationen stehen Gruppen standardmäßig direkt im Tray-Menü. Prüfe Auswahl und Latenz je Gruppe, öffentliche IP, Website-Latenz und Medienzugriff.
 Portweiterleitung, Backups und Designs|Hefte lokale TCP/UDP-Weiterleitungen an feste Knoten, erstelle geheimnisfreie lokale oder WebDAV-Backups und wähle aus 13 Sprachen und 9 Designs.
 Was ändert sich beim Aktualisieren einer Regelliste?|Prüfe vor dem Update einer Regelliste auf GitHub, welche Ziele aktiver Verbindungen zur Liste hinzukommen oder wegfallen. Weiter oben stehende Regeln können weiterhin Vorrang haben.|Öffne nach dem Update eine neue Verbindung. Vergleiche die angewandte Regel und alle Proxys auf der Route, mache die Änderung rückgängig oder teile nur die Zahlen.|Leitfaden zur Regelbibliothek
 Downloads|Die Versionen für Intel-Macs, Windows und Linux erfordern eine CPU mit x86-64-v2.|Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert.
@@ -155,7 +155,7 @@ Rust y GPUI nativos|Renderiza directamente en la GPU para un inicio inmediato, b
 Proxies plegables y pruebas inteligentes|Explora grupos en tarjetas desplegables o vista dividida, ordena por latencia o nombre, destaca favoritos y reintenta automáticamente los tiempos agotados.
 Perfiles, niveles de cuota y mejoras|Barras de tres colores muestran la cuota restante de un vistazo, con actualizaciones automáticas, DNS por perfil y transformaciones YAML/JS.
 Proxy del sistema y TUN autorizado|Activa el proxy del sistema sin avisos repetidos o autoriza una sola vez el servicio TUN aislado para enrutamiento global con recuperación segura.
-Barra de menú y diagnósticos|Combina cuatro iconos de bandeja, incluido FlyCat, con tres modos de color. La barra de menús de macOS muestra la velocidad en tiempo real en un espacio de ancho fijo. En la bandeja puedes ver la selección actual y medir la latencia de cada grupo. Comprueba también la IP pública, la latencia web y el acceso a contenido multimedia.
+Barra de menú y diagnósticos|Combina cuatro iconos de bandeja, incluido FlyCat, con tres modos de color. Consulta el tiempo de actividad del núcleo en el menú de la bandeja. En macOS, la velocidad ocupa un espacio de ancho fijo. Las instalaciones nuevas muestran los grupos en el menú principal por defecto. Comprueba la selección y latencia por grupo, la IP pública, la latencia web y el acceso multimedia.
 Reenvío de puertos, copias y temas|Fija reenvíos locales TCP/UDP a nodos concretos, guarda copias locales o WebDAV sin secretos y elige entre 13 idiomas y 9 temas.
 ¿Qué cambia al actualizar una lista de reglas?|Antes de actualizar una lista de reglas de GitHub, consulta qué destinos de las conexiones activas entran o salen de la lista. Las reglas anteriores pueden seguir teniendo prioridad.|Abre una conexión nueva tras aplicar la actualización. Compara la regla aplicada y cada proxy de la ruta, deshaz el cambio o comparte solo las cifras.|Guía de la biblioteca de reglas
 Descargas|Las versiones para Mac con Intel, Windows y Linux requieren un procesador compatible con x86-64-v2.|La aplicación para macOS tiene una firma ad hoc y no ha sido notarizada por Apple.
@@ -179,7 +179,7 @@ macOS · Windows · Linux|13 языков · 9 тем · Открытый код
 Сворачиваемые прокси и умный пинг|Просматривайте группы в карточках или раздельном виде, сортируйте по задержке или имени, добавляйте узлы в избранное с автоповтором таймаутов.
 Профили, квота и расширения|Трёхцветные индикаторы наглядно показывают остаток трафика подписки, а также доступны расписание обновлений, свой DNS и YAML/JS-преобразования.
 Системный прокси и служба TUN|Переключайте системный прокси без лишних запросов прав или один раз авторизуйте изолированную службу TUN для маршрутизации всей системы.
-Строка меню и диагностика|Для каждого из четырёх значков в трее, включая FlyCat, доступны три цветовых режима. В строке меню macOS скорость отображается в поле фиксированной ширины. В трее можно увидеть текущий выбор и измерить задержку для каждой группы, а также проверить внешний IP, время отклика сайтов и доступ к медиасервисам.
+Строка меню и диагностика|Четыре значка в трее, включая FlyCat, и три цветовых режима. В меню трея видно время работы ядра. В macOS скорость занимает поле фиксированной ширины. При новой установке группы по умолчанию видны прямо в меню трея. Проверьте выбор и задержку в каждой группе, внешний IP, отклик сайтов и доступ к медиасервисам.
 Проброс портов, резервные копии и темы|Локальный проброс TCP/UDP на выбранный узел, локальные и WebDAV-копии без контроллерного ключа, 13 языков и 9 тем оформления.
 Что изменится при обновлении списка правил?|Перед обновлением списка правил с GitHub проверьте, какие адреса назначения активных соединений добавятся в список или исчезнут из него. Правила выше по списку по-прежнему могут иметь приоритет.|После обновления откройте новое соединение. Сравните сработавшее правило и все прокси на маршруте, отмените изменение или поделитесь только числом добавленных и удалённых адресов.|Руководство по библиотеке правил
 Загрузки|Версиям для Mac с Intel, Windows и Linux нужен процессор с поддержкой x86-64-v2.|У приложения для macOS подпись ad hoc. Оно не проходило нотариальную проверку Apple.
@@ -203,7 +203,7 @@ Rust dan GPUI natif|Dirender langsung di GPU untuk peluncuran instan, pemakaian 
 Proksi lipat dan uji cerdas|Jelajahi grup proksi dalam kartu lipat atau tampilan terpisah, urutkan menurut latensi atau nama, tandai favorit, dan ulangi timeout otomatis.
 Profil, tingkat kuota, dan peningkatan|Bilah warna tiga tingkat menampilkan sisa kuota langganan secara sekilas, lengkap dengan pembaruan terjadwal, DNS per profil, dan transformasi YAML/JS.
 Proksi sistem dan TUN resmi|Aktifkan proksi sistem tanpa permintaan berulang, atau setujui layanan TUN terisolasi sekali saja untuk perutean penuh dengan pemulihan aman.
-Status bilah menu dan diagnostik|Padukan empat ikon baki, termasuk FlyCat, dengan tiga mode warna. Kecepatan terkini tampil di area dengan lebar tetap pada bilah menu macOS. Lihat pilihan saat ini dan uji latensi tiap grup dari baki sistem. Periksa juga IP publik, latensi situs, dan akses media.
+Status bilah menu dan diagnostik|Padukan empat ikon baki, termasuk FlyCat, dengan tiga mode warna. Menu baki menampilkan durasi aktif inti. Di macOS, kecepatan ditampilkan di kolom berlebar tetap. Instalasi baru secara default menampilkan grup langsung di menu baki. Periksa pilihan dan latensi tiap grup, IP publik, latensi situs, dan akses media.
 Penerusan port, cadangan, dan tema|Tautkan penerusan TCP/UDP lokal ke simpul tertentu, buat cadangan lokal atau WebDAV tanpa rahasia, serta pilih dari 13 bahasa dan 9 tema.
 Apa yang berubah saat daftar aturan diperbarui?|Sebelum memperbarui daftar aturan dari GitHub, lihat tujuan koneksi aktif yang akan masuk atau keluar dari daftar. Aturan di urutan sebelumnya masih bisa diprioritaskan.|Buka koneksi baru setelah menerapkan pembaruan. Bandingkan aturan yang cocok dan setiap proksi yang dilalui, batalkan perubahan, atau bagikan jumlahnya saja.|Panduan pustaka aturan
 Unduhan|Versi untuk Mac Intel, Windows, dan Linux memerlukan prosesor yang mendukung x86-64-v2.|Aplikasi macOS menggunakan tanda tangan ad hoc dan belum melalui notarisasi Apple.
@@ -227,7 +227,7 @@ Yerel Rust ve GPUI|Doğrudan GPU üzerinde işlenir; anında açılış, düşü
 Katlanabilir proxy’ler ve akıllı test|Grupları açılır kartlarda veya bölünmüş görünümde gezin, gecikme veya ada göre sıralayın, sık düğümleri yıldızlayın ve zaman aşımlarını otomatik yenileyin.
 Profiller, kota renkleri ve geliştirmeler|Üç renkli kullanım çubukları kalan kotayı bir bakışta gösterir; zamanlanmış güncelleme, profil bazlı DNS ve YAML/JS dönüştürmeleri içerir.
 Sistem proxy’si ve yetkili TUN|Tekrarlanan izin pencereleri olmadan sistem proxy’sini açıp kapatın ya da izole TUN hizmetini tek seferde onaylayıp güvenli kurtarmayla tüm trafiği yönlendirin.
-Menü çubuğu durumu ve tanılama|FlyCat dâhil dört tepsi simgesini üç renk moduyla eşleştirebilirsiniz. macOS menü çubuğunda anlık hız sabit genişlikte gösterilir. Sistem tepsisinde her grubun geçerli seçimini görün ve gecikmesini ölçün. Genel IP, site gecikmesi ve medya erişimini de kontrol edebilirsiniz.
+Menü çubuğu durumu ve tanılama|FlyCat dâhil dört tepsi simgesini üç renk moduyla eşleştirin. Çekirdeğin çalışma süresini tepsi menüsünde görün. macOS’ta anlık hız sabit genişlikte gösterilir. Yeni kurulumlarda gruplar varsayılan olarak doğrudan tepsi menüsünde görünür. Grup seçimini ve gecikmesini, genel IP’yi, site gecikmesini ve medya erişimini kontrol edin.
 Port yönlendirme, yedekleme ve temalar|Yerel TCP/UDP yönlendirmelerini belirli düğümlere sabitleyin, gizli anahtar içermeyen yerel veya WebDAV yedekleri alın ve 13 dil ile 9 tema arasından seçin.
 Kural listesi güncellendiğinde ne değişir?|GitHub’daki bir kural listesini güncellemeden önce etkin bağlantıların hedeflerinden hangilerinin listeye ekleneceğini veya listeden çıkarılacağını görün. Önceki kurallar hâlâ öncelikli olabilir.|Güncellemeyi uyguladıktan sonra yeni bir bağlantı açın. Eşleşen kuralı ve rotadaki her proxy’yi karşılaştırın, değişikliği geri alın veya yalnızca sayıları paylaşın.|Kural kitaplığı kılavuzu
 İndirmeler|Intel işlemcili Mac, Windows ve Linux sürümleri için x86-64-v2 destekli işlemci gerekir.|macOS uygulaması ad hoc imzalıdır ve Apple’ın noter onayından geçmemiştir.
@@ -251,7 +251,7 @@ macOS · Windows · Linux|13 لغة · 9 سمات · مفتوح المصدر|م�
 مجموعات قابلة للطي وفحص ذكي|تصفّح مجموعات الوكلاء في بطاقات قابلة للتوسيع أو عرض مقسّم، ورتّب حسب زمن الاستجابة أو الاسم مع إعادة محاولة تلقائية للمهلة.
 الملفات ومستويات الحصة والتحسينات|توضح الأشرطة ثلاثية الألوان الرصيد المتبقي بلمحة، إلى جانب التحديث التلقائي وتجاوزات DNS لكل ملف وتحويلات YAML وJavaScript.
 وكيل النظام وخدمة TUN المعتمدة|بدّل وكيل النظام دون مطالبات متكررة، أو اعتمد خدمة TUN المعزولة مرة واحدة لتوجيه الجهاز بالكامل مع استعادة آمنة عند التعطل.
-شريط القوائم والتشخيص المباشر|اختر من بين أربع أيقونات للنظام، منها FlyCat، وثلاثة أوضاع للألوان. يعرض شريط قوائم macOS السرعة اللحظية في مساحة ثابتة العرض. من قائمة أيقونة النظام، راجع الاختيار الحالي لكل مجموعة واختبر زمن استجابتها. يمكنك أيضًا فحص عنوان IP العام واستجابة المواقع والوصول إلى خدمات الوسائط.
+شريط القوائم والتشخيص المباشر|اختر من بين أربع أيقونات منها FlyCat وثلاثة أوضاع للألوان. تعرض قائمة الأيقونة مدة تشغيل النواة. في macOS تظهر السرعة اللحظية في حقل ثابت العرض. عند التثبيت الجديد تظهر المجموعات افتراضيًا في قائمة الأيقونة مباشرةً. راجع اختيار كل مجموعة واختبر زمن استجابتها، وافحص عنوان IP العام واستجابة المواقع والوصول إلى الوسائط.
 إعادة توجيه المنافذ والنسخ الاحتياطي|ثبّت إعادة توجيه TCP/UDP المحلية على عقد محددة، وأنشئ نسخًا محلية أو عبر WebDAV دون تضمين المفتاح السري، مع 13 لغة و9 سمات.
 ما الذي يتغيّر عند تحديث قائمة القواعد؟|قبل تحديث قائمة قواعد من GitHub، راجع وجهات الاتصالات النشطة التي ستُضاف إلى القائمة أو تُحذف منها. قد تظل الأولوية للقواعد السابقة.|افتح اتصالًا جديدًا بعد تطبيق التحديث. قارن القاعدة المطابقة وكل وكيل مرّ به الاتصال، أو تراجع عن التغيير، أو شارك الأعداد فقط.|دليل مكتبة القواعد
 التنزيلات|تتطلب إصدارات أجهزة Mac بمعالجات Intel وإصدارات Windows وLinux معالجًا يدعم x86-64-v2.|يحمل تطبيق macOS توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
@@ -275,7 +275,7 @@ macOS · Windows · Linux|۱۳ زبان · ۹ پوسته · متن‌باز|سا
 پراکسی‌های تاشو و آزمون هوشمند|گروه‌ها را در کارت‌های بازشو یا نمای دوگانه ببینید، بر اساس تأخیر یا نام مرتب کنید، گره‌ها را ستاره‌دار کنید و خطای وقفه را خودکار دوباره بسنجید.
 پروفایل‌ها، رنگ سهمیه و بهبودها|نوارهای سه‌رنگ باقی‌ماندهٔ حجم اشتراک را در یک نگاه نشان می‌دهند؛ همراه با به‌روزرسانی خودکار، DNS اختصاصی و تبدیل‌های YAML/JS.
 پراکسی سیستم و TUN مجاز|پراکسی سیستم را بدون پنجره‌های مکرر مجوز تغییر دهید یا سرویس ایزولهٔ TUN را یک‌بار تأیید کنید تا مسیریابی کامل دستگاه با بازیابی امن فعال شود.
-وضعیت نوار منو و عیب‌یابی|برای هر یک از چهار آیکون سینی سیستم، از جمله FlyCat، سه حالت رنگی در دسترس است. سرعت لحظه‌ای در بخشی با پهنای ثابت در نوار منوی macOS نمایش داده می‌شود. در منوی سینی سیستم، انتخاب فعلی هر گروه را ببینید و تأخیر آن را بسنجید. بررسی IP عمومی، تأخیر سایت‌ها و دسترسی به رسانه‌ها هم در دسترس است.
+وضعیت نوار منو و عیب‌یابی|چهار آیکون از جمله FlyCat را با سه حالت رنگی ترکیب کنید. مدت کارکرد هسته را در منوی سینی سیستم ببینید. در macOS سرعت لحظه‌ای در کادری با پهنای ثابت نمایش داده می‌شود. در نصب تازه، گروه‌ها به‌طور پیش‌فرض در منوی اصلی سینی سیستم دیده می‌شوند. انتخاب و تأخیر هر گروه، IP عمومی، تأخیر سایت‌ها و دسترسی به رسانه‌ها را بررسی کنید.
 هدایت پورت، پشتیبان‌گیری و پوسته‌ها|هدایت محلی TCP/UDP را به گرهٔ دلخواه متصل کنید، پشتیبان محلی یا WebDAV بدون کلید محرمانه بگیرید و از میان ۱۳ زبان و ۹ پوسته انتخاب کنید.
 با به‌روزرسانی فهرست قوانین چه چیزی تغییر می‌کند؟|پیش از به‌روزرسانی فهرست قوانین از GitHub، ببینید کدام مقصدهای اتصال‌های فعال به فهرست اضافه یا از آن حذف می‌شوند. قوانین قبلی ممکن است همچنان اولویت داشته باشند.|پس از اعمال به‌روزرسانی، اتصال جدیدی برقرار کنید. قانون اعمال‌شده و تک‌تک پراکسی‌های مسیر را مقایسه کنید، تغییر را لغو کنید یا فقط تعداد موارد را به اشتراک بگذارید.|راهنمای کتابخانهٔ قوانین
 دانلودها|نسخه‌های مخصوص مک با پردازندهٔ Intel و نسخه‌های Windows و Linux به پردازنده‌ای با پشتیبانی از x86-64-v2 نیاز دارند.|برنامهٔ macOS امضای محلی (ad hoc) دارد و فرایند تأیید رسمی اپل را طی نکرده است.
@@ -299,7 +299,7 @@ macOS · Windows · Linux|13 тел · 9 тема · Ачык код|Көндә�
 Бөкләнмә проксилар һәм акыллы тикшерү|Төркемнәрне карточка яки бүленгән күренештә карагыз, тоткарлык яки исем буенча тәртипләгез, сайланмаларга өстәгез һәм таймаутларны автомат кабатлагыз.
 Профильләр, лимит төсләре һәм киңәйтмәләр|Өч төсле индикатор калган трафикны шунда ук күрсәтә; шулай ук график буенча яңарту, аерым DNS һәм YAML/JS үзгәртүләре бар.
 Система проксие һәм рөхсәтле TUN|Система проксиен кабат сораусыз кабызыгыз яки бөтен җайланма трафигы өчен изоляцияләнгән TUN хезмәтен бер тапкыр раслагыз.
-Меню юлы һәм диагностика|Трей өчен FlyCat һәм тагын өч билге бар. Һәрберсенә өч төс режимының берсен сайлап була. macOS меню юлында агымдагы тизлек даими киңлектәге кырда күрсәтелә. Трейда һәр төркемнең хәзерге сайлавын карагыз һәм тоткарлыкны үлчәгез. Тышкы IP адресын, сайтларның җавап вакытын һәм медиа хезмәтләренә керү мөмкинлеген дә тикшереп була.
+Меню юлы һәм диагностика|Трей өчен дүрт билге (шул исәптән FlyCat) һәм өч төс режимы бар. Трей менюсында төшнең эш вакыты күренә. macOS системасында агымдагы тизлек даими киңлектәге кырда күрсәтелә. Яңа урнаштырганда төркемнәр килешү буенча турыдан-туры трей менюсында күренә. Һәр төркемдәге сайлауны һәм тоткарлыкны, тышкы IP адресын, сайтларның җавап вакытын һәм медиа хезмәтләренә керү мөмкинлеген тикшерегез.
 Порт күчерү, резерв күчермә һәм темалар|Җирле TCP/UDP күчерүләрен аерым төенгә беркетегез, серсүзсез җирле яки WebDAV күчермәләр саклагыз, 13 тел һәм 9 темадан сайлагыз.
 Кагыйдәләр исемлеген яңарткач нәрсә үзгәрә?|GitHub’тагы кагыйдәләр исемлеген яңартканчы, хәзерге тоташуларның кайсы адреслары исемлеккә өстәләчәген яки аннан төшереп калдырылачагын карагыз. Алдарак торган кагыйдәләр һаман да өстенлекле булырга мөмкин.|Яңартуны куллангач, яңа тоташу ачыгыз. Кулланылган кагыйдәне һәм тоташу юлындагы һәр проксины чагыштырыгыз, үзгәрешне кире кагыгыз яки саннарны гына уртаклашыгыз.|Кагыйдәләр китапханәсе буенча кулланма
 Йөкләүләр|Intel процессорлы Mac, Windows һәм Linux өчен чыгарылышларга x86-64-v2 технологиясен хуплый торган процессор кирәк.|macOS кушымтасына ad hoc имзасы куелган. Ул Apple тарафыннан нотариаль тикшерү узмаган.
