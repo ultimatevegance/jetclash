@@ -1,6 +1,6 @@
 """Frame the two native Overview captures for GitHub.
 
-Run `python3 scripts/capture-site.py --overview` with the isolated macOS driver,
+Run `python3 scripts/capture-site.py --readme` with the isolated macOS driver,
 then `uv run --no-project --with pillow --with numpy python scripts/render-readme.py`.
 The renderer uses only the two fixture captures, without desktop or network access.
 """
@@ -13,9 +13,9 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOTS = ROOT / "target/site-capture"
-SIZE = (2384, 1542)
-FRAME = (2640, 1740)
-ORIGIN = (128, 88)
+SIZE = (1888, 1312)
+FRAME = (2432, 1932)
+ORIGIN = ((FRAME[0] - SIZE[0]) // 2, 294)
 
 
 def rgb(code):
@@ -27,72 +27,35 @@ def image(values):
 
 
 def wallpaper():
-    """Paint two crossing families of curved, translucent folds."""
+    """Crimson folds. Each face catches light along just one side of its rim."""
     width, height = FRAME
     y, x = np.ogrid[:height, :width]
-    x = x.astype(np.float32) / width
-    y = y.astype(np.float32) / height
-    palette = [
-        "22259f 5627ad 951b8c c10d65 d70740 f95805 ffc21a",
-        "0649be 3c40c9 6233bd 9d1987 c30b79 d31658 eb2423",
-        "061883 142ab6 2822b4 531896 891092 ce0967 f23079",
-        "006beb 2026b0 2b17a3 4b12ac 80098c 980784 b50881",
-        "02aaf6 1945e8 3628c8 4919a9 610d93 800785 730887",
-    ]
-    colors = np.array([[rgb(code) for code in row.split()] for row in palette])
-    # Extend the gradient through the image boundary so the corners stay vivid.
-    field = np.asarray(image(colors).resize((width, height), Image.Resampling.BICUBIC),
-                       dtype=np.float32)
+    x = (x.astype(np.float32) + 0.5) / width
+    y = (y.astype(np.float32) + 0.5) / height
 
-    def fold(distance, span, strength, tint):
-        t = distance / span
-        light = np.exp(-np.abs(t) * np.where(t < 0, 4.5, 0.85).astype(np.float32))
-        crease = np.exp(-((t + 0.42) * 1.6) ** 2)
-        field[:] *= (1 - 0.36 * strength * crease)[..., None]
-        field[:] += (rgb(tint) - field) * (light * strength)[..., None]
+    def mix(a, b, t):
+        return a + (b - a) * t[..., None]
 
-    top = x + 0.64 * y - 0.057 * np.sin(x * 9 - y * 6 + 1.3)
-    for line, span, amount, tint in [
-        (0.028, .023, .36, "5374ff"), (.133, .031, .4, "926aff"),
-        (.278, .025, .38, "d778ff"), (.326, .048, .56, "ff79db"),
-        (.486, .03, .32, "ff53ab"), (.591, .042, .44, "ff178e"),
-        (.722, .032, .52, "ff4f38"), (.808, .05, .72, "ff9c1e"),
-        (.855, .021, .65, "ffdf21"), (.885, .011, .74, "fff040"),
-        (.909, .034, .93, "fff751"), (.952, .039, .78, "ffc20a"),
-        (1.013, .052, .74, "ff6110"), (1.065, .019, .48, "ffbb68"),
-    ]:
-        fold(top - line, span, amount * np.exp(-8 * y * y), tint)
+    def fold(under, face, distance, spread, edge="ff6776"):
+        # Positive distances lie inside the fold. A broad red reflection
+        # falls away more slowly than the thin specular highlight.
+        d = np.maximum(distance, 0) / spread
+        face = mix(face, rgb("d20023"), np.exp(-d))
+        face = mix(face, rgb(edge), np.exp(-4.2 * d))
+        return mix(under, face, np.clip(distance * width + 0.5, 0, 1))
 
-    left = x - .017 - 1.2 * (y - .44) ** 2 + .075 * np.sin(8 * y + .8)
-    for line, span, amount, tint in [
-        (-.205, .055, .72, "10adff"), (-.162, .024, .6, "2183ff"),
-        (-.105, .049, .57, "0058ff"), (-.056, .028, .72, "038cff"),
-        (-.029, .014, .9, "50ffe9"), (-.024, .04, .75, "00dccf"),
-        (.036, .01, .76, "90fff0"), (.078, .027, .67, "37a7ff"),
-    ]:
-        fold(left - line, span, amount * np.exp(-15 * (y - .42) ** 2), tint)
+    field = mix(rgb("300008"), rgb("7a000f"), x ** 2)
+    field = fold(field, rgb("300008"), .092 + .625*y + .63*y*y - x, .053)
+    field = fold(field, rgb("45000a"), y - .525 + .41*(x - .88)**2, .063)
 
-    wave = y + .26 * x + .16 * np.sin(5.3 * x + .8) + .13 * np.cos(4 * y + 1.2)
-    for line, span, amount, tint in [
-        (.738, .05, .45, "2783ff"), (.78, .035, .7, "10cbff"),
-        (.802, .012, .7, "40efff"), (.9, .05, .7, "004cff"),
-        (1.01, .029, .75, "00eeff"), (1.03, .06, .66, "4b7fff"),
-        (1.12, .027, .4, "756bff"), (1.21, .02, .6, "bc70ff"),
-        (1.254, .04, .6, "9b50ff"), (1.323, .03, .73, "aca3ff"),
-    ]:
-        fold(wave - line, span, amount * np.exp(-6 * x * x), tint)
-
-    rim = y + 1.18 * (x - 1) + .20 * np.sin(7 * x - .8 + 2.7 * y)
-    for line, span, amount, tint in [
-        (.25, .038, .64, "ff6915"), (.32, .019, .69, "ff806e"),
-        (.415, .044, .65, "fa127a"), (.465, .054, .33, "ff8fbc"),
-        (.49, .012, .4, "ffc5cb"), (.506, .044, .85, "ffb0d6"),
-        (.515, .006, .86, "ffe3ec"), (.582, .04, .55, "ff007c"),
-        (.642, .02, .7, "ff31a0"), (.682, .02, .25, "ff6bd9"),
-        (.73, .03, .49, "f30098"), (.779, .007, .67, "ff82d3"),
-        (.956, .08, .64, "bc29ff"), (.987, .01, .67, "f697ff"),
-    ]:
-        fold(rim - line, span, amount * x ** 3, tint)
+    # The two long sides of a curved sheet pass behind the native window.
+    left = x - (.355 - .28*y - .16*y*y)
+    right = .993 - .242*y - .102*y*y - x
+    face = mix(rgb("230006"), rgb("4f000c"), .48*x + .45*(1 - y))
+    turn = .90 + .63*x + 1.35*x*x - y
+    face = mix(face, rgb("ed0a22"), np.exp(-np.abs(turn) / .027) * .82)
+    face = mix(face, rgb("ff404d"), np.exp(-np.abs(turn) / .005) * .48)
+    field = fold(field, face, np.minimum(left, right), .045 + .014*x)
     return image(field)
 
 
@@ -114,12 +77,12 @@ def rounded(size, radius, inset=0):
 
 def surround(wall):
     result = wall.copy()
-    frame = rounded(SIZE, 46)
-    for drop, blur, opacity in ((30, 52, 0.42), (12, 18, 0.38), (2, 4, 0.45)):
+    frame = rounded(SIZE, 32)
+    for drop, blur, opacity in ((22, 30, 0.44), (9, 12, 0.38), (2, 3, 0.45)):
         shadow = Image.new("L", FRAME)
         shadow.paste(frame, (ORIGIN[0], ORIGIN[1] + drop))
         shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
-        result.paste((6, 3, 20), (0, 0, *FRAME), shadow.point(lambda v: v * opacity))
+        result.paste((7, 0, 4), (0, 0, *FRAME), shadow.point(lambda v: v * opacity))
     return result
 
 
@@ -136,22 +99,21 @@ def traffic_lights(window):
 
 
 def render(wall, background, lang):
-    path = SHOTS / f"home-dark-{lang}.png"
+    path = SHOTS / f"readme-{lang}.png"
     with Image.open(path) as capture:
         if capture.size != SIZE or capture.mode != "RGBA" or capture.getpixel((0, 0))[3] != 184:
             raise ValueError("Expected a native 2× Mouve dark capture at default opacity")
         pixels = np.asarray(capture, dtype=np.float32)
     # Premultiplied GPUI pixels, backed by a dark blurred material.
     x, y = ORIGIN
-    backdrop = wall.crop((x, y, x + SIZE[0], y + SIZE[1])).filter(ImageFilter.GaussianBlur(108))
-    material = rgb("100e15") + np.asarray(backdrop, dtype=np.float32) * 0.085
+    backdrop = wall.crop((x, y, x + SIZE[0], y + SIZE[1])).filter(ImageFilter.GaussianBlur(76))
+    material = rgb("060508") + np.asarray(backdrop, dtype=np.float32) * 0.76
     window = image(pixels[:, :, :3] + (1 - pixels[:, :, 3:4] / 255) * material)
     traffic_lights(window)
     result = background.copy()
-    result.paste((11, 9, 15), (x, y, x + SIZE[0], y + SIZE[1]), rounded(SIZE, 46))
-    result.paste((79, 76, 83), (x, y, x + SIZE[0], y + SIZE[1]), rounded(SIZE, 44, 2))
-    result.paste(window, ORIGIN, rounded(SIZE, 42, 4))
-    result.putalpha(rounded(FRAME, 94))
+    result.paste((11, 8, 13), (x, y, x + SIZE[0], y + SIZE[1]), rounded(SIZE, 32))
+    result.paste((64, 46, 50), (x, y, x + SIZE[0], y + SIZE[1]), rounded(SIZE, 30, 2))
+    result.paste(window, ORIGIN, rounded(SIZE, 28, 4))
     output = ROOT / "docs" / f"overview-{lang}.png"
     result.save(output, optimize=True)
     print(output.relative_to(ROOT), output.stat().st_size)

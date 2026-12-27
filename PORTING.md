@@ -80,7 +80,9 @@ Local backups support manual and automatic creation, retention and confirmed res
 
 The desktop code handles tray actions, global shortcuts, autostart, single-instance forwarding and deep links. The native UI driver exercises GPUI controls and restart persistence. Tray hosts, login sessions, shortcut conflicts, native window controls and OS URL handlers need their own checks.
 
-On each tray host, switch modes, profiles and nodes and check the menu summaries and current selections. Run **Test latency** from a manual group and toggle **Show speed in tray** off and on. On macOS check that changing rates leave the menu bar width stable. In Overview, check that the runtime clock resets on core restart and the **Public IP** eye button keeps its setting across app restarts.
+On each tray host, switch modes, profiles and nodes and check the menu summaries and current selections. Run **Test latency** from a manual group and toggle **Show speed in tray** off and on. On macOS check that changing rates leave the menu bar width stable. Try FlyCat, Purple jet, Paper plane and Paw in each color mode, including on light and dark backgrounds. Check that status marks remain legible and the icon and color choices survive a restart.
+
+In Overview, check that the runtime clock resets on core restart and the **Public IP** eye button keeps its setting across app restarts. Start with the default lines, switch to bars, and resize the window while all four charts are updating. Downloads and uploads in Live traffic should share a column above and below zero. Check the hover time, gaps after a pause and the saved Overview choice after switching charts in Traffic statistics and restarting.
 
 | Platform | Implemented interfaces | Acceptance boundary |
 | --- | --- | --- |

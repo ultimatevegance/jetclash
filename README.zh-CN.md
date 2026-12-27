@@ -1,6 +1,6 @@
 # <img src="docs/jetclash.png" width="40" alt=""> JetClash
 
-[English](README.md) · 简体中文 · [官网](https://ultimatevegance.github.io/jetclash/) · [发布下载](https://github.com/ultimatevegance/jetclash/releases/latest)
+[English](README.md) · 简体中文 · [官网](https://ultimatevegance.github.io/jetclash/zh-CN/) · [发布下载](https://github.com/ultimatevegance/jetclash/releases/latest)
 
 JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/MetaCubeX/mihomo) 核心打造的原生桌面代理客户端。轻松管理订阅配置、在可折叠策略组卡片中切换节点，在更新规则集前预览连接影响，并在更新后核对实际命中的规则与代理链。
 
@@ -8,13 +8,13 @@ JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/Me
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/) 下载 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包。请核对下载来源，并将安装包的 SHA-256 与 `SHA256SUMS.txt` 比对。从 [v1.0.4](docs/releases/v1.0.4.md) 起，正式版另附 [Ed25519 签名](packaging/README.md#app-update-signature)文件 `SHA256SUMS.txt.sig`。
+前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/zh-CN/) 下载 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包。请核对下载来源，并将安装包的 SHA-256 与 `SHA256SUMS.txt` 比对。从 [v1.0.4](docs/releases/v1.0.4.md) 起，正式版另附 [Ed25519 签名](packaging/README.md#app-update-signature)文件 `SHA256SUMS.txt.sig`。
 
 **从 v1.0.3 升级？** 请先手动安装一次新版。替换前请备份数据、关闭 TUN 并退出 JetClash。受保护目录中的安装、DEB 系统包和 `.portable` 模式仍需手动更新。DEB 请通过系统包管理器升级；便携模式请一并保留 `.portable` 和 `JetClashData`。请勿为更新而放宽目录权限或以管理员身份运行桌面应用。
 
 ### 应用内更新
 
-点击侧栏底部的 JetClash 图标可检查更新。启动时检查更新默认关闭，发现新版本时会显示 **NEW**。支持应用内更新的安装可手动下载并查看进度，随时取消，或转到后台下载，通过应用内通知跟踪进度。
+点击侧栏底部的 JetClash 图标可检查更新。启动时检查更新默认关闭，有新版本时，版本号旁会显示红色 **NEW**。支持应用内更新的安装可查看下载大小和进度，随时取消，或转到后台下载，通过应用内通知跟踪进度。
 
 JetClash 验证清单签名、安装包摘要和 ZIP 内容后，才会提供「安装并重启」选项。请先关闭 TUN 并完成待处理的任务。未经确认不会自动安装。如应用提示前往发布页，请按上述步骤手动升级。
 
@@ -43,9 +43,11 @@ JetClash 验证清单签名、安装包摘要和 ZIP 内容后，才会提供「
 - **[连接](docs/network-debugging.md)：** 实时查看活动连接、导出匿名汇总报告，或直接从任意连接行为**当前配置**新建/编辑本地规则。连接、规则和日志的搜索条件在切换页面时独立保留。
 - **概览与网络检测：** 通过**概览**顶部布局按钮（或「设置 → 外观 → 概览卡片与侧栏顺序」）一键显示 **公网 IP**（国旗、IP、地理位置与 ASN/运营商）、**常用站点测速** 与 **系统信息** 卡片，或在 **网络检测** 页面按需运行站点延迟与流媒体/AI 解锁检测。
 - **概览隐私与计时：** 时钟显示本次内核运行时长。点击「公网 IP」卡片上的眼睛图标可隐藏或显示地址，重启后仍保留选择。
+- **概览图表：** 默认显示曲线。点击概览顶部的图表按钮，可同时切换下载、上传、活动连接三个小图和实时流量大图。实时流量柱状图以中线为零点，蓝色下载向上、橙色上传向下。悬停在任一列可查看同一时刻的上下行速率。重启后保留选择，流量统计页可单独设置。
 - **流量统计：** 可选最近 5 分钟、1 小时、6 小时或 24 小时。用折线图看速率变化，悬停在柱状图上查看分时用量，用环形图比较流量占比。明细可按应用、目标、代理链或协议分组，支持搜索和按总量、下载或上传排序。点击条目可查看相关连接。搜索时，占比仍以所选时段的全部实测流量为准。短连接、缺少标签的流量和前十名以外的条目可能计入「其他或未识别」。
 - **采样与隐私：** 窗口可见时，即使焦点切到其他应用，图表也会继续刷新。平均速率只按实际采样时长计算。用量和目标域名等标签仅保存在内存中，最长保留 24 小时。可在流量统计页单独清空统计，清除连接历史或退出应用也会清空统计。
-- **菜单栏与托盘：** 可直接查看和切换当前模式、配置与所选节点，在手动策略组中测试延迟。状态栏图标随代理模式变色，节点延迟分色显示，可一键开关系统代理、TUN 和实时网速。macOS 菜单栏的上下行网速显示宽度保持稳定。
+- **菜单栏与托盘：** 可直接查看和切换当前模式、配置与所选节点，在手动策略组中测试延迟。节点延迟分色显示，可一键开关系统代理、TUN 和实时网速。macOS 菜单栏以固定宽度显示上下行网速。
+- **托盘图标：** 应用图标换为「飞耳 · 夜航蓝」。在「设置 → 托盘与快捷键」中可选择飞耳（默认）、紫色喷气机、折纸飞机或猫爪。配色可独立选择单色、彩色或彩色状态；彩色状态保留单色图案，用颜色标出当前状态。
 - **多语言与主题：** 内置 13 种界面语言（含完整阿拉伯语/波斯语 RTL 排版）和 9 套精选配色主题，支持浅色、深色与跟随系统外观。
 - **关于与更新：** 点击侧栏底部的 JetClash 图标即可查看应用与内核版本、阅读更新日志并检查应用与内核更新。
 

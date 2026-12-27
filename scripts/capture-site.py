@@ -3,7 +3,8 @@
 
 Place a trusted ui-driver build in target/site-capture/driver before running.
 Use --preview for a short layout check without publishing any assets.
---overview, --traffic and --impact select just one page. All traffic ends at local fixtures.
+--overview, --traffic and --impact select just one page. --readme takes the
+compact dark Overview with diagnostics. All traffic ends at local fixtures.
 """
 import base64
 import contextlib
@@ -120,7 +121,7 @@ def fixture(stack):
     return url, plans.payload.decode()
 
 
-def seed(home, url, yaml, review=None):
+def seed(home, url, yaml, review=None, *, readme=False):
     if review:
         config = json.loads(yaml)
         config["rules"] = ["MATCH,Global"]
@@ -142,6 +143,10 @@ def seed(home, url, yaml, review=None):
                        hotkeys_enabled=False, check_app_on_launch=False, auto_check_update=False,
                        connection_secondary="rule",
                        connection_columns="host chains ulSpeed dlSpeed upload download time".split())
+    if readme:
+        sites = [dict(id=str(i), name=host, url=f"{url}/probe/{i}")
+                 for i, host in enumerate(HOSTS[:6])]
+        preferences.update(home_ip=True, home_sites=True, home_system=True, test_sites=sites)
     state = dict(format=1, profiles=profiles, active=profiles[0]["id"], preferences=preferences,
                  network=dict(mixed_port=mixed, builtins=False, tun=False, allow_lan=False))
     (home / "state.json").write_text(json.dumps(state))
@@ -182,8 +187,24 @@ def stream(index, mixed, start, stop, table):
 
 
 def capture(app, page, theme, lang, preview):
+    if page == "readme":
+        app.run("resize 944 656")
+        for key in ("home-ip", "home-sites", "home-system", "overview-line"):
+            app.wait_visible(key)
+        assert app.element("overview-line")["selected"]
+        app.dismiss()
+        app.shot(f"readme-{lang}", 500)
+        print(f"readme-{lang}", flush=True)
+        return
     if page != "impact":
         app.click(page)
+    if page == "home":
+        # The README uses the default curves. Show the alternate view in
+        # the light gallery so both layouts are visible in each language.
+        chart = "overview-line" if theme == "dark" else "overview-bars"
+        if not app.wait_visible(chart)["selected"]:
+            app.click(chart)
+        assert app.element(chart)["selected"]
     if page == "traffic":
         app.click("usage-group-1")
         app.click("chart-share")
@@ -275,7 +296,8 @@ def shoot(app, mixed, lang, preview, only=None):
         try:
             warmup = 12000 if only == "traffic" else 66500
             app.run(f"wait {3500 if preview else warmup}")
-            for theme in (["dark"] if preview and not only else ["dark", "light"]):
+            dark_only = only == "readme" or (preview and not only)
+            for theme in (["dark"] if dark_only else ["dark", "light"]):
                 if theme == "light":
                     app.appearance()
                     app.click("appearance-light")
@@ -311,13 +333,17 @@ if __name__ == "__main__":
         plans = fixture(stack)
         preview = "--preview" in sys.argv
         only = "home" if "--overview" in sys.argv else "traffic" if "--traffic" in sys.argv else None
+        if "--readme" in sys.argv:
+            if only or "--impact" in sys.argv:
+                raise SystemExit("--readme captures a separate window; select one mode")
+            only = "readme"
         for lang in (["zh"] if "--zh-only" in sys.argv else ["en"] if ("--en-only" in sys.argv or preview) else ["en", "zh"]):
             modes = [] if "--impact" in sys.argv else [None]
             if not only and "--no-impact" not in sys.argv:
                 modes.extend(["dark"] if preview else ["dark", "light"])
             for theme in modes:
                 home = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=WORK)))
-                mixed = seed(home, *plans, review=theme)
+                mixed = seed(home, *plans, review=theme, readme=only == "readme")
                 with ui.Driver(home, "zh-CN" if lang == "zh" else "en", WORK, executable) as app:
                     if theme:
                         comparison(app, mixed, lang, theme, preview)

@@ -14,7 +14,7 @@ Download JetClash for **macOS (Apple Silicon & Intel)**, **Windows x64**, and **
 
 ### In-app updates
 
-Click the JetClash logo at the bottom of the sidebar to check for updates. Startup checks are opt-in. **NEW** indicates an available release. On supported installations, choose **Download update** to see progress. You can cancel or choose **Download in background** and follow the in-app notification.
+Click the JetClash logo at the bottom of the sidebar to check for updates. Startup checks are opt-in. A red **NEW** appears next to the version when an update is available. On supported installations, choose **Download update** to see the package size and progress. You can cancel or choose **Download in background** and follow the in-app notification.
 
 JetClash verifies the signed manifest, package digest and ZIP contents before offering **Install and restart**. Turn off TUN and finish pending tasks first. Installation always requires your confirmation. If JetClash directs you to the release page, follow the manual steps above.
 
@@ -43,9 +43,11 @@ Screenshots show the native app with synthetic data.
 - **[Connections](docs/network-debugging.md):** Inspect active flows, freeze anonymous summaries, or create/edit a local rule for the **active profile** directly from a row. Connections, Rules, and Logs each preserve their own search filters across page switches.
 - **Overview & Diagnostics:** Use the layout button in **Overview** (or **Settings → Appearance → Overview and sidebar layout**) to show **Public IP** (country flag, IP, location, ASN/ISP), **Sites**, or **System information** cards, or open **Diagnostics** for on-demand latency and streaming/AI unlock tests.
 - **Overview privacy & uptime:** The clock shows how long the current core has been running. Use the eye button on **Public IP** to hide or show the address. JetClash remembers your choice across restarts.
+- **Overview charts:** Use the line and bar buttons at the top of Overview to switch all four charts. Lines are the default. In the live traffic bar chart, downloads extend above the center line and uploads below it. Hover over a column to see both rates at the same time. JetClash saves this choice separately from Traffic statistics.
 - **Traffic statistics:** Choose 5 minutes, 1 hour, 6 hours or 24 hours. Follow transfer rates on a line chart, hover over a bar to inspect one interval, or compare shares in the ring chart. Group traffic by app, destination, proxy chain or protocol. Search the breakdown, sort by total, download or upload, and select a result to see related connections. Percentages refer to all observed bytes in the selected range, even during a search. Short connections, missing labels and entries outside the top ten can contribute to **Other or unidentified**.
 - **Sampling and privacy:** Charts keep updating while the window is visible, even when another app has focus. Averages use only observed intervals. Usage and labels, including destination hosts, stay in memory for up to 24 hours. Clear them from Traffic statistics, clear connection history or quit the app.
-- **Menu bar & Tray:** See the current mode, profile and selected nodes, switch selections, or choose **Test latency** in a manual group. The icon reflects the proxy mode, node latencies are color-coded, and you can toggle System Proxy, TUN and live speeds. On macOS the upload/download display keeps a stable width.
+- **Menu bar & tray:** Check the current mode, profile and selected nodes, switch proxies or choose **Test latency** in a manual group. Node delays are color-coded. Toggle System Proxy, TUN or live speeds directly. The macOS speed display keeps a fixed width.
+- **Tray icon:** The new midnight blue app icon features FlyCat. In **Settings → Desktop**, choose **FlyCat** (default), **Purple jet**, **Paper plane** or **Paw**. Set the color mode independently: **Monochrome**, **Colored** or **Status colors**. The last option keeps the symbol monochrome and highlights status changes in color.
 - **Localization & Themes:** 13 interface languages (including full Arabic/Persian RTL support) and 9 built-in color themes with light, dark, and system appearance modes.
 - **About & Updates:** Click the JetClash logo at the bottom of the sidebar to inspect app and core versions, view release notes, or check for app and core updates.
 

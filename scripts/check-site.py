@@ -109,8 +109,8 @@ def static():
         assert path.is_file() and not path.is_symlink()
         data = path.read_bytes()
         assert data[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-        assert int.from_bytes(data[16:20], "big") == 2640 and int.from_bytes(data[20:24], "big") == 1740
-        assert data[24:26] == b"\x08\x06" and data[-8:] == b"IEND\xaeB`\x82"
+        assert int.from_bytes(data[16:20], "big") == 2432 and int.from_bytes(data[20:24], "big") == 1932
+        assert data[24:26] == b"\x08\x02" and data[-8:] == b"IEND\xaeB`\x82"
         banners.add(data)
     assert len(banners) == 2
     pages = dict(build["pages"]())
