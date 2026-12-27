@@ -871,9 +871,11 @@ impl Default for State {
         Self {
             format: 1,
             snapshot: Uuid::nil(),
-            // Keep the serde fallback off for existing states without this field.
+            // New installations only. Existing documents use Preferences'
+            // original defaults when either field was absent.
             preferences: Preferences {
                 backup_on_change: true,
+                tray_proxy_groups_display_mode: "inline".into(),
                 ..Preferences::default()
             },
             network: Network::default(),
@@ -1222,6 +1224,35 @@ mod tests {
                 .network
                 .tun
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tray_groups_expand_only_for_new_installs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (store, fresh) = Store::open(dir.path().into())?;
+        assert_eq!(fresh.preferences.tray_proxy_groups_display_mode, "inline");
+        drop(store);
+
+        let mut saved = serde_json::to_value(fresh)?;
+        let key = "tray_proxy_groups_display_mode";
+        saved["preferences"].as_object_mut().unwrap().remove(key);
+        for choice in [
+            None,
+            Some("default"),
+            Some("inline"),
+            Some("hidden"),
+            Some(""),
+        ] {
+            if let Some(value) = choice {
+                saved["preferences"][key] = value.into();
+            }
+            let restored = State::decode(&serde_json::to_vec(&saved)?)?;
+            assert_eq!(
+                restored.preferences.tray_proxy_groups_display_mode,
+                choice.unwrap_or_default()
+            );
+        }
         Ok(())
     }
 

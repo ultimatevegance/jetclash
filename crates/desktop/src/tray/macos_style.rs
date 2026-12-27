@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! macOS AppKit helpers for styled status-bar speed titles and colored proxy
-//! latency items in native `NSMenu`s.
+//! AppKit presentation for native menu items. The menu library still owns
+//! keyboard navigation, selection state and all action IDs.
 
-use crate::{LatencyTone, TrayLatency};
+use super::{Row, display_name, latency, layout};
+use crate::{Action, LatencyTone, State, TrayLatency};
+use layout::{Branch, Note, language};
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName,
@@ -12,13 +14,26 @@ use objc2_foundation::{NSAttributedString, NSDictionary, NSMutableAttributedStri
 use std::ffi::c_void;
 use tray_icon::TrayIcon;
 
-fn color_for_tone(tone: LatencyTone) -> Retained<NSColor> {
-    match tone {
-        LatencyTone::Fast => NSColor::systemGreenColor(),
-        LatencyTone::Medium => NSColor::systemOrangeColor(),
-        LatencyTone::Slow => NSColor::systemRedColor(),
-        LatencyTone::Testing => NSColor::systemBlueColor(),
-    }
+type Object = *const c_void;
+
+// All arguments are borrowed for the duration of a main-thread call.
+// AppKit retains the attributed title; only the clock copies a string.
+unsafe extern "C" {
+    fn jc_menu_header(item: Object, status: Object, running: bool, warning: bool, elapsed: f64);
+    fn jc_menu_pair(item: Object, name: Object, value: Object, heading: bool);
+    fn jc_menu_group(item: Object, name: Object, selection: Object, reading: Object);
+    fn jc_menu_node(item: Object, name: Object, reading: Object, tone: i32);
+    fn jc_menu_switch(item: Object, name: Object, status: Object, checked: bool);
+    fn jc_menu_test(item: Object, name: Object);
+    fn jc_menu_note(item: Object, text: Object, footer: bool);
+}
+
+fn native<T>(obj: &T) -> Object {
+    std::ptr::from_ref(obj).cast()
+}
+
+fn string(text: &str) -> Retained<NSString> {
+    NSString::from_str(text)
 }
 
 fn attr_segment(
@@ -49,7 +64,7 @@ fn attr_segment(
     }
 }
 
-pub(super) fn style_update_item(item: &NSMenuItem, name: &str) {
+fn style_update_item(item: &NSMenuItem, name: &str) {
     let combined = NSMutableAttributedString::new();
     let font = NSFont::menuFontOfSize(0.);
     combined.appendAttributedString(&attr_segment(name, &font, None));
@@ -61,26 +76,129 @@ pub(super) fn style_update_item(item: &NSMenuItem, name: &str) {
     item.setAttributedTitle(Some(&combined));
 }
 
-/// Apply a color-coded latency suffix to a native macOS `NSMenuItem`, matching
-/// the Proxies page thresholds (`Fast` green, `Medium` orange/amber, `Slow`
-/// red, `Testing` blue) while leaving the proxy name uncolored so AppKit flips
-/// it cleanly on highlight and light/dark appearance changes.
-pub(super) fn style_proxy_item(item: &NSMenuItem, name: &str, latency: Option<&TrayLatency>) {
-    let Some(latency) = latency else {
-        item.setAttributedTitle(None);
-        return;
-    };
-    let lat_font =
-        NSFont::monospacedDigitSystemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium });
-    let menu_font = NSFont::menuFontOfSize(0.0);
-    let lat_color = color_for_tone(latency.tone);
-    let sep_color = NSColor::secondaryLabelColor();
+impl Note {
+    pub(super) fn apply(&self, item: &NSMenuItem) {
+        match self {
+            Self::Section(title, value) => unsafe {
+                jc_menu_pair(
+                    native(item),
+                    native(&*string(title)),
+                    native(&*string(value)),
+                    true,
+                )
+            },
+            Self::Path(path) => unsafe {
+                jc_menu_note(native(item), native(&*string(path)), false)
+            },
+            Self::Footer(text) => unsafe {
+                jc_menu_note(native(item), native(&*string(text)), true)
+            },
+        }
+    }
+}
 
-    let combined = NSMutableAttributedString::new();
-    combined.appendAttributedString(&attr_segment(name, &menu_font, None));
-    combined.appendAttributedString(&attr_segment("  ·  ", &menu_font, Some(&sep_color)));
-    combined.appendAttributedString(&attr_segment(&latency.text, &lat_font, Some(&lat_color)));
-    item.setAttributedTitle(Some(&combined));
+pub(super) fn style_command(item: &NSMenuItem, state: &State, action: &Action, text: &str) {
+    let lang = language(state);
+    match action {
+        Action::Show if layout::is_header(state, action, text) => {
+            let status = layout::core_status(state);
+            unsafe {
+                jc_menu_header(
+                    native(item),
+                    native(&*string(status)),
+                    state.running,
+                    state.core_warning.is_some(),
+                    layout::elapsed(state).map_or(-1.0, |d| d.as_secs_f64()),
+                )
+            }
+        }
+        Action::TestGroup(..) => unsafe { jc_menu_test(native(item), native(&*string(text))) },
+        Action::CheckUpdates if state.update_available => {
+            style_update_item(item, lang.tr("Check for Updates"));
+        }
+        _ => (),
+    }
+}
+
+pub(super) fn style_branch(item: &NSMenuItem, state: &State, children: &[Row]) {
+    match layout::branch(state, children) {
+        Some(Branch::Group {
+            name,
+            path,
+            reading,
+        }) => unsafe {
+            jc_menu_group(
+                native(item),
+                native(&*string(&name)),
+                native(&*string(&path)),
+                native(&*string(reading)),
+            );
+        },
+        Some(Branch::Pair(title, value)) => unsafe {
+            jc_menu_pair(
+                native(item),
+                native(&*string(title)),
+                native(&*string(value)),
+                false,
+            )
+        },
+        None => (),
+    }
+}
+
+pub(super) fn style_node(
+    item: &NSMenuItem,
+    state: &State,
+    name: &str,
+    reading: Option<&TrayLatency>,
+) {
+    let (text, tone) = match reading {
+        Some(latency) => (
+            latency.text.as_str(),
+            match latency.tone {
+                LatencyTone::Fast => 1,
+                LatencyTone::Medium => 2,
+                LatencyTone::Slow => 3,
+                LatencyTone::Testing => 4,
+            },
+        ),
+        None => (layout::untested(state), 0),
+    };
+    unsafe {
+        jc_menu_node(
+            native(item),
+            native(&*string(&display_name(name, 96))),
+            native(&*string(text)),
+            tone,
+        );
+    }
+}
+
+/// Retain only items whose presentation can be refreshed in place.
+pub(super) fn style_check(item: &NSMenuItem, state: &State, action: &Action, value: bool) -> bool {
+    let key = match action {
+        Action::Select(group, name) => {
+            style_node(item, state, name, latency(state, group, name));
+            return true;
+        }
+        Action::ToggleSystem => "System proxy",
+        Action::ToggleTun => "TUN mode",
+        Action::ToggleTraySpeed => jetclash_i18n::msgid!("tray", "Show speed in menu bar"),
+        _ => return false,
+    };
+    unsafe {
+        jc_menu_switch(
+            native(item),
+            native(&*string(language(state).tr(key))),
+            native(&*string(language(state).tr(if value {
+                "On"
+            } else {
+                "Off"
+            }))),
+            value,
+        );
+    }
+    true
 }
 
 /// Grab the last item of the live root menu or an attached submenu.

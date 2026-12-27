@@ -984,6 +984,8 @@ impl JetClash {
             update_available: self.app_update.offer().is_some(),
             switch_failed: self.desktop.switches.warning(),
             running: self.core.running,
+            core_started_at: self.core.started_at,
+            core_warning: dashboard::core_warning(&self.core),
             restart_blocked: self.core.tun
                 || self.core.tun_unknown
                 || self.core.control_unavailable,

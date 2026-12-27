@@ -9,6 +9,9 @@ respective licenses and copyright notices.
 * Phosphor Icons, copyright (c) 2023 Phosphor Icons, MIT. See
   `assets/phosphor/LICENSE` and <https://github.com/phosphor-icons/core>.
   The GPUI Kit asset package also includes Lucide and Feather notices below.
+* The tray menu recognizes territory names adapted from
+  [Unicode CLDR 48.1.0](https://github.com/unicode-org/cldr-json/tree/48.1.0/cldr-json/cldr-localenames-full/main),
+  Copyright © 2015-2024 Unicode, Inc. See UNICODE LICENSE V3 below.
 * Portions of the subscription, profile enhancement, diagnostic and desktop
   code and compatibility fixtures adapt work by the
   [Clash Verge Rev contributors](https://github.com/clash-verge-rev/clash-verge-rev/tree/85eb3931b9783ece4be2d6a4e0773c7807d61f2c)

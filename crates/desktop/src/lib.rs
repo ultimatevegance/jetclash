@@ -69,6 +69,10 @@ pub struct State {
     pub tray_color: TrayColor,
     pub switch_failed: bool,
     pub running: bool,
+    /// Stable start time for the current core session, used by the tray clock.
+    pub core_started_at: Option<std::time::Instant>,
+    /// Localized recovery or uncertainty takes precedence over status and uptime.
+    pub core_warning: Option<&'static str>,
     /// A newer stable application release was found by an explicit or opted-in check.
     pub update_available: bool,
     /// A live adapter or uncertain core ownership must be resolved first.
@@ -263,15 +267,10 @@ impl Desktop {
         self.tray.update(state)
     }
 
-    /// Publish only the formatted rate (empty clears it), without walking
-    /// profiles or proxy groups. Use `update` for full snapshots, including
-    /// the current speed. Linux StatusNotifierItem has no menu-bar title.
+    /// Publish the formatted rate (empty clears it) in the macOS menu bar
+    /// or the Windows/Linux tooltip. Full snapshots also include the rate.
     pub fn update_speed(&mut self, speed: &str) -> Result<()> {
-        #[cfg(any(target_os = "macos", windows))]
-        self.tray.update_speed(speed)?;
-        #[cfg(target_os = "linux")]
-        let _ = speed;
-        Ok(())
+        self.tray.update_speed(speed)
     }
 
     pub fn poll(&mut self) -> Vec<Action> {

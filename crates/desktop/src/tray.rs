@@ -4,6 +4,9 @@ use anyhow::Result;
 use image::{ImageFormat, ImageReader, Limits, imageops::FilterType};
 use std::io::Cursor;
 
+#[cfg(any(target_os = "linux", test))]
+mod dbus_menu;
+mod layout;
 #[cfg(target_os = "macos")]
 mod macos_style;
 mod status;
@@ -125,8 +128,9 @@ pub const DEFAULT_TRAY_MENU: &[&str] = &[
     "dashboard",
     "separator",
     "outbound_modes",
-    "proxies",
     "profiles",
+    "separator",
+    "proxies",
     "separator",
     "system_proxy",
     "tun_mode",
@@ -174,6 +178,7 @@ fn opens_menu(event: &str) -> bool {
 enum Row {
     Item(String, Action, Option<bool>, bool),
     Branch(String, bool, Vec<Row>),
+    Note(layout::Note),
     Separator,
 }
 
@@ -196,8 +201,7 @@ const SEARCH_THRESHOLD: usize = 30;
 fn proxy_text(name: &str, latency: Option<&TrayLatency>) -> String {
     let name = display_name(name, if latency.is_some() { 72 } else { 96 });
     match latency {
-        Some(value) if cfg!(target_os = "macos") => format!("{name}  ·  {}", value.text),
-        Some(value) => format!("{}  ·  {name}", value.text),
+        Some(value) => format!("{name}  ·  {}", value.text),
         None => name,
     }
 }
@@ -209,13 +213,22 @@ fn display_name(name: &str, limit: usize) -> String {
     bounded_text(name, limit)
 }
 
-fn group_title(s: &State, group: &str, now: &str, choices: &[String]) -> String {
-    let mut title = display_name(group, 24);
+#[derive(Debug, PartialEq, Eq)]
+struct Selection<'a> {
+    path: String,
+    reading: Option<&'a TrayLatency>,
+}
+
+fn selection<'a>(
+    s: &'a State,
+    group: &str,
+    now: &str,
+    choices: &[String],
+) -> Option<Selection<'a>> {
     if !s.running || now.is_empty() || !choices.iter().any(|n| n == now) {
-        return title;
+        return None;
     }
-    title.push_str(" · ");
-    title.push_str(&display_name(now, 24));
+    let mut path = display_name(now, 24);
     // Follow only groups already exposed in this menu snapshot. On cycles,
     // missing selections or deep chains keep the immediate choice.
     let mut source = group;
@@ -227,8 +240,8 @@ fn group_title(s: &State, group: &str, now: &str, choices: &[String]) -> String 
         let Some((_, next, members)) = s.groups.iter().take(MAX_GROUPS).find(|g| g.0 == node)
         else {
             if node != now {
-                title.push_str(" → ");
-                title.push_str(&display_name(node, 24));
+                path.push_str(" → ");
+                path.push_str(&display_name(node, 24));
             }
             result = result.or_else(|| latency(s, source, node));
             break;
@@ -239,7 +252,20 @@ fn group_title(s: &State, group: &str, now: &str, choices: &[String]) -> String 
         source = node;
         node = next;
     }
-    if let Some(value) = result.filter(|v| v.measured) {
+    Some(Selection {
+        path,
+        reading: result,
+    })
+}
+
+fn group_title(s: &State, group: &str, now: &str, choices: &[String]) -> String {
+    let mut title = display_name(group, 24);
+    let Some(selected) = selection(s, group, now, choices) else {
+        return title;
+    };
+    title.push_str(" · ");
+    title.push_str(&selected.path);
+    if let Some(value) = selected.reading.filter(|v| v.measured) {
         title.push_str(" · ");
         title.push_str(&value.text);
     }
@@ -273,6 +299,9 @@ fn visible(s: &State, key: &str) -> bool {
 fn same_layout(a: &State, b: &State) -> bool {
     a.switch_failed == b.switch_failed
         && a.running == b.running
+        // An empty custom menu still displays the dashboard as its fallback.
+        && a.core_started_at == b.core_started_at
+        && a.core_warning == b.core_warning
         && (!visible(b, "check_updates") || a.update_available == b.update_available)
         && a.tun_unknown == b.tun_unknown
         && a.restart_blocked == b.restart_blocked
@@ -361,7 +390,7 @@ fn rows(s: &State) -> Vec<Row> {
                 options.insert(
                     0,
                     Row::Item(
-                        t("Test latency").into(),
+                        t(jetclash_i18n::msgid!("tray", "Test group latency")).into(),
                         TestGroup(group.clone(), s.test_generation),
                         None,
                         !s.test_busy,
@@ -680,17 +709,20 @@ mod native {
         {
             return false;
         }
-        !visible(b, "proxies")
-            || a.groups
-                .iter()
-                .zip(&b.groups)
-                .take(MAX_GROUPS)
-                .all(|(old, new)| {
-                    old.1 == new.1
-                        && (latency(a, &old.0, &old.1) == latency(b, &new.0, &new.1)
-                            || group_title(a, &old.0, &old.1, &old.2)
-                                == group_title(b, &new.0, &new.1, &new.2))
-                })
+        if !visible(b, "proxies") {
+            return true;
+        }
+        let readings_unchanged = a.latencies == b.latencies;
+        a.groups
+            .iter()
+            .zip(&b.groups)
+            .take(MAX_GROUPS)
+            .all(|(old, new)| {
+                old.1 == new.1
+                    && (readings_unchanged
+                        || selection(a, &old.0, &old.1, &old.2)
+                            == selection(b, &new.0, &new.1, &new.2))
+            })
     }
 
     pub(super) fn publish_speed(
@@ -727,19 +759,36 @@ mod native {
         state: &State,
         routes: &mut Routes,
         #[cfg(target_os = "macos")] parent_ns: *mut std::ffi::c_void,
+        #[cfg(windows)] header: &mut Option<(MenuItem, Option<u64>)>,
         append: &dyn Fn(&dyn IsMenuItem) -> tray_icon::menu::Result<()>,
     ) -> Result<()> {
-        for row in rows {
+        for row in layout::arrange(rows, state) {
             match row {
-                Row::Item(text, action, None, enabled) => {
-                    let item = MenuItem::new(label(&text), enabled, None);
+                Row::Note(note) => {
+                    let item = MenuItem::new(note.label(), false, None);
                     append(&item)?;
                     #[cfg(target_os = "macos")]
-                    if action == Action::CheckUpdates
-                        && let Some(title) = text.strip_suffix("  NEW")
-                        && let Some(ns) = macos_style::last_menu_item(parent_ns)
-                    {
-                        macos_style::style_update_item(&ns, title);
+                    if let Some(ns) = macos_style::last_menu_item(parent_ns) {
+                        note.apply(&ns);
+                    }
+                }
+                Row::Item(text, action, None, enabled) => {
+                    #[cfg(target_os = "macos")]
+                    let item = MenuItem::new(label(&text), enabled, None);
+                    #[cfg(windows)]
+                    let item = if layout::is_header(state, &action, &text) {
+                        let seconds = layout::elapsed(state).map(|d| d.as_secs());
+                        let item =
+                            MenuItem::new(layout::plain::header(state, seconds), enabled, None);
+                        *header = Some((item.clone(), seconds));
+                        item
+                    } else {
+                        MenuItem::new(label(&text), enabled, None)
+                    };
+                    append(&item)?;
+                    #[cfg(target_os = "macos")]
+                    if let Some(ns) = macos_style::last_menu_item(parent_ns) {
+                        macos_style::style_command(&ns, state, &action, &text);
                     }
                     if enabled {
                         routes.insert(
@@ -754,21 +803,15 @@ mod native {
                     }
                 }
                 Row::Item(text, action, Some(value), enabled) => {
-                    let item = CheckMenuItem::new(label(&text), enabled, value, None);
+                    #[cfg(target_os = "macos")]
+                    let title = label(&text);
+                    #[cfg(windows)]
+                    let title = layout::plain::check(&text, state, &action);
+                    let item = CheckMenuItem::new(title, enabled, value, None);
                     append(&item)?;
                     #[cfg(target_os = "macos")]
-                    let ns_item = if let Action::Select(group, name) = &action {
-                        let ns_item = macos_style::last_menu_item(parent_ns);
-                        if let Some(ns) = &ns_item {
-                            let lat = latency(state, group, name);
-                            macos_style::style_proxy_item(ns, &display_name(name, 72), lat);
-                        }
-                        ns_item
-                    } else {
-                        None
-                    };
-                    #[cfg(not(target_os = "macos"))]
-                    let _ = state;
+                    let ns_item = macos_style::last_menu_item(parent_ns)
+                        .filter(|ns| macos_style::style_check(ns, state, &action, value));
                     // Keep disabled checks in sync too (e.g. saved mode while stopped).
                     routes.insert(
                         item.id().clone(),
@@ -781,14 +824,21 @@ mod native {
                     );
                 }
                 Row::Branch(text, enabled, children) => {
-                    let menu = Submenu::new(label(&text), enabled);
+                    #[cfg(target_os = "macos")]
+                    let title = label(&text);
+                    #[cfg(windows)]
+                    let title = layout::plain::branch_label(&text, state, &children);
+                    let menu = Submenu::new(title, enabled);
                     #[cfg(target_os = "macos")]
                     let child_ns = {
                         // muda creates a separate NSMenu for each attachment.
                         // Retain the displayed one across recursion so styling
                         // and later route updates target the same native items.
                         append(&menu)?;
-                        macos_style::last_menu_item(parent_ns).and_then(|item| item.submenu())
+                        macos_style::last_menu_item(parent_ns).and_then(|item| {
+                            macos_style::style_branch(&item, state, &children);
+                            item.submenu()
+                        })
                     };
                     append_rows(
                         children,
@@ -798,6 +848,8 @@ mod native {
                         child_ns.as_ref().map_or(std::ptr::null_mut(), |ns| {
                             objc2::rc::Retained::as_ptr(ns).cast_mut().cast()
                         }),
+                        #[cfg(windows)]
+                        header,
                         &|item| menu.append(item),
                     )?;
                     #[cfg(windows)]
@@ -814,6 +866,8 @@ mod native {
         artwork: Artwork,
         menus: Menus<Menu>,
         last: Option<State>,
+        #[cfg(windows)]
+        header: Option<(MenuItem, Option<u64>)>,
     }
 
     impl Tray {
@@ -838,6 +892,8 @@ mod native {
                 artwork,
                 menus: Menus::new(),
                 last: None,
+                #[cfg(windows)]
+                header: None,
             };
             tray.update(&state)?;
             Ok(tray)
@@ -891,14 +947,13 @@ mod native {
                         {
                             let next = latency(state, group, name);
                             if latency(last, group, name) != next {
+                                #[cfg(windows)]
+                                item.set_text(layout::plain::node(state, name, next));
+                                #[cfg(target_os = "macos")]
                                 item.set_text(label(&proxy_text(name, next)));
                                 #[cfg(target_os = "macos")]
                                 if let Some(ns_item) = &route.ns_item {
-                                    macos_style::style_proxy_item(
-                                        ns_item,
-                                        &display_name(name, 72),
-                                        next,
-                                    );
+                                    macos_style::style_node(ns_item, state, name, next);
                                 }
                             }
                         }
@@ -907,6 +962,10 @@ mod native {
                             && next != *value
                         {
                             item.set_checked(next);
+                            #[cfg(target_os = "macos")]
+                            if let Some(ns) = &route.ns_item {
+                                macos_style::style_check(ns, state, &route.action, next);
+                            }
                             *value = next;
                         }
                     }
@@ -937,14 +996,22 @@ mod native {
             let mut routes = Routes::new();
             #[cfg(target_os = "macos")]
             let root_ns = menu.ns_menu();
+            #[cfg(windows)]
+            let mut header = None;
             append_rows(
                 rows(state),
                 state,
                 &mut routes,
                 #[cfg(target_os = "macos")]
                 root_ns,
+                #[cfg(windows)]
+                &mut header,
                 &|item| menu.append(item),
             )?;
+            #[cfg(windows)]
+            {
+                self.header = header;
+            }
             self.icon
                 .set_show_menu_on_left_click(opens_menu(&state.tray_event));
             if let Some(menu) = self
@@ -961,6 +1028,14 @@ mod native {
             let ids = MenuEvent::receiver().try_iter().map(|event| event.id);
             if let Some(menu) = self.menus.drain(ids, actions) {
                 self.icon.set_menu(Some(Box::new(menu)));
+            }
+            #[cfg(windows)]
+            if let (Some((item, last)), Some(state)) = (&mut self.header, &self.last) {
+                let seconds = layout::elapsed(state).map(|d| d.as_secs());
+                if seconds != *last {
+                    item.set_text(layout::plain::header(state, seconds));
+                    *last = seconds;
+                }
             }
             for event in TrayIconEvent::receiver().try_iter() {
                 if matches!(event, TrayIconEvent::Click {
@@ -1516,7 +1591,7 @@ mod tests {
             assert!(!group.contains("Timeout"));
             assert!(matches!(items.as_slice(), [
                 Row::Item(text, Action::Select(g, n), Some(true), true)
-            ] if group.starts_with(g) && n == &name && if cfg!(target_os="macos") { label(text).ends_with(value) } else { label(text).starts_with(value) }));
+            ] if group.starts_with(g) && n == &name && label(text).ends_with(value)));
         }
         s.latencies.remove("g:b");
         assert!(matches!(&rows(&s)[1], Row::Branch(_, _, items)
@@ -1867,6 +1942,24 @@ mod tests {
     }
 
     #[test]
+    fn default_menu_puts_mode_and_profile_above_proxy_groups() {
+        let s = State {
+            running: true,
+            active: "p".into(),
+            mode: "rule".into(),
+            profiles: vec![("p".into(), "Work".into())],
+            groups: vec![("G".into(), "A".into(), vec!["A".into()])],
+            tray_proxy_groups_display_mode: "inline".into(),
+            ..Default::default()
+        };
+        assert!(matches!(rows(&s).as_slice(), [
+            Row::Item(_, Action::Show, ..), Row::Separator,
+            Row::Branch(mode, ..), Row::Branch(profile, ..), Row::Separator,
+            Row::Branch(group, ..), Row::Separator, Row::Item(_, Action::ToggleSystem, ..), ..
+        ] if mode.ends_with("Rule") && profile.ends_with("Work") && group == "G · A"));
+    }
+
+    #[test]
     fn inline_modes_and_groups_follow_core_state() {
         let mut s = State {
             tray_menu: vec!["outbound_modes".into(), "proxies".into()],
@@ -1897,7 +1990,8 @@ mod tests {
             ..State::default()
         });
         assert!(matches!(&menu[2], Row::Branch(_, false, _)));
-        assert!(matches!(&menu[3], Row::Branch(_, false, _)));
+        assert!(matches!(&menu[3], Row::Branch(_, true, _)));
+        assert!(matches!(&menu[5], Row::Branch(_, false, _)));
         assert!(
             menu.iter()
                 .any(|row| matches!(row, Row::Item(_, Action::ToggleSystem, Some(true), true)))
@@ -1928,7 +2022,7 @@ mod tests {
         assert!(
             matches!(&modes[0], Row::Item(t, Action::Mode(m), Some(true), _) if t == "規則" && m == "rule")
         );
-        let Row::Branch(_, true, groups) = &menu[3] else {
+        let Row::Branch(_, true, groups) = &menu[5] else {
             panic!()
         };
         let Row::Branch(_, true, choices) = &groups[0] else {
@@ -1937,7 +2031,7 @@ mod tests {
         assert!(
             matches!(&choices[1], Row::Item(_, Action::Select(g, n), Some(true), _) if g == "a:b" && n == "x&y")
         );
-        let Row::Branch(_, true, profiles) = &menu[4] else {
+        let Row::Branch(_, true, profiles) = &menu[3] else {
             panic!()
         };
         assert!(

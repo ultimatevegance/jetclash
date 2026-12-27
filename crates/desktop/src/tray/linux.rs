@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! StatusNotifierItem runs on ksni's own executor. D-Bus callbacks only queue actions.
 use super::{
-    Action, Artwork, Result, Row, State, click, label, opens_menu, pixels, rows, same_layout,
+    Action, Artwork, Result, Row, State, click, dbus_menu, layout, opens_menu, pixels, same_layout,
     same_values,
 };
 use ksni::{
@@ -29,9 +29,21 @@ fn icon(mut data: Vec<u8>) -> Icon {
 #[derive(Clone)]
 struct Model {
     state: Arc<State>,
+    rows: Arc<[Row]>,
+    speed: String,
+    seconds: Option<u64>,
     icon: Icon,
     actions: Sender<Action>,
     online: Arc<AtomicBool>,
+}
+
+impl Model {
+    fn tick(&mut self) -> bool {
+        let seconds = layout::elapsed(&self.state).map(|d| d.as_secs());
+        let changed = self.seconds != seconds;
+        self.seconds = seconds;
+        changed
+    }
 }
 
 struct Item<const MENU: bool>(Model);
@@ -45,6 +57,13 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
     fn title(&self) -> String {
         "JetClash".into()
     }
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: self.title(),
+            description: self.0.speed.clone(),
+            ..Default::default()
+        }
+    }
     fn icon_pixmap(&self) -> Vec<Icon> {
         vec![self.0.icon.clone()]
     }
@@ -53,8 +72,12 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
             let _ = self.0.actions.send(action);
         }
     }
+    // Override ksni's opt-out so opening the root rereads the clock on demand.
+    fn menu_about_to_show(&mut self) {
+        self.0.tick();
+    }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        convert(rows(&self.0.state))
+        convert(&self.0.rows, &self.0)
     }
     fn watcher_online(&self) {
         self.0.online.store(true, Ordering::Release);
@@ -65,18 +88,31 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
     }
 }
 
-fn convert<const MENU: bool>(rows: Vec<Row>) -> Vec<MenuItem<Item<MENU>>> {
-    rows.into_iter()
+fn convert<const MENU: bool>(rows: &[Row], model: &Model) -> Vec<MenuItem<Item<MENU>>> {
+    rows.iter()
         .map(|row| match row {
             Row::Separator => MenuItem::Separator,
+            Row::Note(note) => StandardItem {
+                label: note.label(),
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
             Row::Branch(text, enabled, children) => SubMenu {
-                label: label(&text),
-                enabled,
-                submenu: convert(children),
+                label: text.clone(),
+                enabled: *enabled,
+                submenu: convert(children, model),
                 ..Default::default()
             }
             .into(),
             Row::Item(text, action, checked, enabled) => {
+                let title = if layout::is_header(&model.state, action, text) {
+                    layout::plain::header(&model.state, model.seconds)
+                } else {
+                    text.clone()
+                };
+                let action = action.clone();
+                let enabled = *enabled;
                 let activate = Box::new(move |item: &mut Item<MENU>| {
                     if enabled {
                         let _ = item.0.actions.send(action.clone());
@@ -84,15 +120,15 @@ fn convert<const MENU: bool>(rows: Vec<Row>) -> Vec<MenuItem<Item<MENU>>> {
                 });
                 match checked {
                     Some(checked) => CheckmarkItem {
-                        label: label(&text),
+                        label: title,
                         enabled,
-                        checked,
+                        checked: *checked,
                         activate,
                         ..Default::default()
                     }
                     .into(),
                     None => StandardItem {
-                        label: label(&text),
+                        label: title,
                         enabled,
                         activate,
                         ..Default::default()
@@ -104,8 +140,8 @@ fn convert<const MENU: bool>(rows: Vec<Row>) -> Vec<MenuItem<Item<MENU>>> {
         .collect()
 }
 
-// ksni exposes ItemIsMenu as an associated constant. Re-register only when
-// switching between native menu activation and a custom action.
+// Each registration has a unique D-Bus name, a fixed activation mode and
+// a stable mapping of menu IDs to actions.
 enum Service {
     Menu(Handle<Item<true>>),
     Action(Handle<Item<false>>),
@@ -114,6 +150,7 @@ enum Service {
 impl Service {
     fn start(model: &mut Model) -> Option<Self> {
         model.online = Arc::new(AtomicBool::new(true));
+        model.tick();
         if opens_menu(&model.state.tray_event) {
             Item::<true>(model.clone())
                 .assume_sni_available(true)
@@ -129,7 +166,8 @@ impl Service {
         }
     }
 
-    fn refresh(&self, model: &Model) {
+    fn refresh(&self, model: &mut Model) {
+        model.tick();
         match self {
             Self::Menu(h) => h.update(|i| i.0 = model.clone()),
             Self::Action(h) => h.update(|i| i.0 = model.clone()),
@@ -158,6 +196,9 @@ impl Tray {
         let (tx, actions) = mpsc::channel();
         let artwork = Artwork::new(&state, png, 48)?;
         let mut model = Model {
+            speed: state.speed.trim().into(),
+            seconds: None,
+            rows: dbus_menu::snapshot(&state),
             state: Arc::new(state),
             icon: icon(artwork.render(48)),
             actions: tx,
@@ -182,27 +223,47 @@ impl Tray {
             }
     }
 
+    pub(crate) fn update_speed(&mut self, speed: &str) -> Result<()> {
+        if let Some(service) = &self.service
+            && self.model.speed != speed.trim()
+        {
+            speed.trim().clone_into(&mut self.model.speed);
+            service.refresh(&mut self.model);
+        }
+        Ok(())
+    }
+
     pub(crate) fn update(&mut self, state: &State) -> Result<()> {
         let Some(service) = &self.service else {
             return Ok(());
         };
-        // SNI has no menu-bar speed title. Ignore rate-only ticks so large
-        // proxy menus aren't rebuilt and broadcast every second.
+        // Coalesce tooltip, icon and menu changes into a single ksni update.
         let changed = self.artwork.update(state, 48, |rgba, _| {
             self.model.icon = icon(rgba);
             Ok(())
         })?;
+        let speed_changed = self.model.speed != state.speed.trim();
+        if speed_changed {
+            state.speed.trim().clone_into(&mut self.model.speed);
+        }
         let old = &self.model.state;
         if !same_layout(old, state) || !same_values(old, state) {
             let menu = opens_menu(&state.tray_event);
+            let rows = dbus_menu::snapshot(state);
+            let reuse = menu == matches!(service, Service::Menu(_))
+                && dbus_menu::routes_match(&self.model.rows, &rows);
+            self.model.rows = rows;
             self.model.state = Arc::new(state.clone());
-            if menu != matches!(service, Service::Menu(_)) {
-                self.service = Service::start(&mut self.model);
+            if reuse {
+                service.refresh(&mut self.model);
             } else {
-                service.refresh(&self.model);
+                // Discard queued messages and any late callbacks from the
+                // retiring connection, including actions on removed nodes.
+                (self.model.actions, self.actions) = mpsc::channel();
+                self.service = Service::start(&mut self.model);
             }
-        } else if changed {
-            service.refresh(&self.model);
+        } else if changed || speed_changed {
+            service.refresh(&mut self.model);
         }
         Ok(())
     }
@@ -210,13 +271,20 @@ impl Tray {
     pub(crate) fn set_icon(&mut self, png: &[u8], _: bool) -> Result<()> {
         self.model.icon = icon(pixels(png, 48)?);
         if let Some(service) = &self.service {
-            service.refresh(&self.model);
+            service.refresh(&mut self.model);
         }
         Ok(())
     }
 
-    pub(crate) fn poll(&self, actions: &mut Vec<Action>) {
+    pub(crate) fn poll(&mut self, actions: &mut Vec<Action>) {
         actions.extend(self.actions.try_iter());
+        // Uptime is independent of whether the user shows transfer rates.
+        if let Some(service) = &self.service
+            && self.model.online.load(Ordering::Acquire)
+            && self.model.tick()
+        {
+            service.refresh(&mut self.model);
+        }
     }
 }
 
@@ -228,12 +296,16 @@ mod tests {
     #[test]
     fn callbacks_only_enqueue_actions() {
         let (actions, rx) = mpsc::channel();
+        let state = Arc::new(State {
+            tray_event: "tun_mode".into(),
+            tray_menu: vec!["system_proxy".into()],
+            ..State::default()
+        });
         let mut item = Item::<false>(Model {
-            state: Arc::new(State {
-                tray_event: "tun_mode".into(),
-                tray_menu: vec!["system_proxy".into()],
-                ..State::default()
-            }),
+            speed: "↓1 KB/s".into(),
+            seconds: None,
+            rows: dbus_menu::snapshot(&state),
+            state,
             icon: Icon {
                 width: 1,
                 height: 1,
@@ -242,6 +314,8 @@ mod tests {
             actions,
             online: Arc::default(),
         });
+        assert_eq!(item.tool_tip().title, "JetClash");
+        assert_eq!(item.tool_tip().description, "↓1 KB/s");
         item.activate(0, 0);
         Arc::make_mut(&mut item.0.state).tray_event = "disabled".into();
         item.activate(0, 0);

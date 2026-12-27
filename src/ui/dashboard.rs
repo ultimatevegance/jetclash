@@ -158,8 +158,20 @@ impl Dashboard {
     }
 }
 
+pub(super) fn core_warning(core: &CoreStatus) -> Option<&'static str> {
+    if core.recovery {
+        Some(t("Proxy recovery needed"))
+    } else if tun::unknown(core) {
+        Some(tun::unknown_label())
+    } else if core.control_unavailable {
+        Some(t("Cannot confirm core status"))
+    } else {
+        None
+    }
+}
+
 fn uptime(core: &CoreStatus, now: Instant) -> Option<u64> {
-    if !core.running || core.recovery || core.control_unavailable || tun::unknown(core) {
+    if !core.running || core_warning(core).is_some() {
         return None;
     }
     Some(now.checked_duration_since(core.started_at?)?.as_secs())
@@ -1015,18 +1027,15 @@ impl JetClash {
         self.home.displayed_uptime.set(elapsed);
         let cleanup = tun::unknown(core);
         let busy = !self.pending.is_empty();
-        let label = if core.recovery {
-            t("Proxy recovery needed")
-        } else if cleanup {
-            tun::unknown_label()
-        } else if core.control_unavailable {
-            t("Cannot confirm core status")
-        } else if running {
-            t("Core running")
-        } else {
-            t("Core stopped")
-        };
-        let color = if core.recovery || core.control_unavailable || cleanup {
+        let warning = core_warning(core);
+        let label = warning.unwrap_or_else(|| {
+            if running {
+                t("Core running")
+            } else {
+                t("Core stopped")
+            }
+        });
+        let color = if warning.is_some() {
             p.amber
         } else if running {
             p.green

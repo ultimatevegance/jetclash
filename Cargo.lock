@@ -4325,6 +4325,7 @@ version = "1.0.4"
 dependencies = [
  "anyhow",
  "auto-launch",
+ "cc",
  "global-hotkey",
  "image",
  "jetclash-i18n",
