@@ -46,25 +46,41 @@ pub(super) struct Status {
     pub(super) mode: ProxyMode,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ink {
+    Mono,
+    Status,
+    Tinted,
+    Original,
+}
+
 impl Status {
-    pub(super) const STOPPED: Self = Self {
-        routing: Routing::Stopped,
-        mode: ProxyMode::Rule,
-    };
-
-    /// On macOS, keep the stopped icon as a monochrome template so it adapts
-    /// to light/dark menu bars, and render full-color icons when running or
-    /// warning so proxy mode colors are visible at a glance.
-    pub(super) fn uses_template(self, macos: bool) -> bool {
-        macos && self.routing == Routing::Stopped
-    }
-
     // Work in 18 pt menu-bar coordinates. Use signed distances to keep the
     // edges antialiased over one physical pixel at each platform's resolution.
-    pub(super) fn render(self, base: &[u8], edge: u32, silhouette: bool) -> Vec<u8> {
+    pub(super) fn render(self, base: &[u8], edge: u32, ink: Ink) -> Vec<u8> {
+        let mut rgba = self.paint(base, edge, ink);
+        // AppKit supplies foreground contrast for templates. Other desktops
+        // have no template API, so outline black artwork for dark taskbars.
+        if ink == Ink::Mono && !cfg!(target_os = "macos") {
+            outline(&mut rgba, edge as usize);
+        }
+        rgba
+    }
+
+    fn paint(self, base: &[u8], edge: u32, ink: Ink) -> Vec<u8> {
         let mut rgba = base.to_vec();
-        let template = self.uses_template(silhouette);
-        if silhouette && !template {
+        let mono = ink == Ink::Mono;
+        let silhouette = matches!(ink, Ink::Mono | Ink::Tinted);
+        if matches!(ink, Ink::Mono | Ink::Status) {
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel[..3].fill(0);
+            }
+            // AppKit would recolor the marks on a template. Use a white
+            // keyline around the black glyph before compositing color.
+            if ink == Ink::Status {
+                outline(&mut rgba, edge as usize);
+            }
+        } else if ink == Ink::Tinted && self.routing != Routing::Stopped {
             let tint = match self.routing {
                 Routing::Warning => [255, 94, 87],
                 _ => self.mode.color(),
@@ -80,21 +96,29 @@ impl Status {
         let scale = edge as f32 / 18.;
         let coverage = |distance: f32| (0.5 - distance * scale).clamp(0., 1.);
 
-        // On non-silhouette platform icons (Windows/Linux app icon), add a
-        // crisp top-left mode dot while running so Rule / Global / Direct
-        // are distinct without obscuring the brand mark.
-        if !silhouette && !matches!(self.routing, Routing::Stopped | Routing::Warning) {
+        // Templates distinguish modes by shape; original artwork uses a color dot.
+        if ink != Ink::Tinted && !matches!(self.routing, Routing::Stopped | Routing::Warning) {
             let mode_color = self.mode.color();
             for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let x = ((i as u32 % edge) as f32 + 0.5) / scale - 3.8;
                 let y = ((i as u32 / edge) as f32 + 0.5) / scale - 3.8;
-                let outer = x.hypot(y) - 2.35;
+                let outer = match (mono, self.mode) {
+                    (true, ProxyMode::Global) => {
+                        (x.abs() + y.abs() - 2.9) * std::f32::consts::FRAC_1_SQRT_2
+                    }
+                    (true, ProxyMode::Direct) => y.abs().max(x.abs() - 1.6) - 0.9,
+                    _ => x.hypot(y) - 2.35,
+                };
                 let surround = coverage(outer - 0.75);
                 if surround == 0. {
                     continue;
                 }
                 let fill = coverage(outer);
                 let original = pixel[3] as f32 / 255. * (1. - surround);
+                if mono {
+                    pixel[3] = ((original + fill) * 255.).round() as u8;
+                    continue;
+                }
                 let alpha = original + surround;
                 for (channel, (ink, stroke)) in pixel[..3]
                     .iter_mut()
@@ -142,11 +166,10 @@ impl Status {
                 coverage(outer)
             };
             // On macOS silhouettes, carve clean negative space between the
-            // wing and the badge so there is no dark halo on transparent menu
-            // bars. On Windows/Linux, draw a navy keyline for light taskbars.
+            // artwork and the badge. Full-color artwork gets a navy keyline.
             let original = pixel[3] as f32 / 255. * (1. - surround);
             let alpha = original + if silhouette { fill } else { surround };
-            if !template && alpha > 0. {
+            if !mono && alpha > 0. {
                 let stroke_weight = if silhouette { 0. } else { surround - fill };
                 for (channel, (ink, stroke)) in pixel[..3]
                     .iter_mut()
@@ -162,6 +185,23 @@ impl Status {
             pixel[3] = (alpha * 255.).round() as u8;
         }
         rgba
+    }
+}
+
+fn outline(rgba: &mut [u8], edge: usize) {
+    let mask: Vec<_> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % edge, i / edge);
+        let mut alpha = mask[i];
+        for row in y.saturating_sub(1)..=(y + 1).min(edge - 1) {
+            for col in x.saturating_sub(1)..=(x + 1).min(edge - 1) {
+                alpha = alpha.max(mask[row * edge + col]);
+            }
+        }
+        if alpha > mask[i] {
+            pixel[..3].fill((255 * u16::from(alpha - mask[i]) / u16::from(alpha)) as u8);
+            pixel[3] = alpha;
+        }
     }
 }
 
@@ -202,7 +242,6 @@ mod tests {
             state.tun = tun;
             state.running = false;
             assert_eq!(Status::from(&state).routing, Routing::Stopped);
-            assert!(Status::from(&state).uses_template(true));
             state.running = true;
             state.speed.push('1');
             state.restart_blocked = !state.restart_blocked;
@@ -210,7 +249,6 @@ mod tests {
             let status = Status::from(&state);
             assert_eq!(status.routing, expected);
             assert_eq!(status.mode, ProxyMode::Global);
-            assert!(!status.uses_template(true));
         }
     }
 
@@ -249,7 +287,15 @@ mod tests {
                     routing: Routing::System,
                     mode,
                 };
-                assert!(rendered.insert(status.render(&base, edge, silhouette)));
+                assert!(rendered.insert(status.render(
+                    &base,
+                    edge,
+                    if silhouette {
+                        Ink::Tinted
+                    } else {
+                        Ink::Original
+                    }
+                )));
             }
         }
     }
@@ -287,7 +333,11 @@ mod tests {
                     routing,
                     mode: ProxyMode::Rule,
                 };
-                let rgba = status.render(&base, edge, silhouette);
+                let rgba = status.render(
+                    &base,
+                    edge,
+                    if silhouette { Ink::Mono } else { Ink::Original },
+                );
                 let image = image::RgbaImage::from_raw(edge, edge, rgba).unwrap();
                 let small =
                     image::imageops::resize(&image, 16, 16, image::imageops::FilterType::Triangle);

@@ -778,11 +778,8 @@ impl JetClash {
 
     pub(super) fn init_desktop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !driven() {
-            #[cfg(target_os = "macos")]
-            let icon = include_bytes!("../../assets/tray-template.png");
-            #[cfg(not(target_os = "macos"))]
-            let icon = include_bytes!("../../assets/tray.png");
-            match Desktop::new(icon) {
+            let p = &self.state.preferences;
+            match Desktop::with_style(p.tray_style, p.tray_color) {
                 Ok(tray) => self.desktop.handle = Some(tray),
                 Err(e) => self.notify(format!("{}: {e}", t("Tray unavailable")), true, cx),
             }
@@ -996,6 +993,8 @@ impl JetClash {
             tun_unknown: tun::unknown(&self.core),
             mode: self.state.network.mode.as_str().into(),
             tray_speed: p.tray_speed,
+            tray_style: p.tray_style,
+            tray_color: p.tray_color,
             language: i18n::language().into(),
             active: self.state.active.to_string(),
             profiles: self

@@ -9,7 +9,9 @@ use anyhow::{Context, Result, ensure};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use std::collections::BTreeMap;
 
+mod artwork;
 mod tray;
+pub use artwork::{TrayColor, TrayStyle};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -63,6 +65,8 @@ pub struct TrayLatency {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
+    pub tray_style: TrayStyle,
+    pub tray_color: TrayColor,
     pub switch_failed: bool,
     pub running: bool,
     /// A newer stable application release was found by an explicit or opted-in check.
@@ -221,10 +225,26 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Supply the monochrome wing template on macOS, the color icon elsewhere.
+    /// Supply the default monochrome template on macOS, the color icon elsewhere.
     pub fn new(icon_png: &[u8]) -> Result<Self> {
+        Self::start(State::default(), Some(icon_png))
+    }
+
+    /// Install the saved artwork before showing the native tray.
+    pub fn with_style(style: TrayStyle, color: TrayColor) -> Result<Self> {
+        Self::start(
+            State {
+                tray_style: style,
+                tray_color: color,
+                ..State::default()
+            },
+            None,
+        )
+    }
+
+    fn start(state: State, initial: Option<&[u8]>) -> Result<Self> {
         Ok(Self {
-            tray: tray::Tray::new(icon_png)?,
+            tray: tray::Tray::new(state, initial)?,
             manager: None,
             keys: Bindings::new(),
         })

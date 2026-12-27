@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="36" height="36" viewBox="0 0 36 36">
+  <title>JetClash · Paw</title>
+  <g fill="#000000">
+    <ellipse cx="12.6" cy="8" rx="4.1" ry="5.7" transform="rotate(-10 12.6 8)"/>
+    <ellipse cx="5" cy="16.4" rx="3.7" ry="5.1" transform="rotate(-27 5 16.4)"/>
+    <g transform="translate(36 0) scale(-1 1)">
+      <ellipse cx="12.6" cy="8" rx="4.1" ry="5.7" transform="rotate(-10 12.6 8)"/>
+      <ellipse cx="5" cy="16.4" rx="3.7" ry="5.1" transform="rotate(-27 5 16.4)"/>
+    </g>
+    <path d="M18 15.9Q21.4 15.9 23.6 19.3L28.7 25.2C32 29.7 27.7 34.7 22.9 33Q18 31 13.1 33C8.3 34.7 4 29.7 7.3 25.2L12.4 19.3Q14.6 15.9 18 15.9Z"/>
+  </g>
+</svg>

@@ -304,6 +304,8 @@ pub struct Preferences {
     pub close_on_switch: bool,
     pub auto_select_parent: bool,
     pub tray_speed: bool,
+    pub tray_style: jetclash_desktop::TrayStyle,
+    pub tray_color: jetclash_desktop::TrayColor,
     pub tray_menu: Vec<String>,
     pub tray_event: String,
     pub tray_inline_outbound_modes: bool,
@@ -383,6 +385,8 @@ impl Default for Preferences {
             close_on_switch: false,
             auto_select_parent: false,
             tray_speed: false,
+            tray_style: Default::default(),
+            tray_color: Default::default(),
             show_memory: true,
             show_graph: true,
             tray_menu: Vec::new(),
@@ -1126,6 +1130,52 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_style_and_color_survive_relaunch() -> Result<()> {
+        use jetclash_desktop::{TrayColor, TrayStyle};
+
+        let legacy: Preferences = serde_json::from_str(r#"{"tray_speed":true}"#)?;
+        assert!(legacy.tray_speed);
+        assert_eq!(legacy.tray_style, TrayStyle::FlyCat);
+        assert_eq!(legacy.tray_color, TrayColor::default());
+        let dir = tempfile::tempdir()?;
+        let (store, mut state) = Store::open(dir.path().into())?;
+        state.preferences.tray_style = TrayStyle::Paw;
+        state.preferences.tray_color = TrayColor::Mono;
+        store.save(&state)?;
+        drop(store);
+        let (store, mut restored) = Store::open(dir.path().into())?;
+        assert_eq!(restored.preferences.tray_style, TrayStyle::Paw);
+        assert_eq!(restored.preferences.tray_color, TrayColor::Mono);
+        assert!(
+            serde_json::to_value(&restored.preferences)?
+                .get("tray_custom")
+                .is_none()
+        );
+        restored.preferences.tray_style = TrayStyle::PaperPlane;
+        restored.preferences.tray_color = TrayColor::Status;
+        store.save(&restored)?;
+        drop(store);
+        let (_, last) = Store::open(dir.path().into())?;
+        assert_eq!(last.preferences.tray_style, TrayStyle::PaperPlane);
+        assert_eq!(last.preferences.tray_color, TrayColor::Status);
+        Ok(())
+    }
+
+    #[test]
+    fn tray_icon_rejects_unknown_settings() {
+        for invalid in [
+            r#"{"tray_style":"custom"}"#,
+            r#"{"tray_color":"custom"}"#,
+            r#"{"tray_style":"absent"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Preferences>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn opening_a_legacy_store_drops_consent_but_keeps_adapter_preferences() -> Result<()> {

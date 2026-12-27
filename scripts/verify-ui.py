@@ -10,6 +10,7 @@ the driver with the offline GitHub rule preview fixture.
 exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
 starting the core or any test servers. It never clicks Install or a release URL.
+--tray-icon-only checks built-in tray icons, colors, previews and persistence offline.
 """
 import argparse
 import base64
@@ -1468,6 +1469,82 @@ def app_update_only(language):
     print("Offline app update and public IP visibility passed.")
 
 
+def tray_icon_only(language, output):
+    styles = ("fly_cat", "purple_jet", "paper_plane", "paw")
+    colors = ("mono", "colored", "status")
+    translations = {} if language == "en" else json.loads(
+        (ROOT / f"crates/i18n/locales/{language}.json").read_text())
+    caption = " · ".join(translations.get(k, k) for k in ("Preview", "Rule", "System proxy"))
+
+    def desktop(app):
+        app.click("settings")
+        app.click("section-4")
+        app.wait_visible("tray-icon-preview")
+
+    def check(app, style, color):
+        assert app.element("tray-icon-preview")["label"] == caption
+        for name in styles:
+            key = "tray-style-" + name.replace("_", "-")
+            assert app.element(key)["selected"] == (style == name), key
+        for name in colors:
+            assert app.element("tray-color-" + name)["selected"] == (color == name), name
+        for key in ("tray-style-custom", "tray-icon-import", "tray-icon-remove"):
+            app.element(key, False)
+        deadline = time.monotonic() + 5
+        while True:
+            prefs = app.preferences()
+            saved = prefs.get("tray_style"), prefs.get("tray_color")
+            assert "tray_custom" not in prefs
+            if saved == (style, color):
+                return
+            assert time.monotonic() < deadline, (saved, style, color)
+            app.run("wait 100")
+
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        home = Path(temp)
+        local = dict(id=str(uuid.uuid4()), name="Offline", source=None, updated=0,
+                     yaml=(ROOT / "assets/local.yaml").read_text())
+        seed = dict(format=1, profiles=[local], active=local["id"],
+                    network=dict(allow_lan=False, tun=False, dns_enabled=False),
+                    preferences=dict(start_core=False, auto_restart=False, hotkeys_enabled=False,
+                                     check_app_on_launch=False, auto_check_update=False,
+                                     home_ip=False, home_sites=False, test_sites=[],
+                                     tray_style="fly_cat", tray_color="status"))
+        state = home / "state.json"
+        state.write_text(json.dumps(seed))
+        with Driver(home, language, output) as app:
+            desktop(app)
+            color = "status"
+            check(app, "fly_cat", color)
+            for style in ("purple_jet", "fly_cat", "paper_plane", "paw"):
+                app.click("tray-style-" + style.replace("_", "-"))
+                check(app, style, color)
+                for color in colors:
+                    app.click("tray-color-" + color)
+                    check(app, style, color)
+                if style == "paper_plane":
+                    app.shot("tray-paper-plane-status")
+            app.click("tray-color-colored")
+            check(app, "paw", "colored")
+
+        with Driver(home, language, output) as app:
+            desktop(app)
+            check(app, "paw", "colored")
+            app.shot("tray-paw-reopened")
+
+            app.run("resize 820 560")
+            app.click("tray-color-mono")
+            check(app, "paw", "mono")
+            app.click("tray-style-purple-jet")
+            check(app, "purple_jet", "mono")
+            app.shot("tray-purple-jet-narrow")
+
+        with Driver(home, language, output) as app:
+            desktop(app)
+            check(app, "purple_jet", "mono")
+    print(f"Offline tray icon checks passed. Screenshots: {output.relative_to(ROOT)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lang", choices="zh-CN en zh-TW ja ko de es ru id tr ar fa tt".split(), default="zh-CN")
@@ -1475,6 +1552,8 @@ def main():
     parser.add_argument("--themes", action="store_true", help="Exercise all nine presets")
     parser.add_argument("--narrow", action="store_true", help="Also inspect pages at 820x560")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--tray-icon-only", action="store_true",
+                       help="Only test offline tray icon choices, previews and persistence")
     modes.add_argument("--app-update-only", action="store_true",
                         help="Only exercise offline app updates and IP visibility across two launches")
     modes.add_argument("--traffic-only", action="store_true",
@@ -1500,6 +1579,9 @@ def main():
         if not output.is_relative_to((ROOT / "target").resolve()):
             parser.error("JETCLASH_UI_OUTPUT must be inside target/")
     output.mkdir(parents=True, exist_ok=True)
+    if args.tray_icon_only:
+        tray_icon_only(args.lang, output)
+        return
     with (tempfile.TemporaryDirectory(dir=output) as temp,
           http.server.ThreadingHTTPServer((LOCAL, 0), Profiles) as server,
           socketserver.ThreadingTCPServer((LOCAL, 0), Echo) as sink):

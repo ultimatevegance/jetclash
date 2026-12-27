@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! StatusNotifierItem runs on ksni's own executor. D-Bus callbacks only queue actions.
 use super::{
-    Action, Result, Row, State, Status, click, label, opens_menu, pixels, rows, same_layout,
+    Action, Artwork, Result, Row, State, click, label, opens_menu, pixels, rows, same_layout,
     same_values,
 };
 use ksni::{
@@ -147,26 +147,26 @@ impl Drop for Service {
 }
 
 pub(crate) struct Tray {
-    base: Vec<u8>,
+    artwork: Artwork,
     service: Option<Service>,
     model: Model,
     actions: Receiver<Action>,
 }
 
 impl Tray {
-    pub(crate) fn new(png: &[u8]) -> Result<Self> {
+    pub(crate) fn new(state: State, png: Option<&[u8]>) -> Result<Self> {
         let (tx, actions) = mpsc::channel();
-        let base = pixels(png, 48)?;
+        let artwork = Artwork::new(&state, png, 48)?;
         let mut model = Model {
-            state: Arc::default(),
-            icon: icon(Status::STOPPED.render(&base, 48, false)),
+            state: Arc::new(state),
+            icon: icon(artwork.render(48)),
             actions: tx,
             online: Arc::default(),
         };
         // Missing session bus is normal in headless sessions; keep hotkeys usable.
         let service = Service::start(&mut model);
         Ok(Self {
-            base,
+            artwork,
             service,
             model,
             actions,
@@ -188,19 +188,21 @@ impl Tray {
         };
         // SNI has no menu-bar speed title. Ignore rate-only ticks so large
         // proxy menus aren't rebuilt and broadcast every second.
+        let changed = self.artwork.update(state, 48, |rgba, _| {
+            self.model.icon = icon(rgba);
+            Ok(())
+        })?;
         let old = &self.model.state;
         if !same_layout(old, state) || !same_values(old, state) {
             let menu = opens_menu(&state.tray_event);
-            let status = Status::from(state);
-            if status != Status::from(old.as_ref()) {
-                self.model.icon = icon(status.render(&self.base, 48, false));
-            }
             self.model.state = Arc::new(state.clone());
             if menu != matches!(service, Service::Menu(_)) {
                 self.service = Service::start(&mut self.model);
             } else {
                 service.refresh(&self.model);
             }
+        } else if changed {
+            service.refresh(&self.model);
         }
         Ok(())
     }

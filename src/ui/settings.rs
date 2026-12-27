@@ -2,6 +2,7 @@ mod appearance;
 mod edit;
 mod forwarding;
 mod storage;
+mod tray_icon;
 pub(super) mod updates;
 
 use super::dialog::{Form, Label, Values};
@@ -16,6 +17,7 @@ pub(super) struct Settings {
     autostart: Option<bool>,
     checking_start: bool,
     cloud: bool,
+    tray_icon: tray_icon::Picker,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
@@ -119,6 +121,10 @@ impl JetClash {
             }
             if section == Section::Display && self.appearance_matches(&query) {
                 body = body.child(self.appearance_controls(width, p, cx));
+                found = true;
+            }
+            if section == Section::Desktop && tray_icon::matches(&query) {
+                body = body.child(self.tray_icon_controls(width, p, cx));
                 found = true;
             }
             let mut rows = Vec::new();
