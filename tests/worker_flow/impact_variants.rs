@@ -23,8 +23,17 @@ fn binding(source: &str, entry: &str) -> Result<Binding> {
 }
 
 fn request(w: &Session, feed: &Feed, host: &str) -> Result<(TcpStream, TcpStream)> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::net::SocketAddrV4;
+
     let authority = format!("{host}:{}", feed.0.local_addr()?.port());
-    let mut client = TcpStream::connect((HOST, w.core.mixed))?;
+    // Linux connect() may reuse a source port in TIME_WAIT for another
+    // destination. Mihomo looks up the process by source IP and port only.
+    // Reserve an unused loopback port before connecting, without SO_REUSEADDR.
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    socket.bind(&SocketAddrV4::new(HOST, 0).into())?;
+    socket.connect(&SocketAddrV4::new(HOST, w.core.mixed).into())?;
+    let mut client = TcpStream::from(socket);
     write!(
         client,
         "GET http://{authority}/feed?token={TOKEN} HTTP/1.1\r\nHost: {authority}\r\n\r\n"
@@ -192,6 +201,19 @@ fn process_name_requires_evidence_from_the_owned_socket() -> Result<()> {
         let result = impact(&mut w, Command::CheckImpact(applied, Arc::default()))?;
         let target = &result.baseline().targets[0];
         if observed {
+            let current = w.api().connections()?.items;
+            assert_eq!(current.len(), 2);
+            let fresh = current
+                .iter()
+                .find(|row| row.id != live[0].id)
+                .context("missing fresh connection after reload")?;
+            ensure!(
+                fresh.process == name && fresh.process_path == live[0].process_path,
+                "fresh socket owner mismatch: name_present={}, path_present={}, rule={}",
+                !fresh.process.is_empty(),
+                !fresh.process_path.is_empty(),
+                fresh.rule,
+            );
             assert_eq!(target.process(), Some(name));
             let (old, new) = changed(&result, Membership::Added)?;
             assert_eq!(old.rule, "ProcessName");
