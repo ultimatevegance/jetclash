@@ -18,7 +18,7 @@ build = run_path(str(Path(__file__).with_name("build-site.py")))
 SITE = build["SITE"]
 BASE = build["BASE"]
 LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
-SHOTS = "home profiles proxies connections impact".split()
+SHOTS = "home profiles proxies connections traffic impact".split()
 VERSION = build["VERSION"]
 DOWNLOAD = f'{build["REPO"]}/releases/download/{VERSION}/' if VERSION else None
 RELEASE = run_path(str(Path(__file__).with_name("release-assets.py")))
@@ -141,7 +141,7 @@ def static():
                 assert int.from_bytes(image[26:28], "little") == 2384, path
                 assert int.from_bytes(image[28:30], "little") == 1542, path
                 shots.add(path)
-    assert len(shots) == 20 and shots == set((SITE / "assets/shots").iterdir())
+    assert len(shots) == 4 * len(SHOTS) and shots == set((SITE / "assets/shots").iterdir())
     assert len({path.read_bytes() for path in shots}) == len(shots)
     for file in SITE.rglob("*"):
         assert not file.is_symlink() and (file.is_dir() or file.stat().st_size), file
@@ -222,8 +222,12 @@ def browser(screens, axe):
                         errors.append((lang, width, issue["id"], issue["nodes"][0]["failureSummary"]))
             for view in SHOTS:
                 page.click(f'[data-shot="{view}"]')
-                page.wait_for_function("s => document.querySelector('.frame img').currentSrc.endsWith(s)",
-                                       arg=f"{view}-dark-{shot}.webp")
+                page.wait_for_function("""suffix => {
+                  const img = document.querySelector('.frame img');
+                  const tab = document.querySelector('[data-shot][aria-pressed="true"]');
+                  return img.currentSrc.endsWith(suffix) && img.complete && img.naturalWidth &&
+                    tab.dataset.caption && document.querySelector('.shot-caption').textContent === tab.dataset.caption;
+                }""", arg=f"{view}-dark-{shot}.webp")
             page.click('[data-shot="home"]')
             page.click(".show-impact")
             assert page.evaluate("""document.activeElement.matches('[data-shot="impact"][aria-pressed="true"]')""")

@@ -100,6 +100,7 @@ GUIDANCE = {
 
 KEYS = """language theme system light dark features download help title intro mac other
 home profiles proxies connections impact zoom close
+traffic cap_traffic
 cap_home cap_profiles cap_proxies cap_connections cap_impact
 stack_platforms stack_locales features_heading features_intro
 f1_title f1_body f2_title f2_body f3_title f3_body f4_title f4_body f5_title f5_body f6_title f6_body

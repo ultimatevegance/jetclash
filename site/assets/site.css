@@ -140,7 +140,6 @@ footer { border-top: 1px solid var(--line); padding-block: 26px; color: var(--mu
 @media (max-width: 600px) {
   .switch { display: grid; grid-template-columns: 1fr 1fr; width: 100%; max-width: 380px; border-radius: 22px; margin-bottom: 16px }
   .switch button { padding-inline: 4px; font-size: 14px; min-height: 44px }
-  .switch button:last-child { grid-column: 1 / -1 }
   .actions { flex-direction: column; gap: 6px; margin-top: 22px }
   .frame svg { padding: 6px; width: 30px; height: 30px }
   .row span { display: block; margin: 0 }

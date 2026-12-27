@@ -3,7 +3,7 @@
 
 Place a trusted ui-driver build in target/site-capture/driver before running.
 Use --preview for a short layout check without publishing any assets.
---overview and --impact select just one page. All traffic ends at local fixtures.
+--overview, --traffic and --impact select just one page. All traffic ends at local fixtures.
 """
 import base64
 import contextlib
@@ -184,6 +184,11 @@ def stream(index, mixed, start, stop, table):
 def capture(app, page, theme, lang, preview):
     if page != "impact":
         app.click(page)
+    if page == "traffic":
+        app.click("usage-group-1")
+        app.click("chart-share")
+        for i in range(4):
+            assert ".test" in app.wait_visible(f"share-label-{i}")["label"]
     app.run("wait 350")
     app.dismiss()
     name = f"{page}-{theme}-{lang}"
@@ -240,7 +245,7 @@ def comparison(app, mixed, lang, theme, preview):
         capture(app, "impact", theme, lang, preview)
 
 
-def shoot(app, mixed, lang, preview, overview=False):
+def shoot(app, mixed, lang, preview, only=None):
     # Window restoration can override the driver's initial size on macOS.
     # Keep the published gallery at a single aspect ratio across languages.
     app.run("resize 1192 771")
@@ -268,15 +273,16 @@ def shoot(app, mixed, lang, preview, overview=False):
     with ThreadPoolExecutor(max_workers=len(HOSTS)) as pool:
         jobs = [pool.submit(stream, i, mixed, start, stop, table) for i in range(len(HOSTS))]
         try:
-            app.run("wait 3500" if preview else "wait 66500")
-            for theme in (["dark"] if preview and not overview else ["dark", "light"]):
+            warmup = 12000 if only == "traffic" else 66500
+            app.run(f"wait {3500 if preview else warmup}")
+            for theme in (["dark"] if preview and not only else ["dark", "light"]):
                 if theme == "light":
                     app.appearance()
                     app.click("appearance-light")
                     app.run("wait 450")
                 app.run("resize 1192 771")
                 app.run("wait 300")
-                for page in (("home",) if overview else ("home", "profiles", "proxies", "connections")):
+                for page in ((only,) if only else ("home", "profiles", "proxies", "connections", "traffic")):
                     if page == "proxies":
                         table.set()
                     capture(app, page, theme, lang, preview)
@@ -304,9 +310,10 @@ if __name__ == "__main__":
     with contextlib.ExitStack() as stack:
         plans = fixture(stack)
         preview = "--preview" in sys.argv
+        only = "home" if "--overview" in sys.argv else "traffic" if "--traffic" in sys.argv else None
         for lang in (["zh"] if "--zh-only" in sys.argv else ["en"] if ("--en-only" in sys.argv or preview) else ["en", "zh"]):
             modes = [] if "--impact" in sys.argv else [None]
-            if "--overview" not in sys.argv and "--no-impact" not in sys.argv:
+            if not only and "--no-impact" not in sys.argv:
                 modes.extend(["dark"] if preview else ["dark", "light"])
             for theme in modes:
                 home = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=WORK)))
@@ -315,4 +322,4 @@ if __name__ == "__main__":
                     if theme:
                         comparison(app, mixed, lang, theme, preview)
                     else:
-                        shoot(app, mixed, lang, preview, "--overview" in sys.argv)
+                        shoot(app, mixed, lang, preview, only)
