@@ -4,7 +4,7 @@
 
 // Keep AppKit's own menu cells, highlight tracking, check states and key events.
 // Only the attributed titles occupy these widths; AppKit adds the gutters.
-static const CGFloat mainWidth = 322, nodeWidth = 272;
+static const CGFloat mainWidth = 280, nodeWidth = 220;
 
 static NSAttributedString *text(NSString *value, NSFont *font, NSColor *color) {
     NSDictionary *attrs = color ? @{NSFontAttributeName: font, NSForegroundColorAttributeName: color}
@@ -79,9 +79,20 @@ void jc_menu_group(NSMenuItem *item, NSString *name, NSString *selection, NSStri
 void jc_menu_note(NSMenuItem *item, NSString *value, bool footer) {
     NSFont *font = [NSFont systemFontOfSize:footer ? 11.5 : 12 weight:footer ? NSFontWeightRegular : NSFontWeightSemibold];
     NSAttributedString *full = text(value, font, NSColor.labelColor);
-    item.attributedTitle = fit(full, footer ? 420 : nodeWidth);
+    NSAttributedString *line = fit(full, nodeWidth);
+    // Keep paths on one line. A translated hint can wrap at a word boundary
+    // instead of stretching the whole submenu.
+    if (footer && line != full) {
+        NSUInteger split = [full lineBreakBeforeIndex:line.length withinRange:NSMakeRange(0, full.length)];
+        if (split > 0 && split < full.length) {
+            NSMutableAttributedString *wrapped = [full mutableCopy];
+            [wrapped insertAttributedString:text(@"\n", font, nil) atIndex:split];
+            line = wrapped;
+        }
+    }
+    item.attributedTitle = line;
     item.accessibilityLabel = value;
-    if (item.attributedTitle.length < full.length) item.toolTip = value;
+    if (line != full && line.length <= full.length) item.toolTip = value;
 }
 
 void jc_menu_test(NSMenuItem *item, NSString *name) {

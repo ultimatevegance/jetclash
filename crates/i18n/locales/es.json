@@ -1409,7 +1409,7 @@
   "tray::Profiles": "Perfiles",
   "tray::Regions": "Regiones",
   "tray::Selection · Latency": "Selección actual · Latencia",
-  "tray::Show speed in menu bar": "Mostrar velocidad en la barra de menús",
+  "tray::Show speed in menu bar": "Velocidad en la barra",
   "tray::Test group latency": "Medir latencia del grupo",
   "tray::Tests only update readings. Your selection stays the same.": "Las pruebas solo actualizan las mediciones. Tu selección se mantiene.",
   "tray::Untested": "Sin probar",

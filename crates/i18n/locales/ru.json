@@ -1409,7 +1409,7 @@
   "tray::Profiles": "Профили",
   "tray::Regions": "Регионы",
   "tray::Selection · Latency": "Текущий выбор · Задержка",
-  "tray::Show speed in menu bar": "Показывать скорость в строке меню",
+  "tray::Show speed in menu bar": "Скорость в строке меню",
   "tray::Test group latency": "Измерить задержку группы",
   "tray::Tests only update readings. Your selection stays the same.": "Проверка обновляет только показания. Выбранный узел не меняется.",
   "tray::Untested": "Не проверено",
