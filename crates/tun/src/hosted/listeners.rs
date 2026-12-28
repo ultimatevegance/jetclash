@@ -50,6 +50,7 @@ impl Endpoint {
 
 /// The proxy and DNS ports are fixed for a lease. VLESS gateway ports can
 /// rotate on reload and are checked as part of that same transaction.
+#[derive(Clone)]
 pub struct Listeners(Vec<Endpoint>);
 
 impl Listeners {

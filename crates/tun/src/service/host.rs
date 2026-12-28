@@ -626,15 +626,16 @@ impl Child {
         ch.reset(RESPONSE);
         ch.respond(Reply::Started { id: state.id, pid })?;
         lease(ch, LEASE, PREPARE, |op, _ch| {
-            #[cfg(windows)]
-            let commit = Commit::new(_ch);
-            ensure!(state.attached() && self.process.running()?, INVALID);
             let active = state.active.get();
             if op == Operation::Commit {
+                #[cfg(windows)]
+                let commit = Commit::new(_ch);
+                ensure!(self.process.running()?, INVALID);
                 ensure!(active.is_none() && !self.attempted, INVALID);
                 let listeners = state.changes.listeners.try_lock().ok().context(INVALID)?;
                 #[cfg(target_os = "macos")]
                 {
+                    ensure!(state.attached(), INVALID);
                     state.api.check(&state.policy, false)?;
                     self.audit.before()?;
                     ensure!(state.attached() && listeners.owned_by(pid), INVALID);
@@ -642,15 +643,11 @@ impl Child {
                     self.attempted = true;
                     state.api.toggle(&state.policy, true)?;
                     self.audit.confirm(pid)?;
+                    ensure!(state.attached() && listeners.owned_by(pid), INVALID);
                 }
                 #[cfg(windows)]
                 let guard = self.commit_windows(commit, &listeners)?;
-                ensure!(
-                    state.attached() && self.process.running()? && listeners.owned_by(pid),
-                    INVALID
-                );
-                #[cfg(windows)]
-                commit.remaining()?;
+                ensure!(self.process.running()?, INVALID);
                 state
                     .active
                     .set(Active {
@@ -661,6 +658,7 @@ impl Child {
                     .ok()
                     .context(INVALID)?;
             } else {
+                ensure!(state.attached() && self.process.running()?, INVALID);
                 state.changes.check(|listeners| {
                     state.api.check(&state.policy, active.is_some())?;
                     ensure!(listeners.owned_by(pid), INVALID);
@@ -685,15 +683,22 @@ impl Child {
         let pid = state.pid;
         let bin = self.work.bin.clone();
         let guard = commit.run(move || {
+            ensure!(state.attached(), INVALID);
             state.api.check(&state.policy, false)?;
             platform::Guard::prepare(&bin, &state.policy)
         })?;
         let state = &self.state;
         guard.record(&self.work, &state.policy)?;
+        // Keep the listener lock on the lease thread. A blocked IP Helper
+        // snapshot must not prevent stop from taking the lock for cleanup.
+        let listeners = listeners.clone();
+        let running = state.clone();
         let audit = self.audit.clone();
-        commit.run(move || audit.before())?;
-        ensure!(state.attached() && listeners.owned_by(pid), INVALID);
-        commit.remaining()?;
+        let listeners = commit.run(move || {
+            audit.before()?;
+            ensure!(running.attached() && listeners.owned_by(pid), INVALID);
+            Ok(listeners)
+        })?;
         self.work.arm(&state.policy)?;
         self.attempted = true;
 
@@ -712,7 +717,12 @@ impl Child {
         })?;
         let guard = guard.capture(&self.work, &self.audit, pid, commit)?;
         let audit = self.audit.clone();
-        commit.run(move || audit.verify(pid))?;
+        let running = state.clone();
+        commit.run(move || {
+            audit.verify(pid)?;
+            ensure!(running.attached() && listeners.owned_by(pid), INVALID);
+            Ok(())
+        })?;
         Ok(guard)
     }
 
