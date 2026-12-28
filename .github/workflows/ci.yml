@@ -265,7 +265,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: macos-15
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
@@ -273,7 +273,6 @@ jobs:
     timeout-minutes: 150
     env:
       NATIVE_TARGET: ${{ matrix.target }}
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       # No caches or native build artifacts are restored on signing runners.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
