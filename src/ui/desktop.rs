@@ -1178,7 +1178,7 @@ impl JetClash {
         }
     }
     fn can_restart(&self) -> bool {
-        !self.modal() && !self.app_transfer.active() && self.safe_to_stop()
+        !self.modal() && !self.app_transfer.blocks_restart() && self.safe_to_stop()
     }
     pub(super) fn can_install_update(&self, w: &Window) -> bool {
         matches!(self.desktop.restart, Restart::Idle)

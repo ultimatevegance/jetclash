@@ -126,6 +126,13 @@ impl Transfer {
         !matches!(self.phase, Phase::Idle | Phase::Failed(_))
     }
 
+    pub(super) fn blocks_restart(&self) -> bool {
+        !matches!(
+            self.phase,
+            Phase::Idle | Phase::Manual(_) | Phase::Failed(_)
+        )
+    }
+
     pub(super) fn stopping(&self) -> bool {
         self.handoff.is_some()
     }
@@ -574,7 +581,9 @@ impl JetClash {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Command, CoreStatus, Failure, Handoff, Phase, Progress, Transfer, report};
+    use super::{
+        Arc, Command, CoreStatus, Failure, Handoff, PathBuf, Phase, Progress, Transfer, report,
+    };
 
     fn handoff(running: bool, system: bool) -> Handoff {
         Handoff {
@@ -682,7 +691,22 @@ mod tests {
         t.complete(&writer, Phase::Failed(Failure::Verification));
         assert!(!t.dismissed);
         assert!(!t.active());
+        assert!(!t.blocks_restart());
         assert!(!t.stopping());
         assert!(!report(&writer, 4, 4));
+    }
+
+    #[test]
+    fn manual_zip_stays_active_in_about_without_blocking_app_restart() {
+        let mut t = Transfer::default();
+        assert!(!t.blocks_restart());
+        let writer = t.begin();
+        assert!(t.blocks_restart());
+        t.complete(
+            &writer,
+            Phase::Manual(PathBuf::from("JetClash-v1.0.4-windows-x86_64.zip")),
+        );
+        assert!(t.active());
+        assert!(!t.blocks_restart());
     }
 }

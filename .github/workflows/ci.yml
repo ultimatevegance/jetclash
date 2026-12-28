@@ -285,6 +285,7 @@ jobs:
         with:
           python-version: '3.12'
           architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - uses: ./.github/actions/desktop-tools
       - name: Check the approved tag, native tools and engine before accessing credentials
         run: |
           python -I scripts/release-assets.py check
