@@ -315,45 +315,9 @@ pub(super) fn exchange(installed: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-pub(super) fn exchange(installed: &Path, staged: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
-    // MoveFileW never replaces a destination. Allow a short grace period for
-    // the exiting Windows process or an antivirus scanner to release a handle.
-    fn move_dir(from: &Path, to: &Path) -> Result<()> {
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        let (from, to) = (wide(from), wide(to));
-        let start = Instant::now();
-        loop {
-            // SAFETY: both paths are live, NUL-terminated wide strings.
-            if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
-                return Ok(());
-            }
-            let err = io::Error::last_os_error();
-            if !matches!(err.raw_os_error(), Some(5 | 32 | 33))
-                || start.elapsed() > Duration::from_secs(5)
-            {
-                return Err(err.into());
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-    let backup = staged.with_file_name("previous");
-    move_dir(installed, &backup)?;
-    if let Err(e) = move_dir(staged, installed) {
-        move_dir(&backup, installed)?;
-        return Err(e);
-    }
-    if let Err(e) = move_dir(&backup, staged) {
-        move_dir(installed, staged)?;
-        move_dir(&backup, installed)?;
-        return Err(e);
-    }
-    Ok(())
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+// Windows cannot swap two nonempty directories atomically. Never move
+// the running installation aside, even if a helper is invoked directly.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn exchange(_: &Path, _: &Path) -> Result<()> {
     anyhow::bail!("Unsupported platform")
 }

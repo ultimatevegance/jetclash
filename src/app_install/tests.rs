@@ -134,6 +134,7 @@ fn rejects_mixed_portable_and_overlapping_layouts() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn start_failure_rolls_back_and_only_restarts_original() -> Result<()> {
     let (_temp, old, stage, lock) = fixture()?;
@@ -150,6 +151,7 @@ fn start_failure_rolls_back_and_only_restarts_original() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn success_preserves_the_data_directory_and_removes_backup() -> Result<()> {
     let (_temp, old, stage, lock) = fixture()?;
@@ -183,6 +185,7 @@ fn a_replaced_lock_does_not_authorize_an_exchange() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn rollback_never_overwrites_an_intervening_change() -> Result<()> {
     let (_temp, old, stage, lock) = fixture()?;
@@ -221,6 +224,7 @@ fn changed_stage_is_never_installed_or_recursively_removed() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn inconclusive_launch_preserves_both_packages() -> Result<()> {
     let (_temp, old, stage, lock) = fixture()?;
@@ -373,5 +377,34 @@ fn symlink_and_hard_link_cannot_substitute_for_a_file() -> Result<()> {
     fs::hard_link(&state, &exe)?;
     assert!(Install::inspect(&exe, &old.root, false).is_err());
     assert_eq!(fs::read(state)?, b"personal");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_cannot_move_the_installed_tree() -> Result<()> {
+    let (_temp, old, stage, _lock) = fixture()?;
+    assert!(platform::exchange(&old.path, &stage.path).is_err());
+    assert_eq!(Tree::read(&old.path, true)?, old.tree);
+    stage.verify(&stage.tree)
+}
+
+#[test]
+fn manual_download_never_replaces_an_existing_file_or_publishes_a_cancelled_zip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let name = "JetClash-v1.0.5-windows-x86_64";
+    let save = |bytes: &[u8]| save_zip(dir.path(), name, bytes, || false);
+    let old = save(b"existing")?;
+    assert_eq!(old, dir.path().join(format!("{name}.zip")));
+    let next = save(b"verified")?;
+    assert_eq!(fs::read(old)?, b"existing");
+    assert_eq!(fs::read(next)?, b"verified");
+    let cancelled = std::cell::Cell::new(false);
+    assert!(
+        save_zip(dir.path(), "cancelled", b"partial", || cancelled
+            .replace(true))
+        .is_err()
+    );
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
     Ok(())
 }

@@ -53,6 +53,7 @@ enum Phase {
     Idle,
     Downloading(Arc<Mutex<Progress>>),
     Ready(Prepared),
+    Manual(PathBuf),
     Failed(Failure),
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
     PreviewReady,
@@ -62,6 +63,7 @@ enum Phase {
 enum Failure {
     Network,
     Verification,
+    Save,
     Install,
 }
 
@@ -70,6 +72,9 @@ impl Failure {
         match self {
             Self::Network => t("Download failed. Check your connection and try again."),
             Self::Verification => t("Couldn’t verify this update. Check for updates again."),
+            Self::Save => {
+                t("Couldn’t save the ZIP. Check your Downloads folder or use the release page.")
+            }
             Self::Install => {
                 t("Couldn’t install the update. Try again or download it from the release page.")
             }
@@ -181,10 +186,28 @@ fn prepare(offer: app::Offer, proxy: Option<String>, root: PathBuf, writer: &Wri
         Err(DownloadError::Network) => Phase::Failed(Failure::Network),
         Err(DownloadError::Invalid) => Phase::Failed(Failure::Verification),
         Ok(_) if writer.strong_count() == 0 => Phase::Idle,
+        Ok(update) if cfg!(windows) => {
+            match app_install::save_download(update, || writer.strong_count() == 0) {
+                Ok(path) => Phase::Manual(path),
+                Err(_) => Phase::Failed(Failure::Save),
+            }
+        }
         Ok(update) => match app_install::prepare(update, &root) {
             Ok(prepared) => Phase::Ready(prepared),
             Err(_) => Phase::Failed(Failure::Install),
         },
+    }
+}
+
+pub(super) fn manual_update_note() -> &'static str {
+    t("On Windows, JetClash verifies the ZIP and saves it to Downloads for manual installation.")
+}
+
+fn ready_label() -> &'static str {
+    if cfg!(windows) {
+        t("ZIP verified. Turn off TUN and quit JetClash before installing manually.")
+    } else {
+        t("Ready to install")
     }
 }
 
@@ -293,7 +316,21 @@ impl JetClash {
         true
     }
 
-    fn install_button(&self, p: Palette, cx: &Context<Self>) -> Button {
+    fn update_action(&self, p: Palette, cx: &Context<Self>) -> Button {
+        if cfg!(windows) {
+            return action(
+                "show-app-zip",
+                t("Show in folder"),
+                Some(Icon::External),
+                true,
+                p,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Phase::Manual(path) = &this.app_transfer.phase {
+                    cx.reveal_path(path);
+                }
+            }));
+        }
         action(
             "install-app",
             t("Install and restart"),
@@ -359,6 +396,9 @@ impl JetClash {
             Phase::Idle | Phase::Failed(_) => {
                 let retry = matches!(transfer.phase, Phase::Failed(_));
                 panel
+                    .when(cfg!(windows), |s| {
+                        s.child(details(manual_update_note(), p.dim))
+                    })
                     .when(retry, |s| {
                         if let Phase::Failed(reason) = transfer.phase {
                             s.child(details(reason.message(), p.red))
@@ -386,17 +426,20 @@ impl JetClash {
             _ => panel.child(
                 controls
                     .child(icon(Icon::CheckCircle, 18., p.green))
-                    .child(details(t("Ready to install"), p.ink))
+                    .child(details(ready_label(), p.ink))
                     .child(spacer())
                     .child(
-                        tool("discard-app", t("Discard download"), Icon::Trash, p).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.app_transfer.discard();
-                                cx.notify();
-                            }),
-                        ),
+                        if cfg!(windows) {
+                            tool("discard-app", t("Dismiss"), Icon::X, p)
+                        } else {
+                            tool("discard-app", t("Discard download"), Icon::Trash, p)
+                        }
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app_transfer.discard();
+                            cx.notify();
+                        })),
                     )
-                    .child(self.install_button(p, cx)),
+                    .child(self.update_action(p, cx)),
             ),
         }
     }
@@ -411,7 +454,7 @@ impl JetClash {
             Phase::Idle => return None,
             Phase::Downloading(_) => (Icon::Download, p.blue, transfer.progress.label()),
             Phase::Failed(reason) => (Icon::Warning, p.red, reason.message()),
-            _ => (Icon::CheckCircle, p.green, t("Ready to install")),
+            _ => (Icon::CheckCircle, p.green, ready_label()),
         };
         let label = format!("JetClash {version} · {label}");
         let body = col()
@@ -446,7 +489,7 @@ impl JetClash {
                 link("show-app-error", t("View release"), p)
                     .on_click(cx.listener(|this, _, w, cx| this.about(w, cx))),
             ),
-            _ => card.child(body).child(self.install_button(p, cx)),
+            _ => card.child(body).child(self.update_action(p, cx)),
         };
         Some(card.child(
             tool("dismiss-app", t("Dismiss"), Icon::X, p).on_click(cx.listener(

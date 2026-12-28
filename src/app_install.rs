@@ -26,7 +26,44 @@ const READY: &[u8; 8] = b"JCREADY1";
 const COMMIT: &[u8; 8] = b"JCAPPLY1";
 
 pub(crate) fn supported(root: &Path) -> bool {
+    if cfg!(windows) {
+        return downloads().is_some();
+    }
     env::current_exe().is_ok_and(|exe| Install::inspect(&exe, root, false).is_ok())
+}
+
+fn downloads() -> Option<PathBuf> {
+    Some(directories::UserDirs::new()?.download_dir()?.to_owned())
+}
+
+pub(crate) fn save_download(
+    update: VerifiedUpdate,
+    cancelled: impl Fn() -> bool,
+) -> Result<PathBuf> {
+    let dir = downloads().context("Missing Downloads folder")?;
+    // The verifier accepts only canonical numeric release tags.
+    let name = format!("JetClash-{}-windows-x86_64", update.tag());
+    save_zip(&dir, &name, update.archive(), cancelled)
+}
+
+fn save_zip(dir: &Path, name: &str, bytes: &[u8], cancelled: impl Fn() -> bool) -> Result<PathBuf> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    for chunk in bytes.chunks(1 << 20) {
+        ensure!(!cancelled(), "Download cancelled");
+        file.write_all(chunk)?;
+    }
+    file.as_file().sync_all()?;
+    ensure!(!cancelled(), "Download cancelled");
+    let path = dir.join(format!("{name}.zip"));
+    match file.persist_noclobber(&path) {
+        Ok(_) => Ok(path),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            let path = dir.join(format!("{name}-{}.zip", uuid::Uuid::new_v4().simple()));
+            e.file.persist_noclobber(&path)?;
+            Ok(path)
+        }
+        Err(e) => Err(e.error.into()),
+    }
 }
 
 pub(crate) struct Prepared {
@@ -110,6 +147,10 @@ fn private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn prepare(update: VerifiedUpdate, root: &Path) -> Result<Prepared> {
+    ensure!(
+        !cfg!(windows),
+        "Windows updates require manual installation"
+    );
     let exe = env::current_exe()?;
     let installed = Install::inspect(&exe, root, true)?;
     ensure!(installed.root == Store::location()?.canonicalize()?);
@@ -230,6 +271,10 @@ pub(crate) fn dispatch() -> Result<bool> {
     if !args.next().is_some_and(|arg| arg == SWITCH) {
         return Ok(false);
     }
+    ensure!(
+        !cfg!(windows),
+        "Windows updates require manual installation"
+    );
     ensure!(args.next().is_none(), "Unexpected update argument");
     let exe = platform::caller()?;
     let installed = Install::inspect(&exe, &Store::location()?, true)?;

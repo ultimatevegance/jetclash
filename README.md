@@ -16,7 +16,7 @@ Download JetClash for **macOS (Apple Silicon & Intel)**, **Windows x64**, and **
 
 Click the JetClash logo at the bottom of the sidebar to check for updates. Startup checks are opt-in. A red **NEW** appears next to the version when an update is available. On supported installations, choose **Download update** to see the package size and progress. You can cancel or choose **Download in background** and follow the in-app notification.
 
-JetClash verifies the signed manifest, package digest and ZIP contents before offering **Install and restart**. Turn off TUN and finish pending tasks first. Installation always requires your confirmation. If JetClash directs you to the release page, follow the manual steps above.
+JetClash verifies the signed manifest, package digest and ZIP contents. On Windows, choose **Show in folder** to locate the ZIP in Downloads, then quit JetClash and install it manually. Supported macOS and Linux installations offer **Install and restart**. Turn off TUN and finish pending tasks first. Installation always requires your confirmation. If JetClash directs you to the release page, follow the manual steps above.
 
 Developers can also [build from source](#build-from-source) with the pinned stable Mihomo core and GeoData. Keep TUN off in unsigned development builds.
 

@@ -1445,23 +1445,26 @@ def preview_transfer(app, tr, check_action):
     app.wait_visible("dismiss-app")
     app.click("dismiss-app")
     app.shot("dismissed")
-    for key in ("show-app-download", "download-progress", "cancel-app", "dismiss-app", "install-app"):
+    manual = sys.platform == "win32"
+    action = "show-app-zip" if manual else "install-app"
+    for key in ("show-app-download", "download-progress", "cancel-app", "dismiss-app", action):
         app.element(key, False)
     # Completion must bring back the notice without another download request.
-    install = app.wait_visible("install-app", timeout=16)
-    check_action(install, "Install and restart")
+    install = app.wait_visible(action, timeout=16)
+    check_action(install, "Show in folder" if manual else "Install and restart")
+    app.element("install-app" if manual else "show-app-zip", False)
     app.element("dismiss-app")
     app.element("app-update-status", False)
     app.shot("ready-notice")
     app.click("dismiss-app")
     app.click("about-app")
-    app.wait_visible("install-app")
+    app.wait_visible(action)
     app.element("download-app", False)
     app.shot("ready-dialog")
-    check_action(app.wait_visible("discard-app"), "Discard download")
+    check_action(app.wait_visible("discard-app"), "Dismiss" if manual else "Discard download")
     app.click("discard-app")
     app.wait_visible("download-app")
-    app.element("install-app", False)
+    app.element(action, False)
     app.element("discard-app", False)
     app.click("recheck-app")
     app.wait_visible("download-app")
