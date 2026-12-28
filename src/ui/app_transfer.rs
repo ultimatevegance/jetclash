@@ -192,7 +192,7 @@ fn prepare(offer: app::Offer, proxy: Option<String>, root: PathBuf, writer: &Wri
                 Err(_) => Phase::Failed(Failure::Save),
             }
         }
-        Ok(update) => match app_install::prepare(update, &root) {
+        Ok(update) => match app_install::prepare(update, &root, || writer.strong_count() == 0) {
             Ok(prepared) => Phase::Ready(prepared),
             Err(_) => Phase::Failed(Failure::Install),
         },

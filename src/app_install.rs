@@ -146,15 +146,95 @@ fn private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
     Ok(builder.prefix(prefix).tempdir_in(parent)?.keep())
 }
 
-pub(crate) fn prepare(update: VerifiedUpdate, root: &Path) -> Result<Prepared> {
+struct Preparation<'a> {
+    deadline: Instant,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Preparation<'_> {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            !(self.cancelled)(),
+            io::Error::from(io::ErrorKind::Interrupted)
+        );
+        ensure!(
+            Instant::now() < self.deadline,
+            io::Error::from(io::ErrorKind::TimedOut)
+        );
+        Ok(())
+    }
+
+    fn wait<T>(&self, mut poll: impl FnMut() -> Result<Option<T>>) -> Result<T> {
+        loop {
+            self.check()?;
+            if let Some(result) = poll()? {
+                return Ok(result);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    // Retain the process handle on the supervising thread. Either pipe may
+    // block indefinitely, including the first write of a large package.
+    fn handshake(
+        &self,
+        child: &mut Child,
+        send: impl FnOnce(&mut std::process::ChildStdin) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        use std::sync::mpsc::{self, TryRecvError};
+        let result = (|| {
+            let mut input = child.stdin.take().context("Missing control pipe")?;
+            let mut output = child.stdout.take().context("Missing reply pipe")?;
+            let (tx, rx) = mpsc::channel();
+            thread::Builder::new().spawn(move || {
+                let ready = send(&mut input)
+                    .and_then(|()| expect(&mut output, READY))
+                    .map(|()| input);
+                let _ = tx.send(ready);
+            })?;
+            child.stdin = Some(self.wait(|| match rx.try_recv() {
+                Ok(result) => result.map(Some),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => anyhow::bail!("Update handoff interrupted"),
+            })?);
+            Ok(())
+        })();
+        if result.is_err() {
+            // Only before COMMIT. The unreaped child leads a private group
+            // so a stalled codesign or probe cannot outlive its helper.
+            #[cfg(unix)]
+            {
+                use nix::{
+                    sys::signal::{Signal, killpg},
+                    unistd::Pid,
+                };
+                let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    }
+}
+
+pub(crate) fn prepare(
+    update: VerifiedUpdate,
+    root: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Prepared> {
     ensure!(
         !cfg!(windows),
         "Windows updates require manual installation"
     );
+    let preparation = Preparation {
+        deadline: Instant::now() + Duration::from_secs(180),
+        cancelled: &cancelled,
+    };
+    preparation.check()?;
     let exe = env::current_exe()?;
     let installed = Install::inspect(&exe, root, true)?;
     ensure!(installed.root == Store::location()?.canonicalize()?);
-    platform::signature(&installed.path)?;
+    platform::signature(&installed.path, &preparation)?;
     #[cfg(windows)]
     let dir = private_dir(installed.parent(), ".jetclash-helper-")?;
     #[cfg(windows)]
@@ -176,35 +256,38 @@ pub(crate) fn prepare(update: VerifiedUpdate, root: &Path) -> Result<Prepared> {
     };
     #[cfg(target_os = "linux")]
     let exe = PathBuf::from("/proc/self/exe");
-    let child = Command::new(&exe)
+    let receipt = installed.receipt();
+    #[cfg(windows)]
+    let receipt = receipt + &platform::copy_receipt(&exe, installed.tree.program_hash())?;
+    preparation.check()?;
+    let mut cmd = Command::new(&exe);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd
         .arg(SWITCH)
         .current_dir(installed.parent())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut prepared = Prepared {
+    preparation.handshake(&mut child, move |input| {
+        input.write_all(receipt.as_bytes())?;
+        for field in [
+            update.tag().as_bytes(),
+            update.manifest(),
+            update.signature(),
+            update.archive(),
+        ] {
+            input.write_all(&u32::try_from(field.len())?.to_le_bytes())?;
+            input.write_all(field)?;
+        }
+        Ok(())
+    })?;
+    Ok(Prepared {
         child: Some(child),
         #[cfg(windows)]
         copy: Some(copy),
-    };
-    let child = prepared.child.as_mut().expect("live helper");
-    let input = child.stdin.as_mut().context("Missing control pipe")?;
-    input.write_all(installed.receipt().as_bytes())?;
-    #[cfg(windows)]
-    input.write_all(platform::copy_receipt(&exe, installed.tree.program_hash())?.as_bytes())?;
-    for field in [
-        update.tag().as_bytes(),
-        update.manifest(),
-        update.signature(),
-        update.archive(),
-    ] {
-        input.write_all(&u32::try_from(field.len())?.to_le_bytes())?;
-        input.write_all(field)?;
-    }
-    drop(update);
-    expect(child.stdout.as_mut().context("Missing reply pipe")?, READY)?;
-    Ok(prepared)
+    })
 }
 
 fn expect(input: &mut impl Read, expected: &[u8; 8]) -> Result<()> {
@@ -301,7 +384,13 @@ pub(crate) fn dispatch() -> Result<bool> {
     let update = receive(&mut input)?;
     let stage = Stage::extract(&installed, |dir| Ok(update.extract_with_hashes(dir)?))?;
     drop(update);
-    platform::signature(&stage.path)?;
+    platform::signature(
+        &stage.path,
+        &Preparation {
+            deadline: Instant::now() + Duration::from_secs(60),
+            cancelled: &|| false,
+        },
+    )?;
     probe(&stage)?;
     stage.verify(&stage.tree)?;
     ensure!(Install::inspect(&exe, &installed.root, true)? == installed);

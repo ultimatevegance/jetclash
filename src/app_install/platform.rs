@@ -246,32 +246,48 @@ pub(super) fn remove_copy(path: &Path, id: inventory::Id, hash: &str) -> Result<
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn signature(path: &Path) -> Result<()> {
+pub(super) fn signature(path: &Path, preparation: &Preparation<'_>) -> Result<()> {
     for (name, identifier) in [
         ("Contents/MacOS/mihomo", "app.justus.JetClash.mihomo"),
         ("Contents/MacOS/jetclash-service", "app.justus.JetClash.tun"),
         ("", "app.justus.JetClash"),
     ] {
         let target = path.join(name);
-        let run = |args: &[&str]| {
-            Command::new("/usr/bin/codesign")
+        let run = |args: &[&str]| -> Result<Vec<u8>> {
+            use std::io::Seek;
+            preparation.check()?;
+            // An anonymous file avoids blocking on a full diagnostics pipe.
+            let mut diagnostics = tempfile::tempfile()?;
+            let mut child = Command::new("/usr/bin/codesign")
                 .env_clear()
                 .args(args)
                 .arg(&target)
-                .output()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(diagnostics.try_clone()?)
+                .spawn()?;
+            let status = preparation
+                .wait(|| Ok(child.try_wait()?))
+                .inspect_err(|_| {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })?;
+            ensure!(status.success(), "Signature check failed");
+            ensure!(
+                diagnostics.metadata()?.len() <= 64 << 10,
+                "Oversized signature diagnostics"
+            );
+            diagnostics.rewind()?;
+            let mut bytes = Vec::new();
+            diagnostics.take(64 << 10).read_to_end(&mut bytes)?;
+            Ok(bytes)
         };
-        ensure!(
-            run(&["--verify", "--strict", "--all-architectures"])?
-                .status
-                .success()
-        );
+        run(&["--verify", "--strict", "--all-architectures"])?;
         let info = run(&["--display", "--verbose=4"])?;
-        let text = String::from_utf8_lossy(&info.stderr);
+        let text = String::from_utf8_lossy(&info);
         ensure!(
-            info.status.success()
-                && text
-                    .lines()
-                    .any(|s| s == format!("Identifier={identifier}"))
+            text.lines()
+                .any(|s| s == format!("Identifier={identifier}"))
                 && text.lines().any(|s| s == "Signature=adhoc")
                 && text.lines().any(|s| s == "TeamIdentifier=not set")
                 && text
@@ -283,7 +299,7 @@ pub(super) fn signature(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn signature(_: &Path) -> Result<()> {
+pub(super) fn signature(_: &Path, _: &Preparation<'_>) -> Result<()> {
     Ok(())
 }
 

@@ -408,3 +408,100 @@ fn manual_download_never_replaces_an_existing_file_or_publishes_a_cancelled_zip(
     assert_eq!(fs::read_dir(dir.path())?.count(), 2);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn cancelled_or_expired_handoff_reaps_a_helper_that_never_reads_or_replies() -> Result<()> {
+    use nix::{
+        errno::Errno,
+        sys::wait::{WaitPidFlag, waitpid},
+        unistd::Pid,
+    };
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    for (size, cancel) in [(8 << 20, false), (1, false), (8 << 20, true), (1, true)] {
+        let mut child = Command::new("/bin/sleep")
+            .arg("5")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let begin = Instant::now();
+        let short = Duration::from_millis(100);
+        let preparation = Preparation {
+            deadline: begin
+                + if cancel {
+                    Duration::from_secs(4)
+                } else {
+                    short
+                },
+            cancelled: &|| cancel && begin.elapsed() >= short,
+        };
+        let result = preparation.handshake(&mut child, move |input| {
+            input.write_all(&vec![42; size])?;
+            Ok(())
+        });
+        let err = result.unwrap_err().downcast::<io::Error>()?;
+        assert_eq!(
+            err.kind(),
+            if cancel {
+                io::ErrorKind::Interrupted
+            } else {
+                io::ErrorKind::TimedOut
+            }
+        );
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            waitpid(Pid::from_raw(child.id() as i32), Some(WaitPidFlag::WNOHANG)),
+            Err(Errno::ECHILD),
+            "the helper must already be reaped"
+        );
+        assert_eq!(child.try_wait()?.unwrap().signal(), Some(libc::SIGKILL));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ready_handoff_keeps_the_pipe_for_an_explicit_commit() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf JCREADY1; test "$(dd bs=8 count=1 2>/dev/null)" = JCAPPLY1"#,
+        ])
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let preparation = Preparation {
+        deadline: Instant::now() + Duration::from_secs(3),
+        cancelled: &|| false,
+    };
+    preparation.handshake(&mut child, |_| Ok(()))?;
+    assert!(child.try_wait()?.is_none());
+    child.stdin.take().unwrap().write_all(COMMIT)?;
+    assert!(child.wait()?.success());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn signature_check_rejects_cancelled_or_expired_preparations_before_launch() -> Result<()> {
+    for cancelled in [false, true] {
+        let preparation = Preparation {
+            deadline: Instant::now(),
+            cancelled: &|| cancelled,
+        };
+        let error = platform::signature(Path::new("missing"), &preparation).unwrap_err();
+        let reason = error.downcast::<io::Error>()?.kind();
+        assert_eq!(
+            reason,
+            if cancelled {
+                io::ErrorKind::Interrupted
+            } else {
+                io::ErrorKind::TimedOut
+            }
+        );
+    }
+    Ok(())
+}
