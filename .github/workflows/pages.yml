@@ -3,9 +3,9 @@ name: GitHub Pages
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'website/**', 'docs/releases/**', 'scripts/*-site.py', '.github/workflows/pages.yml']
+    paths: ['site/**', 'website/**', 'docs/releases/**', 'scripts/*-site.py', 'scripts/release-assets.py', '.github/workflows/ci.yml', '.github/workflows/pages.yml']
   pull_request:
-    paths: ['site/**', 'website/**', 'docs/releases/**', 'scripts/*-site.py', '.github/workflows/pages.yml']
+    paths: ['site/**', 'website/**', 'docs/releases/**', 'scripts/*-site.py', 'scripts/release-assets.py', '.github/workflows/ci.yml', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions: {}

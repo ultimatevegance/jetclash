@@ -50,12 +50,12 @@ class CandidateSourceTests(unittest.TestCase):
         self.jobs = [dict(name=name, run_id=int(RUN), run_attempt=1, head_sha=SHA, head_branch=BRANCH,
                           labels=[runner], status="completed", conclusion="success") for name, runner in [
             ("checks", "ubuntu-24.04"),
-            ("native (macos-26, aarch64-apple-darwin)", "macos-26"),
+            ("native (macos-15, aarch64-apple-darwin)", "macos-15"),
             ("native (macos-15-intel, x86_64-apple-darwin)", "macos-15-intel"),
             ("native (windows-2025, x86_64-pc-windows-msvc)", "windows-2025"),
             ("native (ubuntu-24.04, x86_64-unknown-linux-gnu)", "ubuntu-24.04"),
             ("assemble", "ubuntu-24.04"),
-            ("candidate (installed, aarch64-apple-darwin)", "macos-26"),
+            ("candidate (installed, aarch64-apple-darwin)", "macos-15"),
             ("candidate (installed, x86_64-apple-darwin)", "macos-15-intel"),
             ("candidate (installed, x86_64-pc-windows-msvc)", "windows-2025"),
             ("candidate (window, x86_64-pc-windows-msvc)", "windows-2025"),
@@ -140,6 +140,16 @@ class CandidateSourceTests(unittest.TestCase):
                     R["select_service_candidate"]()
                 self.assertEqual(output.read_text(), f"run={RUN}\nartifact={ARTIFACT}\nmanifest={self.manifest}\n")
                 output.unlink()
+
+    def test_apple_silicon_builder_and_installed_guest_require_the_pinned_arm_runner(self):
+        self.assertEqual(R["candidate_source"](RUN, ARTIFACT, SHA), self.digest)
+        for job in self.jobs:
+            if "aarch64-apple-darwin" not in job["name"]:
+                continue
+            for label in ("macos-26", "macos-15-intel"):
+                with self.subTest(job=job["name"], label=label), patch.dict(job, labels=[label]), \
+                        self.assertRaisesRegex(ValueError, "Invalid candidate job"):
+                    R["candidate_source"](RUN, ARTIFACT, SHA)
 
     def test_missing_duplicate_skipped_or_truncated_jobs_fail(self):
         for job in self.jobs:
