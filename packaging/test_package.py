@@ -339,8 +339,15 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "entitlements"):
             pkg["check_signatures"](app, IDENTITY)
 
-    def test_x86_daemon_compilation(self):
-        pkg["stage"](self.work, False, "x86_64-apple-darwin", "macos", "x86_64", None)
+    def test_macos_packaging_requires_apple_silicon(self):
+        with patch("subprocess.check_output", return_value="host: x86_64-apple-darwin\n"):
+            with self.assertRaisesRegex(ValueError, "Unsupported Rust host"):
+                pkg["host"]()
+        with patch("subprocess.check_output", return_value="host: aarch64-apple-darwin\n"):
+            self.assertEqual(pkg["host"](), ("aarch64-apple-darwin", "macos", "arm64"))
+
+    def test_macos_daemon_compilation(self):
+        self.mac()
         helper, desktop = [c for c in self.run.call_args_list if c.args[0][0] == "cargo"]
         cmd = helper.args[0]
         self.assertEqual(cmd[cmd.index("--manifest-path") + 1], "crates/tun/Cargo.toml")

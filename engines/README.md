@@ -16,9 +16,12 @@ license texts and Unix execute permissions without network access or writes.
 The two license files in this directory are part of the checkout. Keep them
 with the script. Generated binaries and data are ignored by Git.
 
+JetClash v1.0.4 and later ship for macOS on Apple Silicon, Windows x64 and
+Linux x86_64. The preparation script also pins Linux and Windows ARM64
+engines. The source archive uses the Linux ARM64 engine for its CA bundle.
+
 The default target follows Python's OS and machine architecture. Use native
-Python on Apple Silicon or specify `--target aarch64-apple-darwin` under
-Rosetta. Use a separate destination for each cross-target build, for example:
+arm64 Python on macOS. Use a separate destination for each cross-target build:
 
 ```sh
 python3 scripts/prepare-engines.py --target x86_64-pc-windows-msvc --output dist/win64 --cache-dir .cache/engine-downloads
@@ -28,7 +31,6 @@ python3 scripts/prepare-engines.py --target x86_64-pc-windows-msvc --output dist
 | Rust target | Mihomo release suffix before version |
 | --- | --- |
 | `aarch64-apple-darwin` | `darwin-arm64-go122` |
-| `x86_64-apple-darwin` | `darwin-amd64-v2-go122` |
 | `aarch64-unknown-linux-gnu` | `linux-arm64` |
 | `x86_64-unknown-linux-gnu` | `linux-amd64-v2` |
 | `aarch64-pc-windows-msvc` | `windows-arm64` |
@@ -42,7 +44,7 @@ When staging Unix builds on Windows, restore executable bits on the Unix host.
 ## Sources, retention and licenses
 
 * [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35):
-  GPLv3 (`MIHOMO-LICENSE`). The six target archives are pinned to their
+  GPLv3 (`MIHOMO-LICENSE`). The five target archives are pinned to their
   official release digests. Extracted executables have separate SHA-256 pins.
 * `geosite.dat`: [MetaCubeX/meta-rules-dat, 2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8).
   The [generator](https://github.com/MetaCubeX/meta-rules-dat/tree/d5c07fe6e90ce163e73b52e74e03965cf03b9f3a)

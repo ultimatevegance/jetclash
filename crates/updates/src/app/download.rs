@@ -20,15 +20,13 @@ mod tests;
 const SUMS: &str = "SHA256SUMS.txt";
 const SIG: &str = "SHA256SUMS.txt.sig";
 // Exact sorted ASSETS from scripts/release-assets.py.
-fn names(tag: &str) -> [String; 8] {
+fn names(tag: &str) -> [String; 6] {
     [
         "JetClash-engine-sources.tar.gz".into(),
         format!("JetClash-{tag}-linux-amd64.deb"),
         Platform::Linux.name(tag),
         format!("JetClash-{tag}-macos-arm64.dmg"),
         Platform::MacArm.name(tag),
-        format!("JetClash-{tag}-macos-x86_64.dmg"),
-        Platform::MacIntel.name(tag),
         Platform::Windows.name(tag),
     ]
 }

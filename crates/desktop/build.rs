@@ -7,15 +7,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     let mut build = cc::Build::new();
     if std::env::var_os("MACOSX_DEPLOYMENT_TARGET").is_none() {
-        match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-            Ok("aarch64") => {
-                build.flag("-mmacosx-version-min=11.0");
-            }
-            Ok("x86_64") => {
-                build.flag("-mmacosx-version-min=10.15");
-            }
-            _ => {}
-        }
+        build.flag("-mmacosx-version-min=11.0");
     }
     build
         .file("native/macos/menu.m")

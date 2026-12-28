@@ -8,7 +8,9 @@ JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/Me
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/zh-CN/) 下载 **macOS（Apple Silicon / Intel）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包。请核对下载来源，并将安装包的 SHA-256 与 `SHA256SUMS.txt` 比对。从 [v1.0.4](docs/releases/v1.0.4.md) 起，正式版另附 [Ed25519 签名](packaging/README.md#app-update-signature)文件 `SHA256SUMS.txt.sig`。
+前往 [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) 或 [官方网站](https://ultimatevegance.github.io/jetclash/zh-CN/) 下载 **macOS（Apple Silicon）**、**Windows x64** 与 **Linux x86_64（DEB / ZIP）** 正式安装包。Windows 和 Linux 版需要支持 `x86-64-v2` 的处理器。
+
+请核对下载来源，并将安装包的 SHA-256 与 `SHA256SUMS.txt` 比对。从 [v1.0.4](docs/releases/v1.0.4.md) 起，正式版另附 [Ed25519 签名](packaging/README.md#app-update-signature)文件 `SHA256SUMS.txt.sig`。
 
 **从 v1.0.3 升级？** 请先手动安装一次新版。替换前请备份数据、关闭 TUN 并退出 JetClash。受保护目录中的安装、DEB 系统包和 `.portable` 模式仍需手动更新。DEB 请通过系统包管理器升级；便携模式请一并保留 `.portable` 和 `JetClashData`。请勿为更新而放宽目录权限或以管理员身份运行桌面应用。
 
@@ -72,7 +74,7 @@ JetClash 会验证清单签名、安装包摘要和 ZIP 内容。Windows 用户�
 
 请在目标系统和架构上准备 Rust 1.100+、Python 3.11+ 和[原生构建依赖](.github/workflows/ci.yml)。以下命令均在仓库根目录运行。
 
-**仅 macOS：** 使用与本机架构一致的 Python 和 Rust，并准备 Xcode 的 Metal 工具。打包直接使用仓库中的 JetClash 图标。测试或构建前，先运行 `python3 scripts/ci-native.py mac-headers`，获取依赖并在 Cargo 缓存中为 GPUI 着色器头文件创建符号链接。
+**macOS（Apple Silicon）：** 使用原生 arm64 版 Python 和 Rust，并准备 Xcode 的 Metal 工具。打包直接使用仓库中的 JetClash 图标。测试或构建前，先运行 `python3 scripts/ci-native.py mac-headers`，获取依赖并在 Cargo 缓存中为 GPUI 着色器头文件创建符号链接。
 
 **所有平台**（Windows 可将 `python3` 替换为 `py -3`）：
 

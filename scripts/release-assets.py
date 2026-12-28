@@ -27,7 +27,6 @@ MACOS_DISTRIBUTION = "local"
 PREFIX = "JetClash-" + RELEASE_REF.removeprefix("refs/tags/")
 GROUPS = {
     "aarch64-apple-darwin": {f"{PREFIX}-macos-arm64.dmg", f"{PREFIX}-macos-arm64.zip"},
-    "x86_64-apple-darwin": {f"{PREFIX}-macos-x86_64.dmg", f"{PREFIX}-macos-x86_64.zip"},
     "x86_64-pc-windows-msvc": {f"{PREFIX}-windows-x86_64.zip"},
     "x86_64-unknown-linux-gnu": {f"{PREFIX}-linux-x86_64.zip", f"{PREFIX}-linux-amd64.deb",
                                  "JetClash-engine-sources.tar.gz"},
@@ -190,11 +189,10 @@ def candidate_source(run, artifact, sha, *, get=None):
             and branch in ("main", "feat/authorized-tun") and info["head_sha"] == sha
             and info["status"] == "completed" and info["conclusion"] == "success"
             and info["run_attempt"] == 1, "Expected a successful candidate run on the tagged commit")
-    # A successful check/package/assemble run is insufficient. Require the four
+    # A successful check/package/assemble run is insufficient. Require the three
     # actual guests, including a separate Windows window test, in this attempt.
     builders = {
         "aarch64-apple-darwin": "macos-15",
-        "x86_64-apple-darwin": "macos-15-intel",
         "x86_64-pc-windows-msvc": "windows-2025",
         "x86_64-unknown-linux-gnu": "ubuntu-24.04",
     }

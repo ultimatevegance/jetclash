@@ -51,12 +51,10 @@ class CandidateSourceTests(unittest.TestCase):
                           labels=[runner], status="completed", conclusion="success") for name, runner in [
             ("checks", "ubuntu-24.04"),
             ("native (macos-15, aarch64-apple-darwin)", "macos-15"),
-            ("native (macos-15-intel, x86_64-apple-darwin)", "macos-15-intel"),
             ("native (windows-2025, x86_64-pc-windows-msvc)", "windows-2025"),
             ("native (ubuntu-24.04, x86_64-unknown-linux-gnu)", "ubuntu-24.04"),
             ("assemble", "ubuntu-24.04"),
             ("candidate (installed, aarch64-apple-darwin)", "macos-15"),
-            ("candidate (installed, x86_64-apple-darwin)", "macos-15-intel"),
             ("candidate (installed, x86_64-pc-windows-msvc)", "windows-2025"),
             ("candidate (window, x86_64-pc-windows-msvc)", "windows-2025"),
         ]]

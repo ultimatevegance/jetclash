@@ -83,7 +83,6 @@ fn slot_path(dir: &Path, slot: u8) -> PathBuf {
 pub(crate) fn verify_bundle(path: &Path) -> Result<()> {
     let upstream = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "24601096e9fbee0c4917c5deb78b998c255308bce107727f65f7f92034e8e071",
-        ("macos", "x86_64") => "550d3e66540dc99b2344633fab65132e4546aad5b3dde4f687db672c611a4a3e",
         ("linux", "aarch64") => "482a2c247334e892356598d956d492067d100cc7cc874145b0e0c96e4529db13",
         ("linux", "x86_64") => "ab320356310bc646eb157cb0ad6e1778c7d3e7de3451d0e320ccf8f98e9d5031",
         ("windows", "aarch64") => {

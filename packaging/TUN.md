@@ -7,12 +7,12 @@
 - 从同一份受信源码、锁文件及经过校验的引擎快照构建。使用 Python 3.11+，先运行 `python3 scripts/prepare-engines.py --verify`。构建、静态验证和分发签名分开进行；普通 CI 不接触发布凭据。
 - `python3 -m unittest discover -s packaging` 使用合成包和模拟的系统调用测试拒绝路径。通过测试不能证明操作系统授权、流量接管或异常恢复有效。
 - 只在隔离的签名环境使用发行身份。对最终分发字节计算摘要，从可信渠道核对来源和预期值。与安装包一起下载的校验和只能帮助核对文件完整性。Linux 应通过签名的 APT 仓库元数据或可独立验证的签名清单绑定 `.deb` 摘要。
-- 候选产物有九个文件。仅七个应用下载文件名带版本号，包内路径和 `JetClash-engine-sources.tar.gz` 不变。正式发布时另附第十个文件 `SHA256SUMS.txt.sig`。用独立可信的公钥按[签名格式](README.md#app-update-signature)验证 Ed25519 签名，再按清单核对八个文件。更新签名不能代替系统授权或交互验收。
+- 候选产物共七个文件，包括五个带版本号的应用下载包、`JetClash-engine-sources.tar.gz` 和 `SHA256SUMS.txt`。正式发布时另附第八个文件 `SHA256SUMS.txt.sig`。用独立可信的公钥按[签名格式](README.md#app-update-signature)验证 Ed25519 签名，再按清单核对六个文件。更新签名不能代替系统授权或交互验收。
 - macOS 和 Windows 上可由原普通用户执行桌面程序的 [`--tun-service-status`](README.md#check-tun-service-status-without-opening-the-window)，在窗口无法打开时检查服务。它与设置中的「检查」使用同一探测逻辑，不读取配置、不申请授权、不开启 TUN。macOS 可能唤醒已批准的后台服务。`ready` 仅表示服务就绪，仍须单独核对网络和清理回执。
 
 ## macOS
 
-分别在 arm64、x86_64 原生环境构建，使用含 macOS 13+ SDK 的 Xcode。每个架构使用独立输出目录或工作树。
+从 v1.0.4 起，macOS 版仅支持 Apple Silicon。请在原生 arm64 环境中构建，使用含 macOS 13+ SDK 的 Xcode。
 
 ### 默认分发：本地签名
 
@@ -53,13 +53,13 @@ python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" \
 
 收到 Apple 的 `Accepted` 回执后，脚本为 `JetClash.app` 附票，重新生成 ZIP，核对票据、应用和解压副本。随后将该应用放入 DMG，签名镜像、独立提交公证、附票，并通过 `spctl` 检查。只读挂载最终镜像，将其中的应用与 ZIP 比对，复制到临时目录后再次验证和冒烟测试。全部通过才替换 `dist/` 下的应用、ZIP 和 DMG。超时后先在签名环境检查提交状态，不能仅凭上传成功分发。
 
-在同架构验收机上复核三份最终产物及其摘要：
+在 Apple Silicon 验收机上复核三份最终产物及其摘要：
 
 ```sh
 python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --verify-only
 ```
 
-若只需静态检查应用和 ZIP，使用 `python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch "$ARCH"`，`ARCH` 取 `arm64` 或 `x86_64`。验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。静态检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。
+若只需静态检查应用和 ZIP，使用 `python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch arm64`。验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。静态检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。
 
 实机验收须另在可还原的测试系统进行：将最终副本放入 `/Applications`，测试首次明确授权、拒绝和撤销、系统设置审批、升级后的双方重新验证、异常退出及网络恢复。静态检查不验证运行中对端的身份、用户会话或系统授权状态。
 
@@ -71,21 +71,21 @@ python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --ver
 
 **维护历史身份：** 首次发布前 `crates/tun/native/macos/management.h` 的 `previousHelpers()` 为空。每次增加兼容版本前：
 
-1. 从受信归档取得该版本最终分发包，核对来源和签名清单里的 SHA-256，逐架构通过该版本的签名、公证和离线校验。确认旧版已实现维护通道、会话隔离及失联清理。
-2. 在隔离验收机上从验证后的最终副本读取 daemon 的 `CDHash=`，例如 `codesign --display --verbose=4 --arch "$ARCH" /Applications/JetClash.app/Contents/MacOS/jetclash-service`。记录架构、版本、包摘要、团队、标识和对应的 40 位小写十六进制 CDHash。它与文件 SHA-256 用途不同。
+1. 从受信归档取得该版本最终分发包，核对来源和签名清单里的 SHA-256，确认 arm64 包通过该版本的签名、公证和离线校验。确认旧版已实现维护通道、会话隔离及失联清理。
+2. 在隔离验收机上从验证后的最终副本读取 daemon 的 `CDHash=`，例如 `codesign --display --verbose=4 --arch arm64 /Applications/JetClash.app/Contents/MacOS/jetclash-service`。记录架构、版本、包摘要、团队、标识和对应的 40 位小写十六进制 CDHash。它与文件 SHA-256 用途不同。
 3. 通过源码评审逐个加入 `previousHelpers()`，最多保留 16 项；失去信任的版本立即移除。禁止从下载响应、可写文件、运行中的旧服务或未公证的临时包自动学习身份。常规通道不引入任何历史例外。
 
 仅空闲且没有待清理资源的 daemon 可以签发维护锁。锁绑定当前连接，最长 20 秒；连接断开立即释放。发起注销前要求系统状态不变、回执完整、剩余时间超过 10 秒。等待异步注销最多 8 秒，回执缺失、失败或超时均不可继续注册。此时先重新检查系统实际状态；如已注销，重新走安装授权。等待批准或同意已撤销的注册可由用户明确卸载。若历史身份未被认可，在原位置用仍受信的原版先完成卸载，再更换应用。不能确认原版本可信时停止操作，保留现场。
 
 **签名环境验收记录：**
 
-- 在两套原生架构上分别检查同版本修复、经复核版本的同路径升级、不同安装位置、错误团队或摘要、旧版缺少维护通道。失败时确认没有发起网络操作或替换现有注册。
+- 在 Apple Silicon 上检查同版本修复、经复核版本的同路径升级、不同安装位置、错误团队或摘要、旧版缺少维护通道。失败时确认没有发起网络操作或替换现有注册。
 - 用两个真实客户端验证活动会话阻止维护，维护期间第二次维护和新建网卡均被拒绝；断开持锁客户端、超时和注销中断后，重查服务状态并确认没有延迟注册。
 - 在隔离网络中分别核对接管前、接管中、关闭后和异常退出后的普通与 scoped DNS、IPv4/IPv6 路由、utun 状态和出口。普通 DNS 的临时默认解析器应优先于原默认解析器；更具体的私有域和接口专用解析器应保留。只记录合成目标和验收结论。原默认解析器被替换时，确认停止接管并保留外部配置。
 - 验证睡眠唤醒：已接管 DNS 的会话在唤醒后若暂时失去上游默认解析器，且唯一的单播解析器仍是已核验的隧道 DNS，允许在唤醒后的 90 秒内等待。期间每次心跳都要复核隧道、路由和 DNS，用户仍可立即要求停止。同一缺口内再次睡眠不能延长时限。原解析器按原配置恢复时，会话应继续，不重启内核、不提示手动重连。
 - 分别测试超过时限、隧道 DNS 缺失、新增其他单播解析器、原解析器变更和授权撤销。无法确认安全时应结束会话。启动、提交与清理仍要求完整的 DNS 核验；若已确认停止但无法确认原 DNS 恢复，应保留恢复记录，待网络稳定后由用户点「重试清理 TUN」。不得覆盖其他应用或系统设置的 DNS。
 
-`NATIVE_TARGET=aarch64-apple-darwin python3 scripts/ci-native.py tun-native`（Intel 使用 `x86_64-apple-darwin`）只运行合成检查及单进程匿名 XPC 测试。测试签名只约束临时端点，不会注册系统服务，不能替代上述签名环境验收。
+`NATIVE_TARGET=aarch64-apple-darwin python3 scripts/ci-native.py tun-native` 只运行合成检查及单进程匿名 XPC 测试。测试签名只约束临时端点，不会注册系统服务，不能替代上述签名环境验收。
 
 ## Windows x64
 
@@ -113,7 +113,7 @@ py -3.12 scripts/smoke-package.py
 
 ## 一次性虚拟机验收
 
-在 **Native CI and release** 工作流中手动选择范围。`scripts/ci-service.py` 仅接受本仓库 `main` 或 `feat/authorized-tun` 的指定提交，以及 GitHub 托管的全新虚拟机。测试拒绝已有安装，不使用个人配置、签名凭据或发布权限。下列独立运行均未上传产物，分别覆盖 macOS 15 arm64、macOS 15 x86_64 和 Windows Server 2025 x64。每行链接对应独立提交。
+在 **Native CI and release** 工作流中手动选择范围。`scripts/ci-service.py` 仅接受本仓库 `main` 或 `feat/authorized-tun` 的指定提交，以及 GitHub 托管的全新虚拟机。测试拒绝已有安装，不使用个人配置、签名凭据或发布权限。当前服务测试使用 macOS 15 arm64 和 Windows Server 2025 x64。下表列出历史验收记录，每行链接对应独立提交，均未上传产物。
 
 | 范围与运行记录 | 验证内容 |
 | --- | --- |
@@ -134,19 +134,18 @@ py -3.12 scripts/smoke-package.py
 
 ### 安装包与窗口
 
-`installed` 使用同一提交的两份优化版 ZIP，首份使用优化级别 2，第二份使用默认发行配置。安装目录外的测试程序绑定桌面和服务摘要，使用运行器已有的管理员权限执行维护。普通用户运行包内的 `--tun-service-status` 和 `--verify-install`。以下 SHA-256 仅供复核 `df00a554bd1944ed5c449acc923d84660abf1ca9` 的升级测试，不能用来校验其他构建。
+`installed` 使用同一提交的两份优化版 ZIP，首份使用优化级别 2，第二份使用默认发行配置。安装目录外的测试程序绑定桌面和服务摘要，使用运行器已有的管理员权限执行维护。普通用户运行包内的 `--tun-service-status` 和 `--verify-install`。下表仅列出当前支持平台的 SHA-256，供复核 `df00a554bd1944ed5c449acc923d84660abf1ca9` 的升级测试，不能用来校验其他构建。
 
 | 平台 | 升级 ZIP SHA-256 | 升级 DMG SHA-256 |
 | --- | --- | --- |
 | Apple Silicon | `c27edba5b7d10a6b7e79dcd023313ee6ba6a70282c681c98baf83f47c231ff58` | `7ba7c9357dde775f2f27fc2ccfef610c430ffb3c6ead7011381785f039736a97` |
-| Intel Mac | `050dc1b7b5c74d510f55754d5e670f7f41539e53df91766b11512a8e40a82bdd` | `489de861fc522803032841762b2cbb7891f59d37e9470a3a2bf6d96d0c4398ce` |
 | Windows x64 | `efab948c5c733bba225a7b08c32df01212a8b5725c277e6ffdc185105bd2c783` | 无 |
 
 [原生窗口测试](README.md#native-window-and-single-instance-behavior)使用优化版 GPUI、合成配置及随机回环端口。逐项检查隐藏时的流量、二次启动唤回原窗口、强制退出后的锁和监听释放、重新启动替换过期记录、正常退出保存窗口尺寸并清理文件。
 
 Windows 的 `window` 范围仅在新建的 Server 2025 x64 虚拟机内运行。先用非交互窗口站验证首窗口被拒绝时的退出码 `25`、尺寸保留及资源清理。GPUI 要求窗口站具备 `WSF_VISIBLE`，正常启动测试因此在虚拟机已有的 `WinSta0` 上新建独立桌面，核实它不接收输入。两次测试均使用中等完整性的普通用户令牌，不修改窗口站权限或切换输入桌面。
 
-macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。
+macOS 须在支持 Metal 的 Apple Silicon Mac 本机控制台运行，使用普通用户、临时解压目录和 `sandbox-exec`，禁止外部网络、写入真实配置和执行安装脚本。
 
 以下是 `eb73cada8d8d52ba2ab4d6fb812fd3a0779bc77c` 的独立窗口测试结果。两份 ZIP 均通过五项窗口行为和网络基线检查，摘要仅对应当次测试构建。
 
@@ -155,7 +154,7 @@ macOS 须在具备 Metal 的本机控制台运行，使用普通用户、临时�
 | [Windows Server 2025 x64](https://github.com/ultimatevegance/jetclash/actions/runs/50688328209) | `252aeefac5aa4178b075efe9efd99c1a33eb70c79d5c55f6e861bc3d5540f4a3` | 16 个嵌入着色器、无图形会话时拒绝启动及清理、安装文件完整性 |
 | Apple Silicon 本机 | `e976eaeae0ff5d670d70e686205b89c9a43aa012e378d1b17066018172509b08` | 本地签名、DMG 与 ZIP 核对、从原始 ZIP 按摘要重新提取 |
 
-`candidate` 将四平台构建合并成一份保留七天的 CI 产物。三台新虚拟机用其中的原始 ZIP 作为 `installed` 的升级包，另一台 Windows 虚拟机用同一 ZIP 执行 `window`。只重新构建升级前的对照包。核对产物 ID、提交、`SHA256SUMS.txt` 本身和八个文件的 SHA-256；每台虚拟机都须在验收前后通过整份清单检查。macOS 另将原始 DMG 只读挂载并与 ZIP 比对。手动运行没有发布权限。
+`candidate` 要求八个任务全部通过，包括 `checks`、三个平台的 `native`、`assemble` 和三项虚拟机验收。合并后的 CI 产物保留七天。macOS 和 Windows 各用一台新虚拟机，以原始 ZIP 作为 `installed` 的升级包。另一台 Windows 虚拟机用同一份 Windows ZIP 执行 `window`。只重新构建升级前的对照包。核对产物 ID、提交、`SHA256SUMS.txt` 本身和六个文件的 SHA-256。每台虚拟机都须在验收前后通过整份清单检查。macOS 另将原始 DMG 只读挂载并与 ZIP 比对。手动运行没有发布权限。
 
 在对应提交上用 [`scripts/review-candidate.py`](README.md#release-hold-maintainers) 获取候选包，校验运行记录、原始归档和所有文件。默认本地签名发布要求附注标签绑定首次完整成功的运行 ID、产物 ID 和清单摘要，标签、候选包和 `main` 须对应同一提交。标签流程在只读任务中取回原文件并复核，不重新打包应用。人工审批后、草稿上传结束后各复查一次提交、标签和候选来源。产物过期或重新执行过该次运行时，停止发布，须另发起一次完整验收。
 

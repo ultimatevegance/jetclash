@@ -8,7 +8,9 @@ JetClash is a native desktop proxy client built with Rust, GPUI, and a bundled s
 
 ## Downloads
 
-Download JetClash for **macOS (Apple Silicon & Intel)**, **Windows x64**, and **Linux x86_64 (DEB & ZIP)** from [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) or the [official website](https://ultimatevegance.github.io/jetclash/). Verify the source and compare the package SHA-256 with `SHA256SUMS.txt`. Starting with [v1.0.4](docs/releases/v1.0.4.md), releases include a separate [Ed25519 signature](packaging/README.md#app-update-signature) (`SHA256SUMS.txt.sig`).
+Download JetClash for **macOS (Apple Silicon)**, **Windows x64**, and **Linux x86_64 (DEB & ZIP)** from [GitHub Releases](https://github.com/ultimatevegance/jetclash/releases/latest) or the [official website](https://ultimatevegance.github.io/jetclash/). Windows and Linux require an `x86-64-v2` CPU.
+
+Verify the source and compare the package SHA-256 with `SHA256SUMS.txt`. Starting with [v1.0.4](docs/releases/v1.0.4.md), releases include a separate [Ed25519 signature](packaging/README.md#app-update-signature) (`SHA256SUMS.txt.sig`).
 
 **Upgrading from v1.0.3?** Install the new version manually once. Back up your data, turn off TUN and quit JetClash before replacing the package. Continue to update protected installations, DEB packages and `.portable` setups manually. Use the system package manager for DEB upgrades. Keep `.portable` and `JetClashData` together and preserve both. Never relax directory permissions or run the desktop as administrator to update.
 
@@ -72,7 +74,7 @@ Screenshots show the native app with synthetic data.
 
 Use Rust 1.100+, Python 3.11+, and the [native dependencies](.github/workflows/ci.yml) for the target OS and CPU. Run the commands from the repository root.
 
-**macOS only:** Use native Python and Rust with Xcode’s Metal tools. Packaging uses the checked-in JetClash icon. Before testing or building, run `python3 scripts/ci-native.py mac-headers` to fetch dependencies and link the GPUI shader headers in Cargo’s cache.
+**macOS (Apple Silicon):** Use native arm64 Python and Rust with Xcode’s Metal tools. Packaging uses the checked-in JetClash icon. Before testing or building, run `python3 scripts/ci-native.py mac-headers` to fetch dependencies and link the GPUI shader headers in Cargo’s cache.
 
 **All platforms** (on Windows, use `py -3` for `python3`):
 

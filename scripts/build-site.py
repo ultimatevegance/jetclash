@@ -13,7 +13,7 @@ REPO = "https://github.com/ultimatevegance/jetclash"
 VERSION = "v1.0.4"
 # Only installer names carry the tag. Source, checksum and signature names are stable.
 INSTALLERS = (
-    "macos-arm64.dmg", "macos-arm64.zip", "macos-x86_64.dmg", "macos-x86_64.zip",
+    "macos-arm64.dmg", "macos-arm64.zip",
     "windows-x86_64.zip", "linux-x86_64.zip", "linux-amd64.deb",
 )
 

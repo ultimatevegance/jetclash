@@ -58,8 +58,6 @@ impl Fixture {
             "JetClash-v1.0.5-linux-x86_64.zip",
             "JetClash-v1.0.5-macos-arm64.dmg",
             "JetClash-v1.0.5-macos-arm64.zip",
-            "JetClash-v1.0.5-macos-x86_64.dmg",
-            "JetClash-v1.0.5-macos-x86_64.zip",
             "JetClash-v1.0.5-windows-x86_64.zip",
         ] {
             let data = if name == platform.name(TAG) {
@@ -252,6 +250,7 @@ fn signed_manifest_is_exact_and_bound_to_version_and_platform() {
         text.replace('\n', "\r\n"),
         text.replacen("  ", " ", 1),
         text.replace("linux-amd64.deb", "linux-x86_64.zip"),
+        text.replace("macos-arm64", "macos-x86_64"),
         text.replace("v1.0.5-", ""),
         text.replace("v1.0.5", "v1.0.4"),
         text.replacen(&text[..1], "A", 1),
@@ -404,7 +403,6 @@ fn windows_package_requires_unix_creator_and_forward_slashes() {
 fn checks_all_native_layouts_and_windows_executable_modes() {
     for (platform, count) in [
         (Platform::MacArm, 14),
-        (Platform::MacIntel, 14),
         (Platform::Windows, 12),
         (Platform::Linux, 11),
     ] {

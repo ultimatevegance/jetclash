@@ -3,7 +3,7 @@
 Run from the repository root on the target OS and CPU with Python 3.11+,
 Rust/Cargo 1.100+, the project's native build dependencies and `assets/mark.svg`.
 
-**macOS only:** Use native 64-bit Python and Rust for the same architecture,
+**macOS (Apple Silicon):** Use native arm64 Python and Rust,
 Xcode with Metal, and the system signing and icon tools. Before the first
 test or build, run:
 
@@ -43,16 +43,16 @@ DB-IP derived GeoIP snapshot and pinned GeoSite data on every builder.
 ## Outputs
 
 `<version>` is the package version from `Cargo.toml` without the leading `v`.
-Only the seven application downloads include the version. The installed paths,
+Only the five application downloads include the version. The installed paths,
 ZIP roots and `JetClash-engine-sources.tar.gz` keep their original names.
-`<arch>` is `arm64` or `x86_64`. Each ZIP includes the indicated top-level
-directory. Extract the complete directory, retaining Unix executable modes.
+The table lists the official ZIPs starting with v1.0.4. Extract the complete
+top-level directory, retaining Unix executable modes.
 
 | Host | Directory | Archive |
 | --- | --- | --- |
-| macOS | `dist/JetClash.app` | `dist/JetClash-v<version>-macos-<arch>.zip` |
-| Linux | `dist/JetClash-linux-<arch>/` | `dist/JetClash-v<version>-linux-<arch>.zip` |
-| Windows | `dist/JetClash-windows-<arch>/` | `dist/JetClash-v<version>-windows-<arch>.zip` |
+| macOS (Apple Silicon) | `dist/JetClash.app` | `dist/JetClash-v<version>-macos-arm64.zip` |
+| Linux x86_64 | `dist/JetClash-linux-x86_64/` | `dist/JetClash-v<version>-linux-x86_64.zip` |
+| Windows x64 | `dist/JetClash-windows-x86_64/` | `dist/JetClash-v<version>-windows-x86_64.zip` |
 
 macOS places `jetclash`, `mihomo` and `jetclash-service` in `Contents/MacOS`.
 The default build embeds the fixed local job definition in the binaries.
@@ -107,7 +107,7 @@ It reads the embedded resources without running the app or using resvg.
 
 ### macOS icon
 
-Both architectures copy `packaging/JetClash.icns` offline. Packaging checks
+The macOS build copies `packaging/JetClash.icns` offline. Packaging checks
 a combined SHA-256 digest of `assets/mark.svg` and the icon. Verification
 compares the bundled bytes and uses `iconutil` to unpack all ten variants
 (16, 32, 128, 256 and 512 points at 1× and 2×).
@@ -164,11 +164,11 @@ the same checkout on the target OS:
 python3 scripts/verify-package.py
 ```
 
-The verifier defaults to the native Python CPU. Use `--arch arm64` or
-`--arch x86_64` to select an architecture explicitly, and `--dist PATH`
-to check another output directory. It reads the ZIP without extracting
-it, compares entries, bytes and modes with the staged files, and checks
-the expected layout, notices, licenses and complete Geo snapshot.
+The verifier defaults to the native Python CPU. For official packages, use
+`--arch arm64` on macOS and `--arch x86_64` on Windows and Linux. Use
+`--dist PATH` to check another output directory. The verifier reads the ZIP
+without extracting it, compares entries, bytes and modes with the staged
+files, and checks the layout, notices, licenses and complete Geo snapshot.
 Linux and Windows also check the SVG, upstream Mihomo digest and the
 ELF64 or PE32+ machine architecture of both JetClash and Mihomo. On Windows,
 it also checks the service architecture and desktop's embedded service hash.
@@ -198,8 +198,8 @@ It discards raw child diagnostics.
 
 ### Native window and single-instance behavior
 
-On a Mac with Metal, sign in at the console as a standard user. Use a
-trusted checkout with the locked Cargo dependencies already cached. The
+On an Apple Silicon Mac with Metal, sign in at the console as a standard
+user. Use a trusted checkout with the locked Cargo dependencies cached. The
 check refuses an installed JetClash app, service, launch plist or startup
 script. Close other JetClash instances before testing.
 
@@ -209,7 +209,7 @@ python3 -I scripts/smoke-window.py --dist dist
 
 To test a ZIP from a `candidate` run, check out that commit and use the
 ZIP's SHA-256 from the trusted **assemble** job. The directory only needs
-to contain the native `JetClash-v<version>-macos-<arch>.zip`:
+to contain the native `JetClash-v<version>-macos-arm64.zip`:
 
 ```sh
 python3 -I scripts/smoke-window.py --dist "$ARCHIVE_DIR" --zip-sha256 "$ZIP_SHA256"
@@ -279,15 +279,14 @@ allowing the final OS query to finish.
 python3 scripts/package-dmg.py
 ```
 
-Use this command only with a trusted native build. It takes the same
-options and runs the offline checks first.
-Use a native build on `macos-15` for Apple Silicon or `macos-15-intel` for
-Intel. It creates a compressed read-only image, runs `hdiutil verify`,
-mounts it read-only without opening Finder, checks the `/Applications`
-link and compares the mounted app with the ZIP. It copies the mounted app
+Use a trusted native Apple Silicon build (`macos-15` in CI). The command
+takes the same options and runs the offline checks first. It creates a
+compressed read-only image, runs `hdiutil verify` and mounts the image
+read-only without opening Finder. It checks the `/Applications` link and
+compares the mounted app with the ZIP. It copies the mounted app
 to a separate temporary directory, detaches the image, then rechecks the
 copy against the ZIP, verifies signatures and runs `--verify-install` there.
-Only a successful check replaces `dist/JetClash-v<version>-macos-<arch>.dmg`.
+Only a successful check replaces `dist/JetClash-v<version>-macos-arm64.dmg`.
 The check never writes to `/Applications`. No desktop session or
 preference changes are required. The image itself is unsigned.
 
@@ -302,8 +301,8 @@ Run the offline verification and image fixture tests with
 
 ## Optional Developer ID distribution
 
-Use a trusted checkout on a dedicated macOS 14+ signing machine for each
-architecture. Prepare and verify the pinned engine, install Xcode, and provide
+Use a trusted checkout on a dedicated Apple Silicon signing machine running
+macOS 14+. Prepare and verify the pinned engine, install Xcode, and provide
 one matching Developer ID Application identity and an existing `notarytool`
 Keychain profile. The first command below submits the signed app archive and
 disk image to Apple. The second rechecks the final files without submitting
@@ -327,7 +326,7 @@ signing machine if Apple rejects a submission or processing times out.
 
 Pin each protected environment to the approved tag and require a reviewer.
 `MACOS_DISTRIBUTION` in `scripts/release-assets.py` defaults to `local`.
-Only an explicit source change to `developer-id` selects the signing jobs.
+Only an explicit source change to `developer-id` selects the signing job.
 Missing or rejected credentials fail that build.
 
 - `macos-signing` (Developer ID only): set the full `DEVELOPER_ID` variable and environment
@@ -335,9 +334,9 @@ Missing or rejected credentials fail that build.
   `MACOS_CERTIFICATE_PASSWORD`, `NOTARY_KEY_BASE64` (Base64 of the App Store
   Connect team `.p8` file), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. Use
   single-line Base64. Keep all key material out of source control, workflow
-  inputs and logs. The signing jobs run after native checks on clean hosted
-  machines, require the tag commit to match `main`, use a temporary signing
-  Keychain and create the notary key file only for each submission.
+  inputs and logs. The signing job runs after native checks on a clean hosted
+  Mac, requires the tag commit to match `main`, uses a temporary signing
+  Keychain and creates the notary key file only for each submission.
 - `release-approval`: review the exact assembled artifacts, checksums and
   [system acceptance records](TUN.md) before allowing the publishing job.
   It needs no certificate or notary credentials.
@@ -359,8 +358,8 @@ without touching Keychain.
 
 ## App update signature
 
-The candidate contains nine files: seven application downloads, the engine
-source archive and `SHA256SUMS.txt` covering those eight assets. Only the
+The seven candidate files include five application downloads, the engine
+source archive and `SHA256SUMS.txt` covering those six assets. Only the
 protected publisher adds `SHA256SUMS.txt.sig`. This is a raw 64-byte Ed25519
 signature over the following bytes, in order:
 
@@ -390,10 +389,10 @@ recovery, repair and removal in isolated test environments on the target OSes.
    CI artifacts for seven days. Manual runs cannot publish a release.
 
    Choose **`candidate`** to test the assembled files. The **assemble** job
-   prints the SHA-256 of `SHA256SUMS.txt` and all eight asset hashes. Four
+   prints the SHA-256 of `SHA256SUMS.txt` and all six asset hashes. Three
    fresh guests download that same artifact by ID. Each checks every file
    against the original manifest before and after its test. The macOS
-   guests also verify the original DMGs against their ZIPs. Only the older
+   guest also verifies the original DMG against its ZIP. Only the older
    installation used for upgrade testing is built again. The candidate
    remains unchanged. Check each guest's `PASS: tested assembled
    SHA256SUMS.txt` line against the **assemble** output. Record that run,
@@ -409,7 +408,7 @@ recovery, repair and removal in isolated test environments on the target OSes.
      --artifact "$ARTIFACT_ID" --manifest-sha256 "$MANIFEST_SHA256"
    ```
 
-   This reads GitHub metadata, checks the workflow, commit and all ten
+   This reads GitHub metadata, checks the workflow, commit and all eight
    required jobs, and verifies the outer archive and every file. It writes
    a new `target/candidates/<artifact-id>/` directory without installing or
    executing the packages. A failed download leaves no partial release in
@@ -435,13 +434,13 @@ recovery, repair and removal in isolated test environments on the target OSes.
    same-path upgrade, refusal of the old grant, repair, removal and a clean
    reinstall. It does not activate TUN or operate any authentication prompts.
    `window` runs the [Windows window check](#native-window-and-single-instance-behavior).
-   `candidate` repeats `installed` on both Mac architectures and Windows
+   `candidate` repeats `installed` on macOS (Apple Silicon) and Windows
    x64, plus `window` on a separate Windows guest.
    `adapter`, `resolver` and `desktop` route only synthetic ranges. `resolver`
    also tests system DNS. Only `takeover` may replace VM default routes; it
    requires the independent `vm_default_route` checkbox. Leave that checkbox
-   clear for every other scope. Check the restored network baseline on all
-   three guests. Record interactive approval, denial and final-package testing
+   clear for every other scope. Check the restored network baseline on both
+   service guests. Record interactive approval, denial and final-package testing
    separately, including the exact commit and SHA-256 of each distribution.
 2. After the release hold is lifted, review the final notes and pin the
    exact version in the workflow's tag filter and publisher `RELEASE_REF`.
@@ -480,9 +479,9 @@ recovery, repair and removal in isolated test environments on the target OSes.
    independent work. With the maintainer's approval, delete only that
    draft in GitHub Releases, keeping the tested tag, then rerun the failed
    publication job. Never delete or overwrite a public release as a retry.
-4. Confirm that the public release has ten files: seven application downloads,
+4. Confirm that the eight public files include five application downloads,
    `JetClash-engine-sources.tar.gz`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`.
-   Verify the [signature](#app-update-signature) and all eight digests. Check
+   Verify the [signature](#app-update-signature) and all six digests. Check
    whether Pages is already running or deployed for this commit. A push before
    publication validates the site but skips deployment. If needed, run
    `gh workflow run pages.yml --ref main` once after publication, then verify

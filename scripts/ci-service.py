@@ -24,7 +24,6 @@ PKG = runpy.run_path(str(ROOT / "scripts/package-jetclash.py"))
 CI = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
 TARGETS = {
     "aarch64-apple-darwin": ("darwin", "macOS"),
-    "x86_64-apple-darwin": ("darwin", "macOS"),
     "x86_64-pc-windows-msvc": ("win32", "Windows"),
 }
 CANDIDATE = "JETCLASH_TEST_CANDIDATE_SHA256"

@@ -45,7 +45,7 @@ class NativeTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "macOS header preparation uses Unix symlinks")
     def test_mac_header_link_is_reusable_and_preserves_conflicts(self):
         native = runpy.run_path(str(ROOT / "scripts/ci-native.py"))
-        target = "x86_64-apple-darwin"
+        target = "aarch64-apple-darwin"
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CARGO_HOME=tmp), \
                 patch("subprocess.run") as run:
             source = Path(tmp) / "registry/src/index.crates.io-test/gpui-0.3.0"
@@ -330,7 +330,7 @@ class ReleaseTests(unittest.TestCase):
 
         with patch.dict(R["publish"].__globals__, api=changed), self.assertRaisesRegex(ValueError, "changed"):
             R["publish"](self.folder)
-        self.assertEqual(len(self.draft["assets"]), 10)
+        self.assertEqual(len(self.draft["assets"]), 8)
         self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
     def test_lightweight_tag_is_insufficient_for_local_distribution(self):
@@ -391,7 +391,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(TAG, "v" + package["project_version"]())
         self.assertIn(f"tags: [{TAG}]", (ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
         downloads = {f"JetClash-{TAG}-{suffix}" for suffix in (
-            "macos-arm64.dmg", "macos-arm64.zip", "macos-x86_64.dmg", "macos-x86_64.zip",
+            "macos-arm64.dmg", "macos-arm64.zip",
             "windows-x86_64.zip", "linux-x86_64.zip", "linux-amd64.deb")}
         self.assertEqual(R["ASSETS"], downloads | {"JetClash-engine-sources.tar.gz"})
         self.assertEqual((R["SUMS"], R["SIGNATURE"]), ("SHA256SUMS.txt", SIG))
@@ -462,14 +462,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_draft_then_publish(self):
         self.assemble()
-        self.assertEqual(len(list(self.folder.iterdir())), 9)
+        self.assertEqual(len(list(self.folder.iterdir())), 7)
         self.assertIn(f"JetClash-{TAG}-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
         for path in self.folder.iterdir():
             if path.name != R["SUMS"]:
                 self.assertEqual(path.read_bytes(), b"\x00\xff\r\n" + path.name.encode())
         R["publish"](self.folder)
         self.assertEqual(self.candidate_source.call_args_list, [call(self.run, self.artifact, SHA)] * 2)
-        self.assertEqual(len(self.draft["assets"]), 10)
+        self.assertEqual(len(self.draft["assets"]), 8)
         self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
 
     def test_only_verified_publish_step_receives_key(self):
@@ -557,7 +557,7 @@ class ReleaseTests(unittest.TestCase):
         self.candidate_source.side_effect = ["sha256:" + "d" * 64, ValueError("rerun")]
         with self.assertRaisesRegex(ValueError, "rerun"):
             R["publish"](self.folder)
-        self.assertEqual(len(self.draft["assets"]), 10)
+        self.assertEqual(len(self.draft["assets"]), 8)
         self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
     def test_publisher_rejects_empty_large_or_linked_manifests(self):

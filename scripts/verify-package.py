@@ -43,7 +43,10 @@ def options(description, mac_only=False, *, release=False, pinned_zip=False):
     if not system or arch not in ARCHES or (mac_only and system != "macos"):
         parser.error("unsupported host for this command")
     require(not args.dist.is_symlink(), "dist must not be a symlink")
-    result = args.dist.absolute(), system, arch, f"{ARCHES[arch]}-{suffix}"
+    target = f"{ARCHES[arch]}-{suffix}"
+    if target not in ENGINE["MIHOMO_SHA"]:
+        parser.error(f"unsupported target: {target}")
+    result = args.dist.absolute(), system, arch, target
     if pinned_zip:
         return *result, args.zip_sha256
     if release:
@@ -102,8 +105,8 @@ def check_zip(app, archive, *, extract_to=None):
 
 def candidate_files(system, arch):
     """Paths from the checkout, never derived from names in a downloaded ZIP."""
-    require((system, arch) in {("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64")},
-            "Expected a local macOS or Windows x64 package")
+    require((system, arch) in {("macos", "arm64"), ("windows", "x86_64")},
+            "Expected a local macOS arm64 or Windows x64 package")
     mac = system == "macos"
     app = Path("JetClash.app/Contents" if mac else "JetClash-windows-x86_64")
     resources = app / "Resources" if mac else app

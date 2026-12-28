@@ -12,7 +12,6 @@ const FILE_LIMIT: u64 = 192 << 20;
 #[derive(Clone, Copy)]
 pub(super) enum Platform {
     MacArm,
-    MacIntel,
     Windows,
     Linux,
 }
@@ -21,7 +20,6 @@ impl Platform {
     pub(super) fn native() -> Option<Self> {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("macos", "aarch64") => Some(Self::MacArm),
-            ("macos", "x86_64") => Some(Self::MacIntel),
             ("windows", "x86_64") => Some(Self::Windows),
             ("linux", "x86_64") if cfg!(target_env = "gnu") => Some(Self::Linux),
             _ => None,
@@ -30,7 +28,7 @@ impl Platform {
 
     fn root(self) -> &'static str {
         match self {
-            Self::MacArm | Self::MacIntel => "JetClash.app/Contents",
+            Self::MacArm => "JetClash.app/Contents",
             Self::Windows => "JetClash-windows-x86_64",
             Self::Linux => "JetClash-linux-x86_64",
         }
@@ -39,7 +37,6 @@ impl Platform {
     pub(super) fn name(self, tag: &str) -> String {
         let target = match self {
             Self::MacArm => "macos-arm64",
-            Self::MacIntel => "macos-x86_64",
             Self::Windows => "windows-x86_64",
             Self::Linux => "linux-x86_64",
         };
@@ -48,7 +45,7 @@ impl Platform {
 
     // Match candidate_files and the native pathlib ordering in package-jetclash.py.
     pub(super) fn layout(self) -> Vec<(String, bool)> {
-        let mac = matches!(self, Self::MacArm | Self::MacIntel);
+        let mac = matches!(self, Self::MacArm);
         let root = self.root();
         let resources = if mac { "Resources/" } else { "" };
         let mut files: Vec<_> = [
@@ -64,7 +61,7 @@ impl Platform {
         .map(|name| (format!("{root}/{resources}{name}"), false))
         .into();
         let extra: &[(&str, bool)] = match self {
-            Self::MacArm | Self::MacIntel => &[
+            Self::MacArm => &[
                 ("Info.plist", false),
                 ("_CodeSignature/CodeResources", false),
                 ("Resources/JetClash.icns", false),

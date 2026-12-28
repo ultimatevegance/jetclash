@@ -113,9 +113,9 @@ def tun_native():
                             ROOT / "packaging/window-observer.m"], check=True)
             subprocess.run([*cmd, "-mmacosx-version-min=13.0", "-fsyntax-only", "daemon.m"],
                            cwd=source / "macos", check=True)
-            subprocess.run([*cmd, "-mmacosx-version-min=10.15", "-DJC_TEST_OLD_SDK",
+            subprocess.run([*cmd, "-mmacosx-version-min=11.0", "-DJC_TEST_OLD_SDK",
                             "-fsyntax-only", "client.m"], cwd=source / "macos", check=True)
-            subprocess.run([*cmd, "-mmacosx-version-min=10.15", "tests.m", "client.m",
+            subprocess.run([*cmd, "-mmacosx-version-min=11.0", "tests.m", "client.m",
                             "-framework", "Foundation", "-framework", "Security",
                             "-framework", "ServiceManagement", "-o", binary],
                            cwd=source / "macos", check=True)
@@ -131,8 +131,8 @@ def tun_native():
                             "-framework", "Foundation", "-framework", "Security",
                             "-framework", "ServiceManagement", "-o", transport],
                            cwd=source / "macos", check=True)
-            # Use a temporary test identity even on Intel. Only anonymous,
-            # process-local endpoints; this executable cannot register a job.
+            # The temporary identity is only for anonymous, process-local
+            # endpoints. This executable cannot register a job.
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
                             "--identifier", "app.justus.JetClash", transport], check=True)
             subprocess.run([transport], cwd=source / "macos", check=True, timeout=30)

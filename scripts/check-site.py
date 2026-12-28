@@ -26,7 +26,7 @@ FILES = set()
 if VERSION:
     FILES = {f"JetClash-{VERSION}-{suffix}" for suffix in build["INSTALLERS"]}
     FILES.update({"JetClash-engine-sources.tar.gz", "SHA256SUMS.txt", "SHA256SUMS.txt.sig"})
-    assert len(FILES) == 10
+    assert len(FILES) == 8
     assert FILES == set(RELEASE["ASSETS"]) | {RELEASE["SUMS"], RELEASE["SIGNATURE"]}
 PREVIEW_FORBIDDEN = re.compile(
     r"/releases(?:[/?#]|$)|v[0-9]+\.[0-9]+\.[0-9]+|JetClash-(?:macos|windows|linux|engine-sources)|SHA256SUMS\.txt",
@@ -122,7 +122,7 @@ def static():
         if not VERSION:
             assert not PREVIEW_FORBIDDEN.search(unquote(unescape(html))), path
             assert f'class="primary" href="{build["REPO"]}"' in html
-        required = (VERSION, "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38",
+        required = (VERSION, "Apple Silicon", "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38",
                     f"JetClash-{VERSION}-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
                     "SHA256SUMS.txt.sig", "Ed25519", "/Applications/JetClash.app",
                     "GPL-3.0", "CC BY-SA 4.0") if VERSION else ()

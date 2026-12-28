@@ -67,7 +67,7 @@ class PreparationTests(unittest.TestCase):
             sleep.assert_called_once_with(1)
 
     def test_pinned_dns_failure_recovers(self):
-        url = next(module["assets"]("x86_64-apple-darwin", {})).url
+        url = next(module["assets"]("aarch64-apple-darwin", {})).url
         with patch("urllib.request.urlopen") as request, patch("time.sleep") as sleep:
             response = request.return_value.__enter__.return_value
             response.headers = {}
@@ -162,7 +162,11 @@ class PreparationTests(unittest.TestCase):
                 self.assertEqual(sha(module["fetch"](Asset(name, "", digest), None)), digest)
 
     def test_release_matrix(self):
-        self.assertEqual(len(module["MIHOMO_SHA"]), 6)
+        self.assertEqual(set(module["MIHOMO_SHA"]), {
+            "aarch64-apple-darwin",
+            "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
+            "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
+        })
         for target in module["MIHOMO_SHA"]:
             with self.subTest(target=target):
                 files = list(module["assets"](target, module["GEO_SHA"]))
