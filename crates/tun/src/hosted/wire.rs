@@ -102,6 +102,29 @@ pub struct Call {
     pub timeout_ms: u32,
 }
 
+/// Only a fixed diagnostic may cross the service boundary. The caller still
+/// needs a separate Stopped receipt to attest process exit and cleanup.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TcpIssue {
+    Listeners,
+    Firewall,
+}
+
+impl TcpIssue {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Listeners => msgid!("Could not verify the TUN TCP listeners."),
+            Self::Firewall => msgid!("Could not verify the TUN firewall rule."),
+        }
+    }
+}
+
+impl std::fmt::Display for TcpIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub enum Reply {
@@ -122,6 +145,7 @@ pub enum Reply {
         pid: u32,
     },
     Rejected,
+    TcpNotReady(TcpIssue),
     Committed,
     Checked,
     Stopped {

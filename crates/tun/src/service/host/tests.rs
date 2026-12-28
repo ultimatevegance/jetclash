@@ -184,6 +184,30 @@ fn late_receipt_waits_for_exclusive_stop_and_requires_the_same_owner() -> Result
 }
 
 #[test]
+fn activation_diagnostics_are_limited_to_the_failed_commit() -> Result<()> {
+    for op in [Operation::Commit, Operation::Check] {
+        let (mut client, mut service) = pair()?;
+        let task = thread::spawn(move || {
+            let result = lease(&mut service, IO, IO, |_| {
+                Err(anyhow::anyhow!("private details").context(wire::TcpIssue::Firewall))
+            });
+            assert!(result.is_err());
+            service.respond(Reply::Stopped { clean: false })
+        });
+        wire::write(&mut client, &op, 1024)?;
+        if op == Operation::Commit {
+            assert_eq!(
+                client.reply()?,
+                Reply::TcpNotReady(wire::TcpIssue::Firewall)
+            );
+        }
+        assert_eq!(client.reply()?, Reply::Stopped { clean: false });
+        task.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn only_one_commit_can_reach_the_network_callback() -> Result<()> {
     for duplicate in [false, true] {
         let (mut client, mut service) = pair()?;

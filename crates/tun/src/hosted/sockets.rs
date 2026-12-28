@@ -1,6 +1,8 @@
 //! IP Helper reports the UDP bind owner, but exposes no UDP peer or
 //! connection state. Parse each necessary family/transport table just once.
 use super::{Endpoint, TCP, UDP};
+use crate::hosted::{V4, V6};
+use std::net::SocketAddr;
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
@@ -63,18 +65,23 @@ impl Table {
     }
 
     fn scan(self, family: u16, buf: &[u32], pid: u32, need: &mut [Endpoint]) -> bool {
-        let mut observe = |owner, ip: &[u8], local_port: u32| {
+        self.visit(family, buf, |owner, ip, port| {
             if owner != pid {
                 return;
             }
-            // Only the low WORD is defined and it is in network byte order.
-            let port = u16::from_be(local_port as u16);
             if let Ok(i) = need.binary_search_by_key(&port, |row| row.port) {
                 let row = &mut need[i];
                 if (row.len == 0 || row.len as usize == ip.len()) && &row.ip[..ip.len()] == ip {
                     row.required &= !self.bit();
                 }
             }
+        })
+    }
+
+    fn visit(self, family: u16, buf: &[u32], mut row: impl FnMut(u32, &[u8], u16)) -> bool {
+        let mut observe = |owner, ip: &[u8], local_port: u32| {
+            // Only the low WORD is defined and it is in network byte order.
+            row(owner, ip, u16::from_be(local_port as u16));
         };
         match (family, self) {
             (AF_INET, Self::Tcp) => {
@@ -160,6 +167,41 @@ impl Table {
     }
 }
 
+// System and mixed bind an ephemeral TCP port on the tunnel in each
+// enabled family. The separately configured DNS listener is not that port.
+fn forwarder(family: u16, buf: &[u32], pid: u32, dns: Option<SocketAddr>) -> Option<u16> {
+    let net = if family == AF_INET { V4 } else { V6 };
+    let addr = net.parse::<ipnet::IpNet>().ok()?.addr();
+    let expected = Endpoint::new(addr, 0, TCP);
+    let mut found = None;
+    let mut ambiguous = false;
+    let valid = Table::Tcp.visit(family, buf, |owner, ip, port| {
+        if owner == pid
+            && port != 0
+            && ip == &expected.ip[..expected.len as usize]
+            && Some(SocketAddr::new(addr, port)) != dns
+        {
+            ambiguous |= found.replace(port).is_some();
+        }
+    });
+    found.filter(|_| valid && pid > 1 && !ambiguous)
+}
+
+#[cfg(windows)]
+pub fn tunnel_tcp(pid: u32, ipv6: bool, dns: Option<SocketAddr>) -> Option<(u16, Option<u16>)> {
+    let read = |family| {
+        let mut port = None;
+        let ok = Table::Tcp.contains(family, |buf| {
+            port = forwarder(family, buf, pid, dns);
+            port.is_some()
+        });
+        port.filter(|_| ok)
+    };
+    let v4 = read(AF_INET)?;
+    let v6 = if ipv6 { Some(read(AF_INET6)?) } else { None };
+    Some((v4, v6))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +209,47 @@ mod tests {
 
     const PID: u32 = 987;
     const PORT: u16 = 15053;
+
+    #[test]
+    fn forwarders_require_a_distinct_listening_socket_on_each_tunnel_address() {
+        let listening = MIB_TCP_STATE_LISTEN as u32;
+        let port = u32::from(PORT.to_be());
+        let address = u32::from_ne_bytes([198, 18, 0, 1]);
+        let v4 = [1, listening, address, port, 0, 0, PID];
+        let mut v6 = [0; 15];
+        v6[0] = 1;
+        v6[1] = u32::from_ne_bytes([0xfd, 0xfe, 0xdc, 0xba]);
+        v6[2] = u32::from_ne_bytes([0x98, 0x76, 0, 0]);
+        v6[4] = u32::from_ne_bytes([0, 0, 0, 1]);
+        v6[6] = port;
+        v6[13] = listening;
+        v6[14] = PID;
+        for (family, rows, ip, port_index, state) in [
+            (AF_INET, v4.as_slice(), 2, 3, 1),
+            (AF_INET6, v6.as_slice(), 1, 6, 13),
+        ] {
+            let read = |buf: &[u32]| forwarder(family, buf, PID, None);
+            assert_eq!(read(rows), Some(PORT));
+            assert_eq!(forwarder(family, rows, PID + 1, None), None);
+            assert_eq!(read(&rows[..rows.len() - 1]), None);
+            for (field, value) in [(ip, 0), (port_index, 0), (state, 5)] {
+                let mut wrong = rows.to_vec();
+                wrong[field] = value;
+                assert_eq!(read(&wrong), None, "family {family}, field {field}");
+            }
+            let mut duplicate = rows.to_vec();
+            duplicate[0] = 2;
+            duplicate.extend_from_slice(&rows[1..]);
+            duplicate[rows.len() + port_index - 1] = u32::from((PORT + 1).to_be());
+            assert_eq!(read(&duplicate), None);
+        }
+        assert_eq!(
+            forwarder(AF_INET, &v4, PID, Some("198.18.0.1:15053".parse().unwrap())),
+            None
+        );
+        v6[5] = 1;
+        assert_eq!(forwarder(AF_INET6, &v6, PID, None), None);
+    }
 
     #[test]
     fn owner_pid_tables_require_exact_family_transport_port_and_scope() {

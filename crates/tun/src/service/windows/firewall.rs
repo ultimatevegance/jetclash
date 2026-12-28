@@ -92,7 +92,10 @@ fn lookup(rules: &INetFwRules, name: &str, path: &str) -> Result<bool> {
     }
 }
 
-fn examine(bin: &Path, remove: bool) -> Result<()> {
+fn with_rules<T>(
+    bin: &Path,
+    inspect: impl FnOnce(&INetFwRules, &str, &str, &BSTR) -> Result<T>,
+) -> Result<T> {
     let path = bin.to_str().context(INVALID)?;
     let name = format!("sing-tun ({path})");
     // SAFETY: use only the OS in-process firewall policy COM server. All
@@ -103,14 +106,31 @@ fn examine(bin: &Path, remove: bool) -> Result<()> {
         let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
         let rules = policy.Rules()?;
         let key = BSTR::from(&name);
+        inspect(&rules, &name, path, &key)
+    }
+}
+
+pub(super) fn present(bin: &Path) -> Result<bool> {
+    with_rules(bin, |rules, name, path, key| {
+        if !lookup(rules, name, path)? {
+            return Ok(false);
+        }
+        // SAFETY: the rule collection is live in the current apartment.
+        ensure!(exact(&unsafe { rules.Item(key)? }, name, path)?, INVALID);
+        Ok(true)
+    })
+}
+
+fn examine(bin: &Path, remove: bool) -> Result<()> {
+    // SAFETY: both calls use the same live collection and exact name in this apartment.
+    with_rules(bin, |rules, name, path, key| unsafe {
         ownership::examine(
             remove,
-            || lookup(&rules, &name, path),
-            || exact(&rules.Item(&key)?, &name, path),
-            || Ok(rules.Remove(&key)?),
-        )?;
-    }
-    Ok(())
+            || lookup(rules, name, path),
+            || exact(&rules.Item(key)?, name, path),
+            || Ok(rules.Remove(key)?),
+        )
+    })
 }
 
 pub(super) fn absent(bin: &Path) -> Result<()> {

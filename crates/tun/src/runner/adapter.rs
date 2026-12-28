@@ -93,6 +93,21 @@ pub(crate) fn selected() -> Option<(&'static str, &'static [Case])> {
 }
 
 impl Case {
+    fn verify_session_traffic(self, session: &Session) -> Result<()> {
+        self.verify_traffic().with_context(|| {
+            let healthy = session.healthy();
+            #[cfg(windows)]
+            if matches!(self.stack, "mixed" | "system") {
+                // Inspect the failed session before teardown. The fixture has
+                // no standalone DNS listener; do not log ports or process IDs.
+                let listeners =
+                    crate::hosted::tunnel_tcp(session.access().pid(), self.ipv6, None).is_some();
+                return format!("Lease healthy={healthy}, TCP forwarders present={listeners}");
+            }
+            format!("Lease healthy={healthy}")
+        })
+    }
+
     pub(super) fn verify_traffic(self) -> Result<()> {
         ensure!(selected().is_some_and(|(_, cases)| cases.contains(&self)));
         if self.dns != "disabled" {
@@ -133,10 +148,11 @@ impl Case {
         exercise(self.settings()?, self.ipv6, |session, doc| {
             session.commit().context("Native activation")?;
             check(session, doc, true)?;
-            self.verify_traffic()?;
+            self.verify_session_traffic(session)?;
             if self.strict {
                 reconfigure(session, doc).context("Active rule reload")?;
-                self.verify_traffic().context("Traffic after reload")?;
+                self.verify_session_traffic(session)
+                    .context("Traffic after reload")?;
             }
             if self.auto && self.dns == "disabled" {
                 verified =

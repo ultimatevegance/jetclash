@@ -4,6 +4,8 @@ mod adapter;
 mod listeners;
 mod policy;
 mod recovery;
+#[cfg(windows)]
+pub use listeners::tunnel_tcp;
 pub use listeners::{Listeners, owns_dns};
 use recovery::Pending;
 pub use recovery::{interrupted, reconcile};
@@ -533,6 +535,7 @@ fn monitor(
     let mut active = false;
     let mut attempted = false;
     let mut stopped = None;
+    let mut service_stopping = false;
     loop {
         let commit = match rx.recv_timeout(interval) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -572,6 +575,11 @@ fn monitor(
                 stopped = Some(clean);
                 false
             }
+            Ok(Reply::TcpNotReady(issue)) if commit.is_some() => {
+                life.interrupt(issue.message());
+                service_stopping = true;
+                false
+            }
             Ok(r) if r != expected => false,
             Ok(_) if (active || commit.is_some()) && !guard.verify(commit.is_some()) => {
                 life.interrupt(ACTIVE_DNS);
@@ -602,7 +610,11 @@ fn monitor(
     life.revoke();
     ch.reset(CHANGE);
     let receipt = stopped.or_else(|| {
-        wire::write(ch, &Operation::Stop, 1024).ok()?;
+        // A failed Commit has already ended the service's command loop.
+        // Its diagnostic is not a receipt: still require a separate Stopped.
+        if !service_stopping {
+            wire::write(ch, &Operation::Stop, 1024).ok()?;
+        }
         match ch.reply().ok()? {
             Reply::Stopped { clean } => Some(clean),
             _ => None,

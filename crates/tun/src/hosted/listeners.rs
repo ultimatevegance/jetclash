@@ -6,6 +6,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 #[cfg(any(windows, test))]
 #[path = "sockets.rs"]
 mod windows;
+#[cfg(windows)]
+pub use windows::tunnel_tcp;
 
 const TCP: u8 = 1;
 const UDP: u8 = 2;

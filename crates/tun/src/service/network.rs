@@ -62,15 +62,22 @@ pub(super) struct Audit {
 }
 
 pub(super) fn settle(budget: Duration, mut check: impl FnMut() -> bool) -> bool {
+    try_settle(budget, || Ok(check())).unwrap_or(false)
+}
+
+pub(super) fn try_settle(
+    budget: Duration,
+    mut check: impl FnMut() -> Result<bool>,
+) -> Result<bool> {
     let end = Instant::now() + budget;
     let mut delay = Duration::from_millis(25);
     loop {
-        if check() {
-            return true;
+        if check()? {
+            return Ok(true);
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return false;
+            return Ok(false);
         }
         std::thread::sleep(left.min(delay));
         delay = (delay * 2).min(Duration::from_millis(300));

@@ -446,7 +446,15 @@ fn lease(
         }
         ensure!(active || Instant::now() < deadline, INVALID);
         ensure!(op != Operation::Commit || !active, INVALID);
-        apply(op)?;
+        if let Err(error) = apply(op) {
+            if op == Operation::Commit
+                && let Some(issue) = error.downcast_ref::<wire::TcpIssue>()
+            {
+                ch.reset(RESPONSE);
+                ch.respond(Reply::TcpNotReady(*issue))?;
+            }
+            return Err(error);
+        }
         let reply = if op == Operation::Commit {
             active = true;
             Reply::Committed
@@ -559,6 +567,8 @@ impl Child {
                     pid,
                     self.audit.index.context(INVALID)?,
                 )?;
+                #[cfg(windows)]
+                self.audit.verify(pid)?;
                 ensure!(
                     state.attached() && self.process.running()? && listeners.owned_by(pid),
                     INVALID

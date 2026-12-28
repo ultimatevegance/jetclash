@@ -152,6 +152,34 @@ fn checks_cannot_activate_and_only_a_clean_receipt_confirms_cleanup() -> Result<
 }
 
 #[test]
+fn tcp_diagnostics_never_authorize_commit_or_attest_cleanup() -> Result<()> {
+    for issue in [wire::TcpIssue::Listeners, wire::TcpIssue::Firewall] {
+        for clean in [Some(true), Some(false), None] {
+            let result = exercise(Guard::default(), |ch, tx| {
+                let rx = commit(tx);
+                assert!(read(ch)? == Operation::Commit);
+                ch.respond(Reply::TcpNotReady(issue))?;
+                assert!(!rx.recv_timeout(IO)?);
+                if let Some(clean) = clean {
+                    ch.respond(Reply::Stopped { clean })?;
+                }
+                Ok(())
+            })?;
+            let expected = match clean {
+                Some(true) => Ok(()),
+                Some(false) => Err(UNCLEAN),
+                None => Err(UNCONFIRMED),
+            };
+            assert_eq!(
+                result,
+                (expected, clean.is_some(), 0, Some(issue.message()))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn approval_revocation_and_dns_changes_close_the_lease() -> Result<()> {
     for mode in ["denied", "before", "publish", "revoked", "duplicate"] {
         let guard = Guard {

@@ -11,13 +11,13 @@ mod wintun;
 use super::{
     assets,
     host::{self, Owner},
-    network::{Audit, settle},
+    network::{Audit, settle, try_settle},
 };
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use child::{Process, spawn};
 use jetclash_tun::{
     Action,
-    hosted::Policy,
+    hosted::{Policy, wire::TcpIssue},
     windows::{
         Installation, Listener, Pipe,
         identity::{self, Desktop},
@@ -39,7 +39,7 @@ use std::{
         Mutex, OnceLock,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{
@@ -337,6 +337,19 @@ impl Guard {
         }
         if let Some(filters) = &self.filters {
             filters.verify(work.map(|w| w.dir.as_path()), policy, pid, index)?;
+        }
+        if let Some(work) = work
+            && ownership::system_tcp(policy)
+        {
+            let mut ready = ownership::TcpReady::default();
+            try_settle(Duration::from_secs(2), || {
+                let ports = jetclash_tun::hosted::tunnel_tcp(pid, policy.ipv6, policy.dns);
+                ready.observe(Instant::now(), ports, || {
+                    firewall::present(&work.bin).context(TcpIssue::Firewall)
+                })
+            })?
+            .then_some(())
+            .context(TcpIssue::Listeners)?;
         }
         Ok(())
     }

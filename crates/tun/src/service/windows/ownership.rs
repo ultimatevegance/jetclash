@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use jetclash_tun::hosted::{Adapter, Policy};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{DI_NEEDREBOOT, DI_NEEDRESTART};
 
 const INVALID: &str = "Unconfirmed firewall ownership";
@@ -92,8 +93,44 @@ pub(super) fn verify(
             && (!active || baseline),
         INVALID
     );
-    // Only these two stacks use the pinned core's system TCP listener.
-    Ok(matches!(policy.adapter.stack.as_str(), "mixed" | "system"))
+    Ok(system_tcp(policy))
+}
+
+pub(super) fn system_tcp(policy: &Policy) -> bool {
+    matches!(policy.adapter.stack.as_str(), "mixed" | "system")
+}
+
+type Ports = (u16, Option<u16>);
+
+/// The pinned core starts its system TCP forwarders separately from UDP.
+/// Require two matching observations of the sockets and firewall state.
+/// A private rule is optional, but a conflicting one is always terminal.
+#[derive(Default)]
+pub(super) struct TcpReady {
+    first: Option<(Instant, Ports, bool)>,
+}
+
+impl TcpReady {
+    pub(super) fn observe(
+        &mut self,
+        now: Instant,
+        ports: Option<Ports>,
+        rule: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        let Some(ports) = ports else {
+            self.first = None;
+            return Ok(false);
+        };
+        let first = self.first.filter(|(_, prior, _)| *prior == ports);
+        if let Some((since, _, _)) = first
+            && now.saturating_duration_since(since) < Duration::from_millis(200)
+        {
+            return Ok(false);
+        }
+        let present = rule()?;
+        self.first = Some((now, ports, present));
+        Ok(first.is_some_and(|(_, _, prior)| prior == present))
+    }
 }
 
 pub(super) fn matches(
@@ -129,6 +166,49 @@ pub(super) fn examine(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn no_private_rule_is_valid_but_a_new_rule_must_settle() -> Result<()> {
+        let start = Instant::now();
+        let ports = Some((50001, None));
+        for appears in [false, true] {
+            let mut ready = TcpReady::default();
+            assert!(!ready.observe(start, ports, || Ok(false))?);
+            let later = start + Duration::from_millis(250);
+            assert_eq!(ready.observe(later, ports, || Ok(appears))?, !appears);
+            if appears {
+                assert!(ready.observe(later + Duration::from_millis(250), ports, || Ok(true))?);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tcp_requires_stable_forwarders_and_rejects_conflicting_rules() -> Result<()> {
+        let mut ready = TcpReady::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let both = Some((50001, Some(50002)));
+        let present = || Ok(true);
+        assert!(!ready.observe(at(0), None, || panic!("no forwarder"))?);
+        assert!(!ready.observe(at(10), both, || Ok(false))?);
+        assert!(!ready.observe(at(300), both, present)?);
+        assert!(!ready.observe(at(350), both, present)?);
+        assert!(!ready.observe(at(400), None, present)?);
+        assert!(!ready.observe(at(550), both, present)?);
+        assert!(!ready.observe(at(750), Some((50001, Some(50003))), present)?);
+        assert!(!ready.observe(at(950), both, present)?);
+        assert!(!ready.observe(at(1150), both, || Ok(false))?);
+        assert!(!ready.observe(at(1200), both, || panic!("too soon to rescan"))?);
+        assert!(!ready.observe(at(1400), both, present)?);
+        assert!(ready.observe(at(1600), both, present)?);
+        assert!(
+            ready
+                .observe(at(1800), both, || anyhow::bail!(INVALID))
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn removal_requires_a_stable_target_and_unambiguous_installer_results() {
