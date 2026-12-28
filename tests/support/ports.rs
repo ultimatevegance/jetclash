@@ -1,8 +1,8 @@
 //! Loopback sockets shared by native core tests and integration tests.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::{
     collections::HashSet,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     net::{IpAddr, TcpListener, UdpSocket},
 };
 
@@ -11,7 +11,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct FixturePorts {
     pub(crate) used: HashSet<u16>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     claims: Vec<UdpSocket>,
 }
 
@@ -32,23 +32,33 @@ impl FixturePorts {
         host: impl Into<IpAddr>,
     ) -> Result<(TcpListener, UdpSocket, u16)> {
         let host = host.into();
+        let mut last = io::Error::from(ErrorKind::AddrInUse);
+        let conflict = |e: &io::Error| {
+            e.kind() == ErrorKind::AddrInUse || (cfg!(windows) && e.raw_os_error() == Some(10013))
+        };
         for _ in 0..64 {
-            // Darwin assigns outbound ports from 49152..=65535 by default.
-            // Keep a separate loopback claim in 32768..49152 while releasing
-            // the real pair for Mihomo. Parallel fixtures cannot pick it up.
-            #[cfg(target_os = "macos")]
+            // Keep both the pair and its claim below the default dynamic range
+            // on Windows and macOS. A run of TCP ports may be reserved for UDP.
+            // The claim survives releasing the real pair for Mihomo.
+            #[cfg(any(target_os = "macos", windows))]
             let candidate = 16384 + uuid::Uuid::new_v4().as_fields().1 % 16384;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             let claim = match Self::claim(candidate) {
                 Ok(socket) => socket,
-                Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+                Err(e) if conflict(&e) => {
+                    last = e;
+                    continue;
+                }
                 Err(e) => return Err(e.into()),
             };
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             let candidate = 0;
             let tcp = match TcpListener::bind((host, candidate)) {
                 Ok(tcp) => tcp,
-                Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+                Err(e) if conflict(&e) => {
+                    last = e;
+                    continue;
+                }
                 Err(e) => return Err(e.into()),
             };
             let port = tcp.local_addr()?.port();
@@ -57,18 +67,18 @@ impl FixturePorts {
             }
             match UdpSocket::bind((host, port)) {
                 Ok(udp) => {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     self.claims.push(claim);
                     return Ok((tcp, udp, port));
                 }
-                Err(e) if e.kind() == ErrorKind::AddrInUse => continue,
+                Err(e) if conflict(&e) => last = e,
                 Err(e) => return Err(e.into()),
             }
         }
-        bail!("no distinct TCP/UDP port on {host}")
+        Err(last).with_context(|| format!("no distinct TCP/UDP port on {host} after 64 attempts"))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn claim(port: u16) -> std::io::Result<UdpSocket> {
         UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port + 16384))
     }

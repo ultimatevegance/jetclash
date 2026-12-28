@@ -96,16 +96,54 @@ async fn udp_restage_keeps_the_socket_until_the_protocol_is_removed() -> Result<
     Ok(())
 }
 
+#[test]
+fn udp_bridge_only_retries_specific_port_conflicts() {
+    use io::ErrorKind;
+    assert!(source_port_conflict(&ErrorKind::AddrInUse.into()));
+    assert_eq!(
+        source_port_conflict(&io::Error::from_raw_os_error(10013)),
+        cfg!(windows)
+    );
+    for kind in [
+        ErrorKind::AddrNotAvailable,
+        ErrorKind::InvalidInput,
+        ErrorKind::PermissionDenied,
+        ErrorKind::OutOfMemory,
+    ] {
+        assert!(!source_port_conflict(&kind.into()), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn udp_bridge_releases_both_sides_of_rejected_source_ports() -> Result<()> {
+    let mut ports = crate::fixture_ports::FixturePorts::default();
+    let (tcp, held_udp, udp_busy) = ports.pair(LOCAL)?;
+    let (held_tcp, udp, tcp_busy) = ports.pair(LOCAL)?;
+    let (free_tcp, free_udp, free) = ports.pair(LOCAL)?;
+    drop((tcp, udp, free_tcp, free_udp));
+
+    let socket = udp_source([udp_busy, tcp_busy, free])?;
+    assert_eq!(socket.local_addr()?, (LOCAL, free).into());
+    let _probe = std::net::UdpSocket::bind(socket.local_addr()?)?;
+    let _released_tcp = std::net::TcpListener::bind((LOCAL, udp_busy))?;
+    let _released_udp = std::net::UdpSocket::bind((LOCAL, tcp_busy))?;
+    assert_eq!(held_udp.local_addr()?.port(), udp_busy);
+    assert_eq!(held_tcp.local_addr()?.port(), tcp_busy);
+    Ok(())
+}
+
 #[tokio::test]
 async fn udp_bridge_skips_an_occupied_datagram_port_without_claiming_it() -> Result<()> {
     let listener = TcpListener::bind((LOCAL, 0)).await?;
-    let (port, udp) = (0..32)
-        .find_map(|_| {
-            let tcp = std::net::TcpListener::bind((LOCAL, 0)).ok()?;
-            let addr = tcp.local_addr().ok()?;
-            Some((addr.port(), std::net::UdpSocket::bind(addr).ok()?))
-        })
-        .context("no free TCP/UDP pair")?;
+    let mut ports = crate::fixture_ports::FixturePorts::default();
+    let (tcp, udp, port) = ports.pair(LOCAL)?;
+    drop(tcp);
+    let occupied = std::net::UdpSocket::bind((LOCAL, port)).unwrap_err();
+    assert!(
+        occupied.kind() == io::ErrorKind::AddrInUse
+            || (cfg!(windows) && occupied.raw_os_error() == Some(10013)),
+        "{occupied:?}"
+    );
     let socket = udp_source(std::iter::once(port).chain([0; 16]))?;
     let source = socket.local_addr()?;
     assert_eq!(source.ip(), LOCAL);
@@ -115,8 +153,10 @@ async fn udp_bridge_skips_an_occupied_datagram_port_without_claiming_it() -> Res
     let connection = socket.connect(listener.local_addr()?).await?;
     assert_eq!(connection.local_addr()?, source);
     assert_eq!(listener.accept().await?.1, source);
-    let error = udp_source([port; 4]).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    let mut candidates = [port; 4].into_iter();
+    let error = udp_source(&mut candidates).unwrap_err();
+    assert_eq!(candidates.len(), 0);
+    assert_eq!(error.raw_os_error(), occupied.raw_os_error());
     // Discarded candidates must release their TCP binds without disturbing UDP.
     let _tcp = TcpListener::bind((LOCAL, port)).await?;
     assert_eq!(udp.local_addr()?.port(), port);

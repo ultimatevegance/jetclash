@@ -76,20 +76,48 @@ struct Gateway {
     used: AtomicBool,
 }
 
+// Only for a specific port selected for the private bridge. An error
+// allocating an ephemeral port (bind to zero) must propagate unchanged.
+fn source_port_conflict(error: &io::Error) -> bool {
+    // Winsock also reports WSAEACCES for excluded or exclusively held ports.
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(10013) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::AddrInUse
+}
+
 // Mihomo's UDP loop detector compares the VLESS TCP peer's port with
 // outbound UDP ports. Reject a collision before sending a request. This
 // probe is best effort: another flow can open after the UDP bind closes.
 fn udp_source(ports: impl IntoIterator<Item = u16>) -> io::Result<TcpSocket> {
-    for port in ports {
-        let socket = TcpSocket::new_v4()?;
-        socket.bind((LOCAL, port).into())?;
-        match std::net::UdpSocket::bind(socket.local_addr()?) {
-            Ok(_) => return Ok(socket),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+    use std::net::UdpSocket as Datagram;
+
+    let mut last = io::ErrorKind::AddrInUse.into();
+    for (attempt, port) in ports.into_iter().enumerate() {
+        let tcp = TcpSocket::new_v4()?;
+        // TCP and UDP have independent ephemeral allocators. Alternate which
+        // one picks the number and hold its bind until the other succeeds.
+        let paired = if attempt % 2 == 0 {
+            match tcp.bind((LOCAL, port).into()) {
+                Ok(()) => Datagram::bind(tcp.local_addr()?).map(drop),
+                Err(e) if port == 0 => return Err(e),
+                Err(e) => Err(e),
+            }
+        } else {
+            match Datagram::bind((LOCAL, port)) {
+                Ok(udp) => tcp.bind(udp.local_addr()?),
+                Err(e) if port == 0 => return Err(e),
+                Err(e) => Err(e),
+            }
+        };
+        match paired {
+            Ok(()) => return Ok(tcp),
+            Err(e) if source_port_conflict(&e) => last = e,
             Err(e) => return Err(e),
         }
     }
-    Err(io::ErrorKind::AddrInUse.into())
+    Err(last)
 }
 
 impl Gateway {

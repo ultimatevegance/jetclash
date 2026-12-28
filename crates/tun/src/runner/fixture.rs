@@ -124,15 +124,32 @@ pub(crate) fn empty_child_root(prefix: &str) -> Result<PathBuf> {
 // The two ephemeral port allocators are independent. Only retry a conflict
 // while allocating a fresh pair. Cleanup always rebinds the original port.
 pub(crate) fn port_pair() -> Result<(TcpListener, UdpSocket)> {
+    let mut last = std::io::Error::from(ErrorKind::AddrInUse);
     for _ in 0..32 {
-        let tcp = TcpListener::bind(("127.0.0.1", 0))?;
+        // On Windows a consecutive block of TCP dynamic ports may be
+        // excluded for UDP. Pick independent numbers for the guest fixture.
+        #[cfg(windows)]
+        let port = 16384 + uuid::Uuid::new_v4().as_fields().1 % 16384;
+        #[cfg(not(windows))]
+        let port = 0;
+        let tcp = match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(tcp) => tcp,
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::AddrInUse || e.raw_os_error() == Some(10013) => {
+                last = e;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         match UdpSocket::bind(tcp.local_addr()?) {
             Ok(udp) => return Ok((tcp, udp)),
-            Err(error) if error.kind() == ErrorKind::AddrInUse => continue,
+            Err(e) if e.kind() == ErrorKind::AddrInUse => last = e,
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(10013) => last = e,
             Err(error) => return Err(error.into()),
         }
     }
-    anyhow::bail!("No free loopback port pair")
+    Err(last).context("No free loopback port pair after 32 attempts")
 }
 
 // Remove the opposite half at each bit on the path to the desired CIDR.

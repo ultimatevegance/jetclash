@@ -33,7 +33,7 @@ fn jetclash_core_supervisor() -> Result<()> {
     jetclash::watchdog::libtest_entry()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn fixture_claim_outlives_the_released_pair() -> Result<()> {
     let mut ports = FixturePorts::default();
@@ -41,9 +41,11 @@ fn fixture_claim_outlives_the_released_pair() -> Result<()> {
     assert!((16384..32768).contains(&port));
     let _tcp = TcpListener::bind((HOST, port))?;
     let _udp = UdpSocket::bind((HOST, port))?;
-    assert_eq!(
-        FixturePorts::claim(port).unwrap_err().kind(),
-        std::io::ErrorKind::AddrInUse
+    let occupied = FixturePorts::claim(port).unwrap_err();
+    assert!(
+        occupied.kind() == std::io::ErrorKind::AddrInUse
+            || (cfg!(windows) && occupied.raw_os_error() == Some(10013)),
+        "{occupied:?}"
     );
     drop(ports);
     FixturePorts::claim(port)?;
