@@ -1187,6 +1187,7 @@
   "TUN service disconnected.": "TUN hizmetiyle bağlantı kesildi.",
   "TUN service is unavailable on this system. Use the system proxy.": "TUN hizmeti bu sistemde kullanılamıyor. Sistem proxy’sini kullanın.",
   "TUN status unknown": "TUN durumu bilinmiyor",
+  "TUN stopped. Once the network is stable, retry TUN cleanup to verify DNS.": "TUN durduruldu. Ağ kararlı hâle geldiğinde DNS ayarlarının geri yüklendiğini doğrulamak için “TUN temizliğini yinele”yi seçin.",
   "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.": "TUN yalnızca yerleşik kararlı çekirdeği kullanır. Varsayılan olarak sistem DNS’ini ve ağ yollarını yönetir, kapatıldığında geçici ayarları kaldırır. Açma veya kapatma sırasında bağlantılar kısa süreliğine kesilebilir.\n\nUygulamadan çıktıktan veya çekirdeği durdurduktan sonra TUN’u elle yeniden açın. Hizmet yetkisi korunur.",
   "Target host": "Hedef ana bilgisayar",
   "Target port": "Hedef port",

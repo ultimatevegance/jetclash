@@ -1187,6 +1187,7 @@
   "TUN service disconnected.": "Se perdió la conexión con el servicio TUN.",
   "TUN service is unavailable on this system. Use the system proxy.": "El servicio TUN no está disponible en este sistema. Usa el proxy del sistema.",
   "TUN status unknown": "Se desconoce el estado de TUN",
+  "TUN stopped. Once the network is stable, retry TUN cleanup to verify DNS.": "TUN se ha detenido. Cuando la red esté estable, selecciona «Reintentar limpieza de TUN» para comprobar que se haya restaurado el DNS.",
   "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.": "TUN solo usa el núcleo estable incluido. De forma predeterminada, gestiona el DNS y las rutas del sistema y elimina los ajustes temporales al desactivarse. Al activar o desactivar TUN, las conexiones pueden interrumpirse brevemente.\n\nSi cierras la aplicación o detienes el núcleo, vuelve a activar TUN manualmente. Se conserva la autorización del servicio.",
   "Target host": "Host de destino",
   "Target port": "Puerto de destino",

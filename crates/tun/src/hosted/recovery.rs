@@ -248,7 +248,9 @@ impl Pending {
         }
         // A new service cannot replace the pre-activation DNS baseline
         // retained by the original desktop process.
-        ensure!(!self.armed() || original.removed(), UNRESTORED);
+        if self.armed() && !original.removed() {
+            return Err(super::cleanup_error(UNRESTORED));
+        }
         self.clear().map_err(|_| anyhow::anyhow!(RECORD_ERROR))
     }
 }

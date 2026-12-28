@@ -339,7 +339,7 @@ impl Lease {
             Ok(()) => error,
             Err(cleanup) => error
                 .context(format!("{cleanup:#}"))
-                .context(UnconfirmedTun),
+                .context(UnconfirmedTun::General),
         }
     }
 }
@@ -865,7 +865,7 @@ mod tests {
             let message = format!("{error:#}");
             assert_eq!(
                 Mihomo::cleanup_warning(&error),
-                Some(UnconfirmedTun.to_string())
+                Some(UnconfirmedTun::General.to_string())
             );
             assert!(!message.contains("TUN is off"), "{case}: {message}");
             assert!(

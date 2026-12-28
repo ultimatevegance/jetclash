@@ -1187,6 +1187,7 @@
   "TUN service disconnected.": "انقطع الاتصال بخدمة TUN.",
   "TUN service is unavailable on this system. Use the system proxy.": "خدمة TUN غير متاحة على هذا النظام. استخدم وكيل النظام.",
   "TUN status unknown": "حالة TUN غير معروفة",
+  "TUN stopped. Once the network is stable, retry TUN cleanup to verify DNS.": "توقف TUN. عندما تستقر الشبكة، اختر «إعادة محاولة تنظيف TUN» للتحقق من استعادة إعدادات DNS.",
   "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.": "يستخدم TUN النواة المستقرة المضمّنة فقط. يدير افتراضيًا إعدادات DNS ومسارات النظام ويزيل الإعدادات المؤقتة عند إيقافه. قد تنقطع الاتصالات لفترة وجيزة عند تشغيله أو إيقافه.\n\nبعد الخروج من التطبيق أو إيقاف النواة، أعد تشغيل TUN يدويًا. يظل إذن الخدمة ساريًا.",
   "Target host": "المضيف الوجهة",
   "Target port": "منفذ الوجهة",

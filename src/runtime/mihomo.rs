@@ -92,7 +92,11 @@ type Lease = std::convert::Infallible;
 // this distinction through every layer of startup and rollback, including
 // failures that also stopped the process or restored the ordinary proxy.
 #[derive(Debug)]
-struct UnconfirmedTun;
+enum UnconfirmedTun {
+    General,
+    #[cfg(target_os = "macos")]
+    OriginalDns,
+}
 
 impl std::fmt::Display for UnconfirmedTun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,10 +116,14 @@ fn stop_result(restored: Result<()>, stopped: Result<()>, released: Result<()>) 
     };
     match (process, released) {
         (result, Ok(())) => result,
-        (Ok(()), Err(cleanup)) => Err(cleanup.context(UnconfirmedTun)),
+        #[cfg(target_os = "macos")]
+        (Ok(()), Err(cleanup)) if cleanup.is::<jetclash_tun::hosted::DnsNotRestored>() => {
+            Err(cleanup.context(UnconfirmedTun::OriginalDns))
+        }
+        (Ok(()), Err(cleanup)) => Err(cleanup.context(UnconfirmedTun::General)),
         (Err(other), Err(cleanup)) => Err(cleanup
             .context(format!("{other:#}"))
-            .context(UnconfirmedTun)),
+            .context(UnconfirmedTun::General)),
     }
 }
 
@@ -1228,9 +1236,15 @@ pub struct Mihomo {
 
 impl Mihomo {
     pub(crate) fn cleanup_warning(error: &anyhow::Error) -> Option<String> {
-        error
-            .downcast_ref::<UnconfirmedTun>()
-            .map(ToString::to_string)
+        let warning = error.downcast_ref::<UnconfirmedTun>()?;
+        Some(match warning {
+            UnconfirmedTun::General => warning.to_string(),
+            #[cfg(target_os = "macos")]
+            UnconfirmedTun::OriginalDns => {
+                msgid!("TUN stopped. Once the network is stable, retry TUN cleanup to verify DNS.")
+                    .to_owned()
+            }
+        })
     }
 
     pub fn new(root: &Path) -> Self {
@@ -1581,7 +1595,7 @@ impl Mihomo {
             if jetclash_tun::hosted::interrupted(&self.root) {
                 self.interrupted.get_or_insert(Interrupted::Detached);
             }
-            ensure!(self.interrupted.is_none(), UnconfirmedTun);
+            ensure!(self.interrupted.is_none(), UnconfirmedTun::General);
         }
         let ready = if self.live.is_some() {
             Err(anyhow::anyhow!("Previous core has not stopped"))
@@ -1620,7 +1634,7 @@ impl Mihomo {
     }
     fn check_lease(&self) -> Result<()> {
         #[cfg(any(target_os = "macos", windows))]
-        ensure!(self.interrupted.is_none(), UnconfirmedTun);
+        ensure!(self.interrupted.is_none(), UnconfirmedTun::General);
         ensure!(
             !self.proxy.owns_lease() || self.proxy.active(),
             msgid!("Restore previous proxy settings")
@@ -1702,7 +1716,7 @@ impl Mihomo {
         };
         if live.tunnel_lost() {
             #[cfg(any(target_os = "macos", windows))]
-            ensure!(live.control != Control::StopOnly, UnconfirmedTun);
+            ensure!(live.control != Control::StopOnly, UnconfirmedTun::General);
             let reason = msgid!("TUN service disconnected.");
             #[cfg(any(target_os = "macos", windows))]
             let reason = live
@@ -1931,7 +1945,7 @@ impl Mihomo {
             let detail = result.err().map(|e| format!("; {e:#}")).unwrap_or_default();
             return error
                 .context(format!("{failure}{detail}"))
-                .context(UnconfirmedTun);
+                .context(UnconfirmedTun::General);
         }
         error.context(match result {
             Ok(()) if had_proxy => {
@@ -2236,9 +2250,30 @@ mod tests {
             assert_eq!(message.contains("lease error"), mask & 4 != 0);
             assert_eq!(
                 Mihomo::cleanup_warning(&error),
-                (mask & 4 != 0).then(|| UnconfirmedTun.to_string())
+                (mask & 4 != 0).then(|| UnconfirmedTun::General.to_string())
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_confirmed_stop_with_pending_dns_gets_the_network_retry_hint() {
+        use jetclash_tun::hosted::DnsNotRestored;
+
+        for (proxy, core) in [(true, true), (true, false), (false, true), (false, false)] {
+            let result = stop_result(
+                proxy.then_some(()).context("proxy restore failed"),
+                core.then_some(()).context("process exit unconfirmed"),
+                Err(DnsNotRestored.into()),
+            );
+            let error = result.unwrap_err().context("lease lost");
+            assert!(error.is::<UnconfirmedTun>());
+            assert!(format!("{error:#}").contains(&DnsNotRestored.to_string()));
+            let notice = Mihomo::cleanup_warning(&error).unwrap();
+            assert_eq!(notice.contains("retry TUN cleanup"), proxy && core);
+            assert_eq!(notice.contains("system proxy"), !proxy || !core);
+        }
+        assert!(Mihomo::cleanup_warning(&DnsNotRestored.into()).is_none());
     }
 
     #[test]

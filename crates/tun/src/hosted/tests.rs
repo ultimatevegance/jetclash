@@ -11,6 +11,7 @@ struct Guard {
     changed_after: bool,
     revoke_after_commit: bool,
     stale_dns: bool,
+    check_dns: Option<Box<dyn Fn(usize) -> bool + Send>>,
     checks: AtomicUsize,
 }
 
@@ -24,7 +25,7 @@ impl Approval for Guard {
     fn verify(&self, first: bool) -> bool {
         let prior = self.checks.fetch_add(1, Ordering::Relaxed);
         assert_eq!(first, prior == 0);
-        !self.changed_after
+        !self.changed_after && self.check_dns.as_ref().is_none_or(|verify| verify(prior))
     }
     fn removed(&self) -> bool {
         !self.stale_dns
@@ -72,6 +73,50 @@ fn commit(tx: &mpsc::Sender<Command>) -> mpsc::Receiver<bool> {
     let (reply, rx) = mpsc::sync_channel(1);
     tx.send(Command::Commit(reply)).unwrap();
     rx
+}
+
+// Drive the real monitor over one anonymous channel. Every simulated DNS
+// observation must follow a successful attestation on that same lease.
+#[cfg(target_os = "macos")]
+pub(crate) fn replay_dns(
+    check: impl Fn(usize) -> bool + Send + 'static,
+    heartbeats: usize,
+    interrupted: bool,
+    restored: bool,
+) -> Result<()> {
+    let guard = Guard {
+        stale_dns: !restored,
+        check_dns: Some(Box::new(check)),
+        ..Default::default()
+    };
+    let result = exercise(guard, |ch, tx| {
+        assert!(read(ch)? == Operation::Check);
+        let committed = commit(tx);
+        ch.respond(Reply::Checked)?;
+        assert!(read(ch)? == Operation::Commit);
+        ch.respond(Reply::Committed)?;
+        assert!(committed.recv_timeout(IO)?);
+        for tick in 1..=heartbeats {
+            assert!(read(ch)? == Operation::Check, "lease lost at tick {tick}");
+            if tick == heartbeats && !interrupted {
+                tx.send(Command::Stop).unwrap();
+            }
+            ch.respond(Reply::Checked)?;
+        }
+        assert!(read(ch)? == Operation::Stop);
+        ch.respond(Reply::Stopped { clean: true })
+    })?;
+    let expected = if restored { Ok(()) } else { Err(UNRESTORED) };
+    assert_eq!(
+        result,
+        (
+            expected,
+            true,
+            heartbeats + 1,
+            interrupted.then_some(ACTIVE_DNS)
+        )
+    );
+    Ok(())
 }
 
 #[test]
@@ -635,6 +680,8 @@ fn late_receipt_never_starts_another_service_or_skips_dns() -> Result<()> {
     };
     let error = pending.retry(&stale, Ok(true), never).unwrap_err();
     assert_eq!(error.to_string(), UNRESTORED);
+    #[cfg(target_os = "macos")]
+    assert!(error.is::<DnsNotRestored>());
     assert_ne!(UNRESTORED, UNCONFIRMED);
     assert!(interrupted(temp.path()));
     pending.retry(&Guard::default(), Ok(true), never)?;

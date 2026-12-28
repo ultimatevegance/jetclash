@@ -56,6 +56,32 @@ impl std::fmt::Display for UnknownLaunch {
 }
 impl std::error::Error for UnknownLaunch {}
 
+/// The service confirmed a clean stop but the desktop has not yet seen
+/// the original DNS resolver return. The recovery record is still required.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub struct DnsNotRestored;
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for DnsNotRestored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(UNRESTORED)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl std::error::Error for DnsNotRestored {}
+
+// This applies only to the original desktop's audit after a confirmed stop.
+// A failed probe of a replacement service cannot establish that the core exited.
+fn cleanup_error(reason: &'static str) -> anyhow::Error {
+    #[cfg(target_os = "macos")]
+    if reason == UNRESTORED {
+        return DnsNotRestored.into();
+    }
+    anyhow::Error::msg(reason)
+}
+
 struct Life {
     alive: AtomicBool,
     exited: AtomicBool,
@@ -421,7 +447,7 @@ impl Session {
                 self.pending.clear().map_err(|_| RECORD_ERROR)
             });
         }
-        self.cleanup.map_err(anyhow::Error::msg)?;
+        self.cleanup.map_err(cleanup_error)?;
         ensure!(self.access.exited(), UNCONFIRMED);
         Ok(())
     }
@@ -587,4 +613,4 @@ fn monitor(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

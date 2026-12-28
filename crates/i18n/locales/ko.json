@@ -1187,6 +1187,7 @@
   "TUN service disconnected.": "TUN 서비스 연결이 끊어졌습니다.",
   "TUN service is unavailable on this system. Use the system proxy.": "이 시스템에서는 TUN 서비스를 사용할 수 없습니다. 시스템 프록시를 사용하세요.",
   "TUN status unknown": "TUN 상태 알 수 없음",
+  "TUN stopped. Once the network is stable, retry TUN cleanup to verify DNS.": "TUN이 중지되었습니다. 네트워크가 안정되면 ‘TUN 정리 다시 시도’를 눌러 DNS가 복원되었는지 확인하세요.",
   "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.": "TUN은 내장된 안정 버전 코어만 사용합니다. 기본적으로 시스템 DNS와 경로를 관리하며, 끄면 임시 설정을 삭제합니다. 켜거나 끌 때 연결이 잠시 끊어질 수 있습니다.\n\n앱을 종료하거나 코어를 중지한 후에는 TUN을 수동으로 다시 켜세요. 서비스 승인은 유지됩니다.",
   "Target host": "대상 호스트",
   "Target port": "대상 포트",
