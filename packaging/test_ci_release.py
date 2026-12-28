@@ -237,18 +237,19 @@ class ReleaseTests(unittest.TestCase):
         # Publication runs on Ubuntu; other hosts may only have LibreSSL.
         candidates = [R["OPENSSL"]]
         if sys.platform == "darwin":
-            candidates += ["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"]
+            candidates += ["/opt/homebrew/bin/openssl", "/opt/homebrew/opt/openssl@3/bin/openssl",
+                           "/usr/local/opt/openssl@3/bin/openssl"]
         if os.name == "nt":
             self.skipTest("Publisher uses Unix stdin")
         candidates.append(shutil.which("openssl"))
         for exe in candidates:
             if exe and Path(exe).is_file() and subprocess.check_output(
-                    [exe, "version"], env={}).startswith(b"OpenSSL 3."):
+                    [exe, "version"], env={}).startswith((b"OpenSSL 3.", b"OpenSSL 4.")):
                 break
         else:
             if sys.platform.startswith("linux"):
-                self.fail("OpenSSL 3 required on the publishing platform")
-            self.skipTest("OpenSSL 3 unavailable")
+                self.fail("OpenSSL 3+ required on the publishing platform")
+            self.skipTest("OpenSSL 3+ unavailable")
         self.enterContext(patch.dict(R["publish"].__globals__, OPENSSL=exe, sign_manifest=R["sign_manifest"]))
         private = subprocess.check_output([exe, "genpkey", "-algorithm", "Ed25519", "-outform", "DER"], env={})
         self.spki = subprocess.check_output([exe, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
@@ -264,8 +265,15 @@ class ReleaseTests(unittest.TestCase):
 
     def api(self, endpoint, method="GET", *, payload=None, upload=None):
         self.calls.append((method, endpoint))
+        blob_sha = R["git_blob_sha"](self.public)
         if endpoint == f"contents/crates/update-key.bin?ref={SHA}":
-            return {"type": "file", "encoding": "base64", "content": base64.encodebytes(self.public).decode()}
+            # GitHub's contents API may re-encode binary bytes without NULs as UTF-8.
+            mangled = self.public.decode("latin1").encode("utf-8")
+            return {"type": "file", "size": len(self.public), "sha": blob_sha,
+                    "encoding": "base64", "content": base64.encodebytes(mangled).decode()}
+        if endpoint == f"git/blobs/{blob_sha}":
+            return {"sha": blob_sha, "size": len(self.public), "encoding": "base64",
+                    "content": base64.encodebytes(self.public).decode()}
         if endpoint == "releases?per_page=100&page=1":
             return self.history
         if endpoint == "git/ref/heads/main":
@@ -459,6 +467,31 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Publisher differs"):
             R["publish"](self.folder)
         self.assertFalse(self.calls)
+
+    def test_bytes_at_reads_verified_git_blob_without_contents_transcoding(self):
+        self.public = (ROOT / "crates/update-key.bin").read_bytes()
+        self.assertEqual(len(self.public), 32)
+        self.assertEqual(R["bytes_at"]("crates/update-key.bin", SHA), self.public)
+        blob_sha = R["git_blob_sha"](self.public)
+        good_meta = {"type": "file", "size": 32, "sha": blob_sha}
+        good_blob = {"sha": blob_sha, "encoding": "base64",
+                     "content": base64.encodebytes(self.public).decode()}
+        for bad_meta in ({"type": "symlink", "size": 32, "sha": blob_sha},
+                         {"type": "file", "size": "32", "sha": blob_sha},
+                         {"type": "file", "size": 32, "sha": "z" * 40}):
+            with patch.dict(R["bytes_at"].__globals__, api=lambda *_: bad_meta), \
+                    self.assertRaisesRegex(ValueError, "Invalid release metadata"):
+                R["bytes_at"]("crates/update-key.bin", SHA)
+        for bad_blob, msg in (
+            ({"sha": blob_sha, "encoding": "utf-8", "content": ""}, "Invalid release blob"),
+            ({"sha": "0" * 40, "encoding": "base64", "content": good_blob["content"]}, "Invalid release blob"),
+            (dict(good_blob, content=base64.encodebytes(bytes(32)).decode()), "Corrupted release blob"),
+            (dict(good_blob, content=base64.encodebytes(self.public[:-1]).decode()), "Corrupted release blob"),
+        ):
+            def fake(ep):
+                return good_meta if ep.startswith("contents/") else bad_blob
+            with patch.dict(R["bytes_at"].__globals__, api=fake), self.assertRaisesRegex(ValueError, msg):
+                R["bytes_at"]("crates/update-key.bin", SHA)
 
     def test_draft_then_publish(self):
         self.assemble()

@@ -146,10 +146,22 @@ def api(endpoint, method="GET", *, payload=None, upload=None):
         conn.close()
 
 
+def git_blob_sha(raw):
+    return hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
+
+
 def bytes_at(path, sha):
     data = api(f"contents/{path}?ref={sha}")
-    require(data["type"] == "file" and data["encoding"] == "base64", "Invalid release metadata")
-    return base64.b64decode(data["content"].replace("\n", ""), validate=True)
+    blob_sha = data.get("sha", "")
+    require(data.get("type") == "file" and isinstance(data.get("size"), int)
+            and re.fullmatch("[0-9a-f]{40}", blob_sha), "Invalid release metadata")
+    blob = api(f"git/blobs/{blob_sha}")
+    require(blob.get("encoding") == "base64" and blob.get("sha") == blob_sha,
+            "Invalid release blob")
+    raw = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+    require(len(raw) == data["size"] and git_blob_sha(raw) == blob_sha,
+            "Corrupted release blob")
+    return raw
 
 
 def text_at(path, sha):
@@ -325,7 +337,7 @@ def sign_manifest(work, tag, manifest, public):
     # RFC 8410: canonical PKCS#8 with a 32-byte seed, and matching Ed25519 SPKI.
     require(private.startswith(bytes.fromhex("302e020100300506032b657004220420")),
             "Expected Ed25519 PKCS#8 update signing key")
-    require(openssl("version").startswith(b"OpenSSL 3."), "Expected OpenSSL 3")
+    require(openssl("version").startswith((b"OpenSSL 3.", b"OpenSSL 4.")), "Expected OpenSSL 3+")
     spki = bytes.fromhex("302a300506032b6570032100") + public
     require(openssl("pkey", "-inform", "DER", "-pubout", "-outform", "DER", stdin=private) == spki,
             "Update signing key differs from tagged public key")
