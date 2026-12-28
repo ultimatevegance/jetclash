@@ -4,7 +4,20 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    cc::Build::new()
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    let mut build = cc::Build::new();
+    if std::env::var_os("MACOSX_DEPLOYMENT_TARGET").is_none() {
+        match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("aarch64") => {
+                build.flag("-mmacosx-version-min=11.0");
+            }
+            Ok("x86_64") => {
+                build.flag("-mmacosx-version-min=10.15");
+            }
+            _ => {}
+        }
+    }
+    build
         .file("native/macos/menu.m")
         .flag("-fobjc-arc")
         .flag("-fblocks")

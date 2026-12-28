@@ -16,7 +16,7 @@ static NSAttributedString *text(NSString *value, NSFont *font, NSColor *color) {
 static NSAttributedString *fit(NSAttributedString *value, CGFloat limit) {
     if (!value.length || value.size.width <= limit) return value;
     NSAttributedString *dots = [[NSAttributedString alloc] initWithString:@"…"
-        attributes:[value attributesAtIndex:0 effectiveRange:NULL]];
+        attributes:[value attributesAtIndex:value.length - 1 effectiveRange:NULL]];
     NSUInteger lo = 0, hi = value.length;
     while (lo < hi) {
         NSUInteger mid = (lo + hi) / 2;
@@ -96,19 +96,22 @@ void jc_menu_note(NSMenuItem *item, NSString *value, bool footer) {
 }
 
 void jc_menu_test(NSMenuItem *item, NSString *name) {
-    NSImage *bolt = [NSImage imageWithSystemSymbolName:@"bolt" accessibilityDescription:nil];
-    if (!bolt) return;
-    __weak NSMenuItem *weakItem = item;
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(15, 15) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        NSColor *ink = weakItem.highlighted ? NSColor.selectedMenuItemTextColor : NSColor.systemBlueColor;
-        NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPaletteColors:@[ink]];
-        [[bolt imageWithSymbolConfiguration:config] drawInRect:rect];
-        return YES;
-    }];
-    image.cacheMode = NSImageCacheNever;
-    item.attributedTitle = columns(text(name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium], nil),
-                                   attachment(image), nodeWidth);
+    item.title = name;
     item.accessibilityLabel = name;
+    if (@available(macOS 12, *)) {
+        NSImage *bolt = [NSImage imageWithSystemSymbolName:@"bolt" accessibilityDescription:nil];
+        if (!bolt) return;
+        __weak NSMenuItem *weakItem = item;
+        NSImage *image = [NSImage imageWithSize:NSMakeSize(15, 15) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+            NSColor *ink = weakItem.highlighted ? NSColor.selectedMenuItemTextColor : NSColor.systemBlueColor;
+            NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPaletteColors:@[ink]];
+            [[bolt imageWithSymbolConfiguration:config] drawInRect:rect];
+            return YES;
+        }];
+        image.cacheMode = NSImageCacheNever;
+        item.attributedTitle = columns(text(name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium], nil),
+                                       attachment(image), nodeWidth);
+    }
 }
 
 // In a tracking menu the switch cannot take keyboard focus. Send its VoiceOver
@@ -264,7 +267,8 @@ void jc_menu_node(NSMenuItem *item, NSString *name, NSString *reading, int tone)
 - (void)refresh {
     NSFont *title = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
     NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-    NSMutableAttributedString *value = [text(@"●  ", [NSFont systemFontOfSize:9], self.color) mutableCopy];
+    NSString *dot = @"●  ";
+    NSMutableAttributedString *value = [text(dot, [NSFont systemFontOfSize:9], self.color) mutableCopy];
     [value appendAttributedString:text(self.status, font, NSColor.secondaryLabelColor)];
     if (self.epoch >= 0) {
         unsigned long long seconds = MAX(0, NSProcessInfo.processInfo.systemUptime - self.epoch);
@@ -273,7 +277,10 @@ void jc_menu_node(NSMenuItem *item, NSString *name, NSString *reading, int tone)
         NSFont *digits = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
         [value appendAttributedString:text(time, digits, NSColor.secondaryLabelColor)];
     }
-    self.item.attributedTitle = columns(text(@"JetClash", title, nil), fit(value, mainWidth - 82), mainWidth);
+    NSAttributedString *line = fit(value, mainWidth - 82);
+    self.item.attributedTitle = columns(text(@"JetClash", title, nil), line, mainWidth);
+    self.item.accessibilityLabel = [@"JetClash, " stringByAppendingString:[value.string substringFromIndex:dot.length]];
+    self.item.toolTip = line == value ? nil : self.item.accessibilityLabel;
 }
 - (void)start:(NSNotification *)notification {
     if (self.timer || notification.object != self.item.menu) return;
