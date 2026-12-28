@@ -71,7 +71,7 @@ impl Active {
         self.audit.verify(pid)?;
         #[cfg(windows)]
         self.guard.verify(
-            None,
+            false,
             &self.audit.policy,
             pid,
             self.audit.index.context(INVALID)?,
@@ -379,8 +379,17 @@ fn serve_reserved(
         ch.reset(RESPONSE);
         return ch.respond(Reply::NotStarted { id });
     };
-    let _ = child.serve(ch);
-    publish_stop(ch, child.stop())
+    serve_child(ch, &mut child, Child::serve, Child::stop)
+}
+
+fn serve_child<T>(
+    ch: &mut Channel,
+    child: &mut T,
+    serve: impl FnOnce(&mut T, &mut Channel) -> Result<()>,
+    stop: impl FnOnce(&mut T) -> Option<Receipt>,
+) -> Result<()> {
+    let _ = serve(child, ch);
+    publish_stop(ch, stop(child))
 }
 
 fn publish_stop(ch: &mut Channel, result: Option<Receipt>) -> Result<()> {
@@ -425,11 +434,82 @@ fn reserve(ch: &mut Channel) -> Result<Uuid> {
     Ok(id)
 }
 
+// Leave room for the response and for the client to receive it. No worker
+// owns the child, lifetime pipe, workspace lock or journal writes.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+pub(super) struct Commit<'a> {
+    ch: &'a Channel,
+    end: Instant,
+}
+
+#[cfg(any(windows, test))]
+impl<'a> Commit<'a> {
+    fn new(ch: &'a Channel) -> Self {
+        Self {
+            ch,
+            end: Instant::now() + (wire::CHANGE_TIMEOUT - RESPONSE - Duration::from_secs(1)),
+        }
+    }
+
+    pub(super) fn limit(self, budget: Duration) -> Self {
+        Self {
+            end: self.end.min(Instant::now() + budget),
+            ..self
+        }
+    }
+
+    pub(super) fn remaining(self) -> Result<Duration> {
+        ensure!(!halting() && self.ch.awaiting_reply(), INVALID);
+        self.end
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .context(INVALID)
+    }
+
+    pub(super) fn run<T: Send + 'static>(
+        self,
+        check: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        self.remaining()?;
+        let (tx, rx) = mpsc::channel();
+        let end = self.end;
+        thread::Builder::new()
+            .name("tun-commit".into())
+            .spawn(move || {
+                // A stuck OS query must not accumulate more workers on retries.
+                #[cfg(windows)]
+                static QUERY: Mutex<()> = Mutex::new(());
+                #[cfg(windows)]
+                let Ok(slot) = QUERY.try_lock() else { return };
+                if Instant::now() >= end {
+                    return;
+                }
+                let result = check();
+                #[cfg(windows)]
+                drop(slot);
+                let _ = tx.send(result);
+            })?;
+        loop {
+            let wait = self.remaining()?.min(Duration::from_millis(50));
+            match rx.recv_timeout(wait) {
+                Ok(result) => {
+                    self.remaining()?;
+                    return result;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => anyhow::bail!(INVALID),
+            }
+        }
+    }
+}
+
 fn lease(
     ch: &mut Channel,
     heartbeat: Duration,
     prepare: Duration,
-    mut apply: impl FnMut(Operation) -> Result<()>,
+    mut apply: impl FnMut(Operation, &Channel) -> Result<()>,
 ) -> Result<()> {
     let deadline = Instant::now() + prepare;
     let mut active = false;
@@ -446,7 +526,7 @@ fn lease(
         }
         ensure!(active || Instant::now() < deadline, INVALID);
         ensure!(op != Operation::Commit || !active, INVALID);
-        if let Err(error) = apply(op) {
+        if let Err(error) = apply(op, ch) {
             if op == Operation::Commit
                 && let Some(issue) = error.downcast_ref::<wire::TcpIssue>()
             {
@@ -545,34 +625,32 @@ impl Child {
         *CURRENT.lock().ok().context(INVALID)? = Some(state.clone());
         ch.reset(RESPONSE);
         ch.respond(Reply::Started { id: state.id, pid })?;
-        lease(ch, LEASE, PREPARE, |op| {
+        lease(ch, LEASE, PREPARE, |op, _ch| {
+            #[cfg(windows)]
+            let commit = Commit::new(_ch);
             ensure!(state.attached() && self.process.running()?, INVALID);
             let active = state.active.get();
             if op == Operation::Commit {
                 ensure!(active.is_none() && !self.attempted, INVALID);
                 let listeners = state.changes.listeners.try_lock().ok().context(INVALID)?;
-                state.api.check(&state.policy, false)?;
+                #[cfg(target_os = "macos")]
+                {
+                    state.api.check(&state.policy, false)?;
+                    self.audit.before()?;
+                    ensure!(state.attached() && listeners.owned_by(pid), INVALID);
+                    self.work.arm(&state.policy)?;
+                    self.attempted = true;
+                    state.api.toggle(&state.policy, true)?;
+                    self.audit.confirm(pid)?;
+                }
                 #[cfg(windows)]
-                let guard = platform::Guard::prepare(&self.work, &state.policy)?;
-                self.audit.before()?;
-                ensure!(state.attached() && listeners.owned_by(pid), INVALID);
-                self.work.arm(&state.policy)?;
-                self.attempted = true;
-                state.api.toggle(&state.policy, true)?;
-                self.audit.confirm(pid)?;
-                #[cfg(windows)]
-                guard.verify(
-                    Some(&self.work),
-                    &state.policy,
-                    pid,
-                    self.audit.index.context(INVALID)?,
-                )?;
-                #[cfg(windows)]
-                self.audit.verify(pid)?;
+                let guard = self.commit_windows(commit, &listeners)?;
                 ensure!(
                     state.attached() && self.process.running()? && listeners.owned_by(pid),
                     INVALID
                 );
+                #[cfg(windows)]
+                commit.remaining()?;
                 state
                     .active
                     .set(Active {
@@ -597,6 +675,47 @@ impl Child {
         })
     }
 
+    #[cfg(windows)]
+    fn commit_windows(
+        &mut self,
+        commit: Commit<'_>,
+        listeners: &Listeners,
+    ) -> Result<platform::Guard> {
+        let state = self.state.clone();
+        let pid = state.pid;
+        let bin = self.work.bin.clone();
+        let guard = commit.run(move || {
+            state.api.check(&state.policy, false)?;
+            platform::Guard::prepare(&bin, &state.policy)
+        })?;
+        let state = &self.state;
+        guard.record(&self.work, &state.policy)?;
+        let audit = self.audit.clone();
+        commit.run(move || audit.before())?;
+        ensure!(state.attached() && listeners.owned_by(pid), INVALID);
+        commit.remaining()?;
+        self.work.arm(&state.policy)?;
+        self.attempted = true;
+
+        // The only write sent by a worker is to this child's unique private
+        // controller. Never race a timed-out PATCH with a second toggle.
+        let running = state.clone();
+        commit.run(move || {
+            let _writer = running.changes.writer.try_lock().ok().context(INVALID)?;
+            ensure!(running.changes.open(), INVALID);
+            running.api.toggle(&running.policy, true)
+        })?;
+        let mut audit = self.audit.clone();
+        self.audit = commit.run(move || {
+            audit.confirm(pid)?;
+            Ok(audit)
+        })?;
+        let guard = guard.capture(&self.work, &self.audit, pid, commit)?;
+        let audit = self.audit.clone();
+        commit.run(move || audit.verify(pid))?;
+        Ok(guard)
+    }
+
     fn stop(&mut self) -> Option<Receipt> {
         if self.stopping {
             return None;
@@ -609,9 +728,16 @@ impl Child {
         // A concurrent reload or unresponsive API cannot pin the child.
         if self.attempted
             && self.process.running().unwrap_or(false)
+            && let Ok(_writer) = self.state.changes.writer.try_lock()
             && let Ok(_lock) = self.state.changes.listeners.try_lock()
         {
-            let _ = self.state.api.toggle(&self.state.policy, false);
+            if cfg!(windows) && self.state.active.get().is_none() {
+                // Give the controller a short chance to release Wintun. The
+                // job and journal still determine actual exit and cleanup.
+                let _ = self.state.api.abort_activation();
+            } else {
+                let _ = self.state.api.toggle(&self.state.policy, false);
+            }
         }
         // No exit receipt until wait() on our own process handle succeeds.
         stop_owned(

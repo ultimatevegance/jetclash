@@ -196,9 +196,6 @@ pub(super) struct Audit {
 impl Audit {
     pub(super) fn prepare(bin: &Path) -> Result<Self> {
         let before = layers(&Engine::open()?)?;
-        // Save the baseline before the first possible PATCH, so even a
-        // crash halfway through FwpmFilterAdd cannot hide a new sublayer.
-        assets::publish(&bin.with_file_name("wfp.pending"), &before)?;
         Ok(Self {
             before,
             app: application(bin)?,
@@ -206,13 +203,16 @@ impl Audit {
         })
     }
 
-    pub(super) fn verify(
-        &self,
-        dir: Option<&Path>,
-        policy: &Policy,
-        pid: u32,
-        luid: u64,
-    ) -> Result<()> {
+    pub(super) fn record(&self, dir: &Path) -> Result<()> {
+        if let Some(active) = self.active.get() {
+            assets::publish(&dir.join("wfp.json"), active)
+        } else {
+            // Save the baseline before the first possible PATCH.
+            assets::publish(&dir.join("wfp.pending"), &self.before)
+        }
+    }
+
+    pub(super) fn verify(&self, initial: bool, policy: &Policy, pid: u32, luid: u64) -> Result<()> {
         let engine = Engine::open()?;
         let mut index = 0;
         // SAFETY: LUID was independently observed in the IP Helper snapshot.
@@ -251,7 +251,7 @@ impl Audit {
         }
         // Only Commit is allowed to establish and journal the initial IDs.
         // A heartbeat or config update must prove that same set still exists.
-        let dir = dir.context(INVALID)?;
+        ensure!(initial, INVALID);
         let current = layers(&engine)?;
         let mut added = current.difference(&self.before);
         let layer = *added.next().context(INVALID)?;
@@ -278,7 +278,6 @@ impl Audit {
             layer,
             filters,
         };
-        assets::publish(&dir.join("wfp.json"), &active)?;
         self.active.set(active).ok().context(INVALID)?;
         Ok(())
     }

@@ -14,6 +14,7 @@ pub type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 pub type Stream = crate::windows::Pipe;
 
+pub const CHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CONFIG_LIMIT: usize = 64 << 20;
 pub const API_LIMIT: usize = 128 << 10;
 pub const CHUNK: usize = 64 << 10;
@@ -185,6 +186,26 @@ impl Channel {
 
     pub fn reset(&mut self, timeout: Duration) {
         self.deadline = Instant::now() + timeout;
+    }
+
+    /// Commit is strictly request/reply. EOF or another frame before the
+    /// acknowledgement revokes the lease. Never consume the next frame here.
+    pub fn awaiting_reply(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.awaiting_reply()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut fd = libc::pollfd {
+                fd: self.inner.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: the live socket is borrowed for one nonblocking poll.
+            unsafe { libc::poll(&mut fd, 1, 0) == 0 }
+        }
     }
 
     fn remaining(&self) -> io::Result<Duration> {

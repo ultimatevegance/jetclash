@@ -289,6 +289,12 @@ impl Api {
         Ok(())
     }
 
+    pub fn abort_activation(&self) -> Result<()> {
+        let body = json!({"tun":{"enable":false}});
+        self.send("PATCH", "/configs", Some(&body), SHORT)?;
+        Ok(())
+    }
+
     pub fn toggle(&self, policy: &Policy, enabled: bool) -> Result<()> {
         let body = json!({"tun":{"enable":enabled}});
         let timeout = if enabled { CHANGE } else { READ };

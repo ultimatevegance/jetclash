@@ -28,7 +28,7 @@ use windows_sys::Win32::{
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
             GetNamedPipeClientSessionId, GetNamedPipeServerProcessId, PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES, WaitNamedPipeW,
+            PIPE_UNLIMITED_INSTANCES, PeekNamedPipe, WaitNamedPipeW,
         },
         Threading::{CreateEventW, WaitForMultipleObjects},
     },
@@ -180,6 +180,23 @@ impl Pipe {
         self.transfer(timeout, None, |file, op| unsafe {
             WriteFile(file, buf.as_ptr(), len, null_mut(), op)
         })
+    }
+
+    pub(crate) fn awaiting_reply(&self) -> bool {
+        let mut available = 0;
+        // SAFETY: the overlapped pipe is live, no read is outstanding and
+        // only the available-byte count is requested.
+        unsafe {
+            PeekNamedPipe(
+                self.file.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            ) != 0
+                && available == 0
+        }
     }
 
     pub fn peer(&self) -> Option<&Desktop> {

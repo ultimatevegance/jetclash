@@ -95,14 +95,20 @@ impl Node {
     }
 }
 
-pub(super) fn capture(dir: &Path, policy: &Policy, luid: u64) -> Result<()> {
+pub(super) fn capture(policy: &Policy, luid: u64) -> Result<Device> {
     let id = network::live_device(policy)?;
     ensure!(id.luid == luid, INVALID);
     let node = Node(network::device_node(policy, false)?.context(INVALID)?);
     let device = node.device(policy, id, true)?;
-    let record = device.record(dir, &policy.adapter.device)?;
     ensure!(network::live_device(policy)? == id, INVALID);
-    assets::publish(&dir.join(RECORD), &record)
+    Ok(device)
+}
+
+pub(super) fn record(dir: &Path, policy: &Policy, device: Device) -> Result<()> {
+    assets::publish(
+        &dir.join(RECORD),
+        &device.record(dir, &policy.adapter.device)?,
+    )
 }
 
 struct Set(HDEVINFO);

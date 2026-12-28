@@ -43,7 +43,7 @@ const UNRESTORED: &str = msgid!("Could not verify that the original DNS settings
 #[cfg(windows)]
 const UNRESTORED: &str = UNVERIFIED;
 const START: Duration = Duration::from_secs(20);
-const CHANGE: Duration = Duration::from_secs(15);
+const CHANGE: Duration = wire::CHANGE_TIMEOUT;
 const CHECK: Duration = Duration::from_secs(5);
 
 /// A launch request reached the service but its result could not be read.

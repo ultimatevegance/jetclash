@@ -18,7 +18,7 @@ use ::windows::{
     core::{BSTR, Interface},
 };
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 struct Apartment;
 impl Drop for Apartment {
@@ -96,6 +96,10 @@ fn with_rules<T>(
     bin: &Path,
     inspect: impl FnOnce(&INetFwRules, &str, &str, &BSTR) -> Result<T>,
 ) -> Result<T> {
+    // A timed-out read may still be inside COM. Never queue teardown behind
+    // it or race a rule removal. Retain the journal for a verified retry.
+    static RULES: Mutex<()> = Mutex::new(());
+    let _rules = RULES.try_lock().ok().context(INVALID)?;
     let path = bin.to_str().context(INVALID)?;
     let name = format!("sing-tun ({path})");
     // SAFETY: use only the OS in-process firewall policy COM server. All

@@ -188,7 +188,7 @@ fn activation_diagnostics_are_limited_to_the_failed_commit() -> Result<()> {
     for op in [Operation::Commit, Operation::Check] {
         let (mut client, mut service) = pair()?;
         let task = thread::spawn(move || {
-            let result = lease(&mut service, IO, IO, |_| {
+            let result = lease(&mut service, IO, IO, |_, _| {
                 Err(anyhow::anyhow!("private details").context(wire::TcpIssue::Firewall))
             });
             assert!(result.is_err());
@@ -213,7 +213,7 @@ fn only_one_commit_can_reach_the_network_callback() -> Result<()> {
         let (mut client, mut service) = pair()?;
         let task = thread::spawn(move || {
             let mut ops = Vec::new();
-            let result = lease(&mut service, IO, IO, |op| {
+            let result = lease(&mut service, IO, IO, |op, _| {
                 ops.push(op);
                 Ok(())
             });
@@ -253,7 +253,7 @@ fn stalled_frames_and_preparation_expiry_revoke_the_lease() -> Result<()> {
         let task = thread::spawn(move || {
             let prepare = if mode == "preparing" { SHORT } else { IO };
             let heartbeat = if mode == "preparing" { IO } else { SHORT };
-            lease(&mut service, heartbeat, prepare, |op| {
+            lease(&mut service, heartbeat, prepare, |op, _| {
                 assert!(op == Operation::Check);
                 Ok(())
             })
@@ -289,7 +289,7 @@ fn stalled_frames_and_preparation_expiry_revoke_the_lease() -> Result<()> {
 fn failed_network_verification_never_acknowledges_activation() -> Result<()> {
     let (mut client, mut service) = pair()?;
     wire::write(&mut client, &Operation::Commit, 1024)?;
-    let result = lease(&mut service, IO, IO, |_| anyhow::bail!("audit refused"));
+    let result = lease(&mut service, IO, IO, |_, _| anyhow::bail!("audit refused"));
     assert!(result.is_err());
     drop(service);
     assert!(client.reply().is_err());
@@ -434,5 +434,94 @@ fn a_missing_acknowledgement_closes_the_session_before_another_write() -> Result
             )
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn stalled_commit_check_cannot_extend_the_deadline_or_publish_a_late_success() -> Result<()> {
+    use std::sync::mpsc;
+
+    let (_client, service) = pair()?;
+    let total = Commit::new(&service);
+    assert!(total.remaining()? + RESPONSE < wire::CHANGE_TIMEOUT);
+    let commit = total.limit(SHORT);
+    let (release, blocked) = mpsc::channel();
+    let begin = Instant::now();
+    let result = commit.limit(IO).run(move || {
+        let _ = blocked.recv_timeout(IO);
+        Ok(true)
+    });
+    assert!(result.is_err());
+    assert!(begin.elapsed() < IO);
+    assert!(
+        commit
+            .run(|| -> Result<()> { panic!("expired commit retried") })
+            .is_err()
+    );
+    release.send(())?;
+    Ok(())
+}
+
+#[test]
+fn client_timeout_stops_child_and_audits_network_before_a_stalled_check_returns() -> Result<()> {
+    use std::sync::mpsc;
+
+    let _serial = TRANSACTION.lock().unwrap();
+    let id = Uuid::new_v4();
+    let owner = Owner(501, 4000);
+    let (mut client, mut service) = pair()?;
+    let (started, wait) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let (events, observed) = mpsc::channel();
+    let task = thread::spawn(move || {
+        let _exclusive = EXCLUSIVE.lock().unwrap();
+        UNCLEAN.store(true, Ordering::Release);
+        let mut check = Some(blocked);
+        serve_child(
+            &mut service,
+            &mut check,
+            |check, ch| {
+                lease(ch, IO, IO, |op, channel| {
+                    assert!(op == Operation::Commit);
+                    let blocked = check.take().unwrap();
+                    let started = started.clone();
+                    Commit::new(channel).run(move || {
+                        started.send(())?;
+                        let _ = blocked.recv_timeout(IO);
+                        Ok(())
+                    })
+                })
+            },
+            |_| {
+                stop_owned(
+                    || {
+                        events.send("stop")?;
+                        Ok(())
+                    },
+                    || {
+                        events.send("audit").unwrap();
+                        Receipt {
+                            id,
+                            owner,
+                            clean: true,
+                        }
+                    },
+                )
+            },
+        )
+    });
+    wire::write(&mut client, &Operation::Commit, 1024)?;
+    wait.recv_timeout(IO)?;
+    client.reset(SHORT);
+    assert!(client.reply().is_err());
+    drop(client);
+    for expected in ["stop", "audit"] {
+        assert_eq!(observed.recv_timeout(Duration::from_secs(1))?, expected);
+    }
+    release.send(())?;
+    assert!(task.join().unwrap().is_err(), "client already disconnected");
+    assert_eq!(receipt(id, owner, SHORT)?, Reply::Stopped { clean: true });
+    *LAST.lock().unwrap() = None;
+    assert!(!occupied());
     Ok(())
 }

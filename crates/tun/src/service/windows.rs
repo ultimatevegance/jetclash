@@ -10,7 +10,7 @@ mod ownership;
 mod wintun;
 use super::{
     assets,
-    host::{self, Owner},
+    host::{self, Commit, Owner},
     network::{Audit, settle, try_settle},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -312,46 +312,72 @@ pub(super) struct Guard {
     filters: Option<filters::Audit>,
 }
 impl Guard {
-    pub fn prepare(work: &assets::Workspace, policy: &Policy) -> Result<Self> {
-        firewall::absent(&work.bin)?;
+    pub fn prepare(bin: &Path, policy: &Policy) -> Result<Self> {
+        firewall::absent(bin)?;
         let filters = policy
             .adapter
             .strict_route
-            .then(|| filters::Audit::prepare(&work.bin))
+            .then(|| filters::Audit::prepare(bin))
             .transpose()?;
+        Ok(Self { filters })
+    }
+
+    pub fn record(&self, work: &assets::Workspace, policy: &Policy) -> Result<()> {
+        if let Some(filters) = &self.filters {
+            filters.record(&work.dir)?;
+        }
         assets::publish(
             &work.dir.join("network.pending"),
             &ownership::intent(&work.dir, policy, assets::pin()?)?,
-        )?;
-        Ok(Self { filters })
+        )
     }
-    pub fn verify(
-        &self,
-        work: Option<&assets::Workspace>,
-        policy: &Policy,
-        pid: u32,
-        index: u64,
-    ) -> Result<()> {
-        if let Some(work) = work {
-            wintun::capture(&work.dir, policy, index)?;
-        }
+
+    pub fn verify(&self, initial: bool, policy: &Policy, pid: u32, index: u64) -> Result<()> {
         if let Some(filters) = &self.filters {
-            filters.verify(work.map(|w| w.dir.as_path()), policy, pid, index)?;
+            filters.verify(initial, policy, pid, index)?;
         }
-        if let Some(work) = work
-            && ownership::system_tcp(policy)
-        {
+        Ok(())
+    }
+
+    pub fn capture(
+        self,
+        work: &assets::Workspace,
+        audit: &Audit,
+        pid: u32,
+        commit: Commit<'_>,
+    ) -> Result<Self> {
+        let index = audit.index.context(INVALID)?;
+        let policy = audit.policy.clone();
+        let device = commit.run(move || wintun::capture(&policy, index))?;
+        wintun::record(&work.dir, &audit.policy, device)?;
+        let policy = audit.policy.clone();
+        let guard = commit.run(move || {
+            self.verify(true, &policy, pid, index)?;
+            Ok(self)
+        })?;
+        if let Some(filters) = &guard.filters {
+            filters.record(&work.dir)?;
+        }
+
+        let policy = &audit.policy;
+        if ownership::system_tcp(policy) {
+            let tcp = commit.limit(Duration::from_secs(2));
             let mut ready = ownership::TcpReady::default();
-            try_settle(Duration::from_secs(2), || {
-                let ports = jetclash_tun::hosted::tunnel_tcp(pid, policy.ipv6, policy.dns);
+            try_settle(tcp.remaining()?, || {
+                let (ipv6, dns) = (policy.ipv6, policy.dns);
+                let ports = tcp
+                    .run(move || Ok(jetclash_tun::hosted::tunnel_tcp(pid, ipv6, dns)))
+                    .context(TcpIssue::Listeners)?;
                 ready.observe(Instant::now(), ports, || {
-                    firewall::present(&work.bin).context(TcpIssue::Firewall)
+                    let bin = work.bin.clone();
+                    tcp.run(move || firewall::present(&bin))
+                        .context(TcpIssue::Firewall)
                 })
             })?
             .then_some(())
             .context(TcpIssue::Listeners)?;
         }
-        Ok(())
+        Ok(guard)
     }
 }
 
@@ -383,11 +409,13 @@ pub(super) fn reconcile(dir: &Path, policy: &Policy) -> Result<()> {
     let bin = dir.join(CORE);
     identity::private_file(&open_asset(&bin)?)?;
     ensure!(assets::hash(&bin)? == assets::pin()?, INVALID);
-    if can_remove {
-        firewall::remove_owned(&bin)?;
+    // Still check WFP and release an owned unplugged adapter if the
+    // firewall is busy. No clean receipt until every check succeeds.
+    let firewall = if can_remove {
+        firewall::remove_owned(&bin)
     } else {
-        firewall::absent(&bin)?;
-    }
+        firewall::absent(&bin)
+    };
     if let Some(evidence) = evidence {
         ensure!(
             settle(Duration::from_secs(3), || filters::removed(&evidence)
@@ -397,5 +425,5 @@ pub(super) fn reconcile(dir: &Path, policy: &Policy) -> Result<()> {
     }
     wintun::reconcile(dir, policy)?;
     // Retain all proof until the session directory is atomically retired.
-    Ok(())
+    firewall
 }
