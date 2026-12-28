@@ -450,6 +450,14 @@ impl Live {
     }
 }
 
+// The first stop kept the proxy lease for the handoff. A DNS-only hint is
+// no longer sufficient if restoring the lease or stopping the core also failed.
+fn switch_failure(error: anyhow::Error, cleanup: anyhow::Error) -> anyhow::Error {
+    error
+        .context(format!("{cleanup:#}"))
+        .context(UnconfirmedTun::General)
+}
+
 impl Mihomo {
     /// Called only by the confirmed, snapshot-checked TUN command. Neither an
     /// automatic restart nor a profile switch can enter this path.
@@ -487,7 +495,7 @@ impl Mihomo {
                 }
                 if let Err(cleanup) = self.shutdown() {
                     if error.is::<UnconfirmedTun>() {
-                        return error.context(format!("{cleanup:#}"));
+                        return switch_failure(error, cleanup);
                     }
                     return cleanup.context(format!("{error:#}"));
                 }
@@ -543,8 +551,12 @@ impl Mihomo {
                     .as_ref()
                     .is_some_and(|l| l.tunnel.is_some() && l.control == Control::StopOnly)
             {
-                let _ = self.restore_lease();
-                return Err(error);
+                return Err(match self.restore_lease() {
+                    Ok(()) => error,
+                    Err(proxy) => {
+                        switch_failure(error, proxy.context("System proxy restore failed"))
+                    }
+                });
             }
             let Some(old) = previous else {
                 return Err(error);
@@ -625,6 +637,22 @@ mod tests {
     use serde_json::json;
     #[cfg(target_os = "linux")]
     use std::io::{Read, Write};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_proxy_restore_after_dns_failure_requires_general_cleanup() {
+        use jetclash_tun::hosted::DnsNotRestored;
+
+        let dns = stop_result(Ok(()), Ok(()), Err(DnsNotRestored.into())).unwrap_err();
+        let proxy = anyhow::anyhow!("proxy write denied").context("restore proxy");
+        let error = switch_failure(dns, proxy).context("switch TUN");
+        assert_eq!(
+            Mihomo::cleanup_warning(&error),
+            Some(UnconfirmedTun::General.to_string())
+        );
+        assert!(error.is::<DnsNotRestored>());
+        assert!(format!("{error:#}").contains("restore proxy: proxy write denied"));
+    }
 
     #[cfg(target_os = "linux")]
     fn binding(ipv6: bool) -> Binding {
