@@ -770,7 +770,7 @@ impl Render for JetClash {
         let area = width - side - pad * 2.;
         let font = prefs.font.clone();
         let body = match self.page {
-            Watch::Home | Watch::Hidden => self.dashboard(p, area, height, short, cx),
+            Watch::Home | Watch::Hidden => self.dashboard(p, area, height, short, w, cx),
             Watch::Profiles => self.profiles_page(p, area, cx),
             Watch::Proxies => self.proxies_page(p, area, cx),
             Watch::Connections => self.connections_page(p, area, cx),

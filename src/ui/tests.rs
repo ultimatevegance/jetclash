@@ -3,7 +3,10 @@ use jetclash::worker::{Diagnostic, Event, TestPath};
 use jetclash_diagnostics::{Check, IpInfo};
 use std::collections::VecDeque;
 
+mod cards;
 mod sites;
+
+pub(super) use cards::{compact_route, preview_sites};
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
@@ -177,6 +180,13 @@ impl Reading {
         }
         route(self.path)
     }
+
+    fn compact_path(&self) -> String {
+        if matches!(self.result, Outcome::Rejected(_)) {
+            return format!("{} · {}", choice(self.path).label(), t("Route unconfirmed"));
+        }
+        compact_route(self.path)
+    }
 }
 
 fn choice(path: TestPath) -> Choice {
@@ -188,7 +198,7 @@ fn choice(path: TestPath) -> Choice {
     }
 }
 
-fn route(path: TestPath) -> String {
+pub(super) fn route(path: TestPath) -> String {
     match path {
         TestPath::Auto(port) => {
             let resolved = port.map_or(TestPath::Direct, |p| TestPath::Mihomo(Some(p)));
@@ -332,76 +342,7 @@ impl Diagnostics {
     }
 }
 
-fn country_flag(code: &str) -> String {
-    let bytes = code.trim().as_bytes();
-    if bytes.len() != 2 || !bytes.iter().all(u8::is_ascii_alphabetic) {
-        return String::new();
-    }
-    bytes
-        .iter()
-        .filter_map(|b| char::from_u32(0x1F1E6 + u32::from(b.to_ascii_uppercase() - b'A')))
-        .collect()
-}
-
-impl Diagnostics {
-    fn dashboard_reading(
-        &self,
-        probe: &Probe,
-        path: TestPath,
-        hide_public_ip: bool,
-        p: Palette,
-    ) -> (String, Option<(String, Rgba)>) {
-        let last = self.latest.iter().rev().find(|r| {
-            r.path == path
-                && match probe {
-                    Probe::Ip => r.kind.is_none(),
-                    Probe::Sites(_) => r.kind == Some(Tab::Sites),
-                    _ => false,
-                }
-        });
-        let Some(last) = last else {
-            return (route(path), None);
-        };
-        let result = last.result.displayed(hide_public_ip);
-        if let Outcome::Address(info) = result {
-            let flag = country_flag(&info.country_code);
-            let value = if flag.is_empty() {
-                info.ip.clone()
-            } else {
-                format!("{flag} {}", info.ip)
-            };
-            let location = address_location(info);
-            let network = address_network(info);
-            let detail = match (location.is_empty(), network.is_empty()) {
-                (false, false) => format!("{location} · {network}"),
-                (false, true) => location,
-                (true, false) => network,
-                (true, true) => last.path(),
-            };
-            return (detail, Some((value, p.green)));
-        }
-        let (mut value, color) = result.status(p);
-        if last.kind == Some(Tab::Sites) && !last.name.is_empty() {
-            value = format!("{} · {value}", last.name);
-        }
-        (last.path(), Some((value, color)))
-    }
-}
-
 impl JetClash {
-    pub(super) fn dashboard_reading(
-        &self,
-        probe: &Probe,
-        p: Palette,
-    ) -> (String, Option<(String, Rgba)>) {
-        self.diagnostics.dashboard_reading(
-            probe,
-            self.test_path(),
-            self.display_preferences().hide_public_ip,
-            p,
-        )
-    }
-
     pub(super) fn test_path(&self) -> TestPath {
         let port = self.core.usable_port();
         match self.diagnostics.choice {
@@ -940,40 +881,6 @@ mod diagnostic_path_tests {
         Check, Choice, Diagnostic, Diagnostics, Event, HashMap, IpInfo, Outcome, Probe, TestPath,
         overlaps,
     };
-
-    #[test]
-    fn hidden_ip_redacts_card_tooltip_inputs_and_history_without_losing_results() {
-        let prefs = super::Preferences::default();
-        assert!(!prefs.hide_public_ip);
-        let p = super::Palette::new(&prefs, gpui::WindowAppearance::Light);
-        let mut state = Diagnostics::default();
-        let path = TestPath::System;
-        for (ticket, ip) in [(1, "192.0.2.1"), (2, "2001:db8::1")] {
-            state.stage(Event::Ip(IpInfo {
-                ip: ip.into(),
-                country_code: "JP".into(),
-                city: "Tokyo".into(),
-                isp: "Example ISP".into(),
-                ..Default::default()
-            }));
-            state.finish(ticket, path, &Diagnostic::Ip, None);
-            let (detail, status) = state.dashboard_reading(&Probe::Ip, path, true, p);
-            assert_eq!(detail, super::route(path));
-            assert_eq!(status.unwrap().0, super::t("Public IP hidden"));
-            let (detail, status) = state.dashboard_reading(&Probe::Ip, path, false, p);
-            assert_eq!(detail, "Tokyo · Example ISP");
-            assert!(status.unwrap().0.ends_with(ip));
-        }
-        for reading in &state.history {
-            let hidden = reading.result.displayed(true);
-            assert_eq!(hidden.status(p).0, super::t("Public IP hidden"));
-            assert!(hidden.detail().is_empty());
-            assert!(reading.result.displayed(false).detail().contains("Tokyo"));
-        }
-        state.finish(3, path, &Diagnostic::Ip, Some("cancelled"));
-        let failure = state.history[0].result.displayed(true);
-        assert!(matches!(failure, Outcome::Rejected(_)));
-    }
 
     #[test]
     fn address_summary_and_history_keep_distinct_details() {

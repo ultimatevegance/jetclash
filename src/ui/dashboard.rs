@@ -348,6 +348,7 @@ impl JetClash {
         width: f32,
         height: f32,
         short: bool,
+        w: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let prefs = self.display_preferences();
@@ -357,7 +358,7 @@ impl JetClash {
         let show_graph = prefs.show_graph && visible("traffic");
         let diagnostics = [prefs.home_ip, prefs.home_sites, prefs.home_system];
         let extra = diagnostics.contains(&true);
-        let short = short || (extra && height < 800.);
+        let short = short || (extra && height < 820.);
         let gap = 12.;
         let control_width = ((width - 2. * gap) / 3.).clamp(244., 416.);
         let mut body = col().flex_1().min_h_0().gap(px(gap)).child(
@@ -406,17 +407,17 @@ impl JetClash {
         }
         if extra {
             body = body.child(
-                self.diagnostic_cards(diagnostics, width, short, p, cx)
-                    .h(px(if short { 72. } else { 88. })),
+                self.diagnostic_cards(diagnostics, width, short, p, w, cx)
+                    .h(px(if short { 92. } else { 108. })),
             );
             // Keep all controls usable even at the 820 × 560 minimum size.
-            if height < 652. && show_graph && visible("overview") && (show_proxy || show_profile) {
+            if height < 656. && show_graph && visible("overview") && (show_proxy || show_profile) {
                 return col().flex_1().min_h_0().child(
                     col()
                         .id("overview-scroll")
                         .size_full()
                         .overflow_y_scroll()
-                        .child(body.min_h(px(536.)).flex_shrink_0()),
+                        .child(body.min_h(px(556.)).flex_shrink_0()),
                 );
             }
         }

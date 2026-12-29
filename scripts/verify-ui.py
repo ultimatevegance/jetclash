@@ -46,12 +46,22 @@ THEMES = ("default", "sky", "lavender", "mint", "netflix", "uber", "brutalism", 
 PAGES = ("proxies", "profiles", "connections", "traffic", "rules", "logs", "tests", "settings", "home")
 
 
+class FixtureServer(http.server.ThreadingHTTPServer):
+    # A site batch can open all six connections before serve_forever accepts
+    # its first one. The default backlog of five can drop the sixth on macOS.
+    request_queue_size = 32
+
+
 class Profiles(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path.startswith("/diagnostics/"):
+            self.send_response(504 if self.path == self.server.failed_probe else 204)
+            self.end_headers()
+            return
         if self.path != "/profile":
             self.send_error(404)
             return
@@ -765,6 +775,57 @@ def dashboard_cards(app, server):
                 app.close_modal()
             app.click("home")
     assert server.count == count
+
+
+def dashboard_loopback(home, language, output, executable, server, profile):
+    """Test the cards through a fresh local core. Never probe default sites or a public IP."""
+    home.mkdir(mode=0o700)
+    names = ("Apple", "Baidu", "Cloudflare", "GitHub", "Google", "YouTube")
+    paths = [f"/diagnostics/{i}" for i in range(len(names))]
+    sites = [dict(id=f"s{i}", name=name, url=f"http://{LOCAL}:{server.server_port}{paths[i]}")
+             for i, name in enumerate(names)]
+    with socket.socket() as listener:
+        listener.bind((LOCAL, 0))
+        port = listener.getsockname()[1]
+    prefs = dict(start_core=True, auto_restart=False, auto_check_update=False,
+                 check_app_on_launch=False, hotkeys_enabled=False, backup_on_change=False,
+                 test_sites=sites, home_ip=True, home_sites=True, home_system=True,
+                 show_memory=True, hide_public_ip=False)
+    seed = dict(format=1, profiles=[profile], active=profile["id"], preferences=prefs,
+                network=dict(mixed_port=port, allow_lan=False, tun=False, dns_enabled=False))
+    (home / "state.json").write_text(json.dumps(seed))
+    with Driver(home, language, output, executable) as app:
+        app.wait_visible("copy-port")
+        app.click("home-ip-visibility")
+        app.run("wait 400")
+        assert app.preferences()["hide_public_ip"]
+        assert app.preferences()["test_sites"] == sites
+        system = app.element("home-system")["label"]
+        assert "Mihomo" in system and system.count(f"{LOCAL}:{port}") == 1, system
+        preview = app.element("home-sites")["label"]
+        assert all(name in preview for name in names), preview
+        for failed, expected in ((None, "6/6"), (paths[4], "5/6")):
+            server.failed_probe = failed
+            offset = len(server.paths)
+            app.click("home-sites")
+            deadline = time.monotonic() + 8
+            while True:
+                app.run("wait 100")
+                label = app.element("home-sites")["label"]
+                if expected in label:
+                    break
+                assert time.monotonic() < deadline, label
+            assert sorted(server.paths[offset:]) == paths, server.paths[offset:]
+            assert all(name in label for name in names), label
+            assert not failed or "504" in label, label
+            if not failed:
+                app.shot("dashboard-sites-complete")
+                app.run("resize 820 560")
+                app.run("wait 250")
+                app.run("scroll 440 328 0 -380")
+                app.run("wait 250")
+            else:
+                app.shot("dashboard-sites-failure-narrow")
 
 
 def cancel_settings(app):
@@ -1624,11 +1685,12 @@ def main():
         tray_icon_only(args.lang, output)
         return
     with (tempfile.TemporaryDirectory(dir=output) as temp,
-          http.server.ThreadingHTTPServer((LOCAL, 0), Profiles) as server,
+          FixtureServer((LOCAL, 0), Profiles) as server,
           socketserver.ThreadingTCPServer((LOCAL, 0), Echo) as sink):
         sink.daemon_threads = True
         server.count = 0
         server.paths = []
+        server.failed_probe = None
         server.fail = False
         server.profile = (ROOT / "assets/local.yaml").read_bytes()
         if args.extended:
@@ -1709,6 +1771,8 @@ def main():
                 assert not prefs["check_app_on_launch"] and not prefs["auto_check_update"]
                 app.element("refresh-current")
             recover_stopped(home, args.lang, output, executable)
+            if args.extended:
+                dashboard_loopback(Path(temp) / "cards", args.lang, output, executable, server, starter)
         finally:
             server.shutdown()
             sink.shutdown()
