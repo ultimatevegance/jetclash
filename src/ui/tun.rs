@@ -1,7 +1,6 @@
 use super::*;
 use jetclash_tun::{Action, Status};
 use shell::NoticeKind;
-use std::borrow::Cow;
 
 pub(super) const MANAGED: bool = cfg!(any(target_os = "macos", target_os = "linux", windows));
 
@@ -193,35 +192,50 @@ fn message(status: Status) -> &'static str {
     }
 }
 
-pub(super) fn consent(action: Action) -> (&'static str, Cow<'static, str>, &'static str) {
-    // Install and repair can complete an explicit enable request. Explain
-    // routing here instead of promising another prompt or that TUN stays off.
-    let routing = || {
+pub(super) fn consent(
+    action: Action,
+    intent: Intent,
+) -> (&'static str, &'static str, &'static str) {
+    // Service management never implies permission to change routing. Explain
+    // both operations together only when the user asked to turn TUN on.
+    let enable = || {
         t(
-            "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.",
+            "After authorization, TUN will turn on for this session. The service uses system privileges to manage the adapter, routes and DNS. Switching may briefly interrupt connections. Stopping the core turns TUN off.",
         )
     };
     match action {
         Action::Install => (
             t("Install the JetClash TUN service?"),
-            format!("{}\n\n{}", message(Status::NotInstalled), routing()).into(),
+            if intent == Intent::Enable {
+                enable()
+            } else {
+                t(
+                    "Administrator approval allows the service to manage the adapter, routes and DNS. TUN will stay off until you turn it on.",
+                )
+            },
             t("Install service"),
         ),
         Action::OpenSettings => (
             t("Allow JetClash in the background"),
-            message(Status::ApprovalRequired).into(),
+            message(Status::ApprovalRequired),
             t("Open Login Items"),
         ),
         Action::Repair => (
             t("Repair the JetClash TUN service?"),
-            routing().into(),
+            if intent == Intent::Enable {
+                enable()
+            } else {
+                t(
+                    "Reconfigure the service for this version of JetClash. Administrator approval may be required. TUN will stay off.",
+                )
+            },
             t("Repair service"),
         ),
         Action::Uninstall => (
             t("Uninstall the JetClash TUN service?"),
             t(
                 "Remove the system service. Administrator approval may be required. To use TUN again, reinstall and authorize the service.",
-            ).into(),
+            ),
             t("Uninstall service"),
         ),
     }
@@ -297,20 +311,12 @@ impl JetClash {
             .spawn(async move { jetclash_tun::status() });
         cx.spawn_in(w, async move |view, cx| {
             let status = task.await;
-            let _ = view.update_in(cx, |this, w, cx| {
+            let _ = view.update_in(cx, |this, _w, cx| {
                 if this.tun_service.busy() || this.tun_service.status.is_some() {
                     return;
                 }
                 this.tun_service.status = Some(status);
                 cx.notify();
-                if status == Status::NeedsRepair
-                    && !this.modal()
-                    && !this.suspended
-                    && w.is_visible()
-                    && this.can_manage_tun()
-                {
-                    this.confirm_tun_service(Action::Repair, Intent::Manage, w, cx);
-                }
             });
         })
         .detach();
@@ -414,7 +420,7 @@ impl JetClash {
             .unwrap_or(Status::Failed);
         let unchanged = Arc::ptr_eq(&request.state, &self.state) && request.core == self.core;
         self.tun_service.status = unchanged.then_some(status);
-        if self.modal() {
+        if self.modal() || self.suspended || (!w.is_visible() && !driven()) {
             return true;
         }
         let current = success && unchanged && request.followup && self.can_manage_tun();

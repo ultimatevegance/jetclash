@@ -72,6 +72,16 @@ def network(app):
     return data
 
 
+def dispatched(app, enabled):
+    # An enabled or disabled command must reach the driver's hard stop.
+    # An absent dialog alone would also pass for a dead switch.
+    notice = app.wait_visible("driver-notice")
+    assert notice["label"] == ("TUN enable blocked" if enabled else "TUN cleanup blocked"), notice
+    app.element("submit", False)
+    app.dismiss()
+    network(app)
+
+
 def interrupted_session(app, width, height):
     # The actual Worker reports an unreadable receipt even with auto-start
     # off. Never submit a recovery action to an installed service.
@@ -84,8 +94,7 @@ def interrupted_session(app, width, height):
         else:
             assert visible(app, source, width, height)["label"] == label
             app.click(source)
-        assert consent(app, "cleanup-" + source, width, height) == label
-        app.cancel()
+        dispatched(app, False)
         assert marker.read_bytes() == b"{"
         assert not (app.state.parent / "runtime/config.yaml").exists()
         network(app)
@@ -100,8 +109,7 @@ def interrupted_session(app, width, height):
     app.run("wait 350")
     app.element("submit", False)
     app.run("key ctrl-alt-shift-f11")
-    assert consent(app, "cleanup-resume", width, height) == label
-    app.cancel()
+    dispatched(app, False)
     app.click("proxies")
     app.element("proxy-start", False)
     retry("proxy-recover")
@@ -240,9 +248,7 @@ def exercise(app, mode, narrow):
         app.click("toggle-tun")
         assert consent(app, "overview-install", width, height) == install
         app.click("submit")
-        enable = consent(app, "enable", width, height)
-        assert enable != install
-        app.cancel()
+        dispatched(app, True)
         assert not app.element("toggle-tun")["checked"]
         settings(app)
         check(app)
@@ -253,7 +259,10 @@ def exercise(app, mode, narrow):
             app.run("wait 320")
         app.click("tun-repair")
         consent(app, "repair", width, height)
-        app.cancel()
+        app.click("submit")
+        assert "blocked" not in app.wait_visible("driver-notice")["label"]
+        app.element("submit", False)
+        app.dismiss()
         app.click("tun-uninstall")
         consent(app, "uninstall", width, height)
         app.click("submit")
@@ -283,21 +292,24 @@ def exercise(app, mode, narrow):
         app.run("wait 560")
         app.element("submit", False)
         assert not app.element("toggle-tun")["checked"]
+        app.run("key ctrl-alt-shift-f9")
+        dispatched(app, True)
         app.click("toggle-tun")
         app.click("settings")
         app.run("wait 600")
         app.element("submit", False)
+        assert "blocked" not in app.wait_visible("driver-notice")["label"]
         app.dismiss()
         app.click("section-1")
         app.click("tun")
-        consent(app, "settings-enable", width, height)
-        app.cancel()
+        dispatched(app, True)
         app.click("tun")
         app.run("key ctrl-alt-shift-f10")
         app.run("wait 560")
         app.run("key ctrl-alt-shift-f11")
         app.run("wait 350")
         app.element("submit", False)
+        app.element("driver-notice", False)
     elif mode == "incompatible":
         settings(app)
         check(app)
@@ -319,10 +331,9 @@ def exercise(app, mode, narrow):
         app.element("tun-approve")
     elif mode == "repair":
         app.click("toggle-tun")
-        repair = consent(app, "failed-service", width, height)
+        consent(app, "failed-service", width, height)
         app.click("submit")
-        assert consent(app, "after-repair", width, height) != repair
-        app.cancel()
+        dispatched(app, True)
     elif mode in ("untrusted", "relocate"):
         app.click("toggle-tun")
         app.wait_visible("dismiss")

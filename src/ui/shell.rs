@@ -635,7 +635,12 @@ impl JetClash {
                     .role(Role::Group)
                     .aria_label(value.clone())
                     .into_any_element(),
-                None => message.into_any_element(),
+                None => message
+                    .id("driver-notice")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(notice.value.clone())
+                    .into_any_element(),
             }
         };
         let (glyph, color) = match notice.kind {

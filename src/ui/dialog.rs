@@ -871,7 +871,7 @@ impl JetClash {
         {
             return;
         }
-        let (title, caption, button) = tun::consent(action);
+        let (title, caption, button) = tun::consent(action, intent);
         self.open_dialog(
             Dialog::simple(
                 title.into(),

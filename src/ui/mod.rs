@@ -359,7 +359,12 @@ impl JetClash {
             && matches!(&cmd,Command::System(_)|Command::Tun { .. }|Command::TunService(_)|Command::Network(_)
             if !matches!(&cmd,Command::Network(n) if !n.tun && !n.allow_lan))
         {
-            self.notify("System changes disabled during automation".into(), true, cx);
+            let reason = match &cmd {
+                Command::Tun { enabled: true, .. } => "TUN enable blocked",
+                Command::Tun { enabled: false, .. } => "TUN cleanup blocked",
+                _ => "System changes disabled during automation",
+            };
+            self.notify(reason.into(), true, cx);
             return None;
         }
         if driven()
