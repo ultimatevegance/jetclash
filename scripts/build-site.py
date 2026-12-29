@@ -10,7 +10,7 @@ SRC = ROOT / "website"
 BASE = "https://ultimatevegance.github.io/jetclash/"
 REPO = "https://github.com/ultimatevegance/jetclash"
 # Published release version advertised on the static website.
-VERSION = "v1.0.4"
+VERSION = "v1.0.5"
 # Only installer names carry the tag. Source, checksum and signature names are stable.
 INSTALLERS = (
     "macos-arm64.dmg", "macos-arm64.zip",
@@ -32,62 +32,62 @@ def release_panels(text):
 GUIDANCE = {
     "en": (
         "Verify the source and SHA-256 before installing at /Applications/JetClash.app. For TUN on macOS 13+, approve the service separately. Turn off TUN and quit before replacing the app, then repair the service and approve it again.",
-        "Upgrade to v1.0.4 manually. Eligible Linux ZIP and macOS app installations with write access then support one-click updates; Windows verifies and saves the ZIP for manual installation. Updates never install automatically.",
+        "If you use v1.0.3 or earlier, install the latest version manually once. Eligible Linux ZIP and macOS app installations with write access then support one-click updates; Windows verifies and saves the ZIP for manual installation. Updates never install automatically.",
     ),
     "zh-CN": (
         "核对来源和 SHA-256 后，将应用放到 /Applications/JetClash.app。macOS 13 及以上版本的 TUN 服务需单独授权。替换应用前请关闭 TUN 并退出应用，之后修复服务并重新授权。",
-        "请先手动升级到 v1.0.4。此后，符合条件且有写入权限的 Linux ZIP 解压版和 macOS 应用支持一键更新，Windows 会校验并保存 ZIP 供手动安装。更新不会自动安装。",
+        "使用 v1.0.3 或更早版本时，请先手动安装一次最新版。此后，符合条件且有写入权限的 Linux ZIP 解压版和 macOS 应用支持一键更新，Windows 会校验并保存 ZIP 供手动安装。更新不会自动安装。",
     ),
     "zh-TW": (
         "核對來源和 SHA-256 後，將應用程式放到 /Applications/JetClash.app。macOS 13 以上的 TUN 服務需另外授權。替換前請關閉 TUN 並結束應用程式，之後修復服務並重新授權。",
-        "請先手動升級至 v1.0.4。之後，符合條件且有寫入權限的 Linux ZIP 解壓版和 macOS 應用程式支援一鍵更新，Windows 會驗證並儲存 ZIP 供手動安裝。更新不會自動安裝。",
+        "使用 v1.0.3 或更早版本時，請先手動安裝一次最新版。之後，符合條件且有寫入權限的 Linux ZIP 解壓版和 macOS 應用程式支援一鍵更新，Windows 會驗證並儲存 ZIP 供手動安裝。更新不會自動安裝。",
     ),
     "ja": (
         "配布元と SHA-256 を確認し、/Applications/JetClash.app に配置してください。macOS 13 以降では TUN サービスに別途承認が必要です。置き換える前に TUN をオフにしてアプリを終了し、置き換えた後にサービスを修復して再承認してください。",
-        "まず手動で v1.0.4 に更新してください。以降は書き込み可能な対象の Linux ZIP 展開版と macOS アプリでワンクリック更新が使えます（Windows は ZIP を検証して保存し、手動で更新します）。更新は自動ではインストールされません。",
+        "v1.0.3 以前をお使いの場合は、初回のみ手動で最新版に更新してください。以降は書き込み可能な対象の Linux ZIP 展開版と macOS アプリでワンクリック更新が使えます（Windows は ZIP を検証して保存し、手動で更新します）。更新は自動ではインストールされません。",
     ),
     "ko": (
         "출처와 SHA-256을 확인한 뒤 /Applications/JetClash.app 경로에 설치하세요. macOS 13 이상에서는 TUN 서비스를 별도로 승인해야 합니다. 앱을 교체하기 전에 TUN을 끄고 앱을 종료한 다음, 교체 후 서비스를 복구하고 다시 승인하세요.",
-        "먼저 v1.0.4로 수동 업데이트하세요. 이후 쓰기 권한이 있고 조건을 충족하는 Linux ZIP 압축 해제 버전과 macOS 앱은 클릭 한 번으로 업데이트할 수 있으며, Windows에서는 검증된 ZIP을 저장해 수동으로 설치합니다. 업데이트는 자동으로 설치되지 않습니다.",
+        "v1.0.3 이하를 사용 중이면 처음 한 번은 최신 버전을 수동으로 설치하세요. 이후 쓰기 권한이 있고 조건을 충족하는 Linux ZIP 압축 해제 버전과 macOS 앱은 클릭 한 번으로 업데이트할 수 있으며, Windows에서는 검증된 ZIP을 저장해 수동으로 설치합니다. 업데이트는 자동으로 설치되지 않습니다.",
     ),
     "de": (
         "Prüfe Quelle und SHA-256 und installiere die App unter /Applications/JetClash.app. Ab macOS 13 benötigt der TUN-Dienst eine eigene Freigabe. Deaktiviere TUN und beende die App vor dem Austausch. Repariere danach den Dienst und gib ihn erneut frei.",
-        "Aktualisiere zuerst manuell auf v1.0.4. Danach sind bei geeigneten Linux-ZIP-Installationen und macOS-Apps mit Schreibzugriff Updates per Klick möglich; unter Windows wird das geprüfte ZIP zur manuellen Installation gespeichert. Updates werden nie automatisch installiert.",
+        "Wenn du v1.0.3 oder älter nutzt, installiere einmalig die neueste Version von Hand. Danach sind bei geeigneten Linux-ZIP-Installationen und macOS-Apps mit Schreibzugriff Updates per Klick möglich; unter Windows wird das geprüfte ZIP zur manuellen Installation gespeichert. Updates werden nie automatisch installiert.",
     ),
     "es": (
         "Verifica el origen y SHA-256 antes de instalar en /Applications/JetClash.app. En macOS 13 o posterior, autoriza el servicio TUN por separado. Desactiva TUN y cierra la aplicación antes de sustituirla. Después, repara el servicio y vuelve a autorizarlo.",
-        "Actualiza manualmente a v1.0.4. A partir de ahí, las instalaciones compatibles de Linux en ZIP y las aplicaciones de macOS con permiso de escritura admiten actualizaciones con un clic; en Windows se verifica y guarda el ZIP para instalarlo manualmente. Nunca se instalan automáticamente.",
+        "Si usas la versión v1.0.3 o una anterior, instala la última versión manualmente una vez. A partir de ahí, las instalaciones compatibles de Linux en ZIP y las aplicaciones de macOS con permiso de escritura admiten actualizaciones con un clic; en Windows se verifica y guarda el ZIP para instalarlo manualmente. Nunca se instalan automáticamente.",
     ),
     "ru": (
         "Проверьте источник и SHA-256 и установите приложение в /Applications/JetClash.app. В macOS 13 и новее службе TUN нужно отдельное разрешение. Перед заменой отключите TUN и закройте приложение, затем восстановите службу и снова предоставьте разрешение.",
-        "Сначала обновитесь до v1.0.4 вручную. Затем для совместимых установок Linux из ZIP и приложений macOS с правом записи доступно обновление в один клик, а в Windows проверенный ZIP сохраняется для ручной установки. Обновления никогда не устанавливаются автоматически.",
+        "Если у вас v1.0.3 или более ранняя версия, один раз установите последнюю версию вручную. Затем для совместимых установок Linux из ZIP и приложений macOS с правом записи доступно обновление в один клик, а в Windows проверенный ZIP сохраняется для ручной установки. Обновления никогда не устанавливаются автоматически.",
     ),
     "id": (
         "Periksa sumber dan SHA-256 sebelum memasang di /Applications/JetClash.app. Di macOS 13 ke atas, izinkan layanan TUN secara terpisah. Matikan TUN dan tutup aplikasi sebelum menggantinya, lalu perbaiki layanan dan beri izin lagi.",
-        "Perbarui ke v1.0.4 secara manual terlebih dahulu. Setelah itu, instalasi ZIP Linux dan aplikasi macOS yang memenuhi syarat dengan akses tulis mendukung pembaruan satu klik; di Windows, ZIP diverifikasi dan disimpan untuk dipasang manual. Pembaruan tidak pernah dipasang otomatis.",
+        "Jika Anda menggunakan v1.0.3 atau versi sebelumnya, instal versi terbaru secara manual satu kali. Setelah itu, instalasi ZIP Linux dan aplikasi macOS yang memenuhi syarat dengan akses tulis mendukung pembaruan satu klik; di Windows, ZIP diverifikasi dan disimpan untuk dipasang manual. Pembaruan tidak pernah dipasang otomatis.",
     ),
     "tr": (
         "Kaynağı ve SHA-256 değerini doğrulayıp uygulamayı /Applications/JetClash.app konumuna kurun. macOS 13 ve üzeri sürümlerde TUN hizmetini ayrıca onaylayın. Uygulamayı değiştirmeden önce TUN’u kapatıp uygulamadan çıkın, ardından hizmeti onarıp yeniden onaylayın.",
-        "Önce v1.0.4 sürümüne elle yükseltin. Ardından yazma izni olan uygun Linux ZIP kurulumları ve macOS uygulamaları tek tıkla güncellenebilir; Windows’ta ZIP doğrulanıp elle kurulum için kaydedilir. Güncellemeler hiçbir zaman otomatik yüklenmez.",
+        "v1.0.3 veya daha eski bir sürüm kullanıyorsanız en son sürümü bir kez elle kurun. Ardından yazma izni olan uygun Linux ZIP kurulumları ve macOS uygulamaları tek tıkla güncellenebilir; Windows’ta ZIP doğrulanıp elle kurulum için kaydedilir. Güncellemeler hiçbir zaman otomatik yüklenmez.",
     ),
     "ar": (
         "تحقّق من المصدر وقيمة SHA-256 قبل التثبيت في /Applications/JetClash.app. في macOS 13 أو أحدث، وافق على خدمة TUN بشكل منفصل. أوقف TUN وأغلق التطبيق قبل استبداله، ثم أصلح الخدمة ووافق عليها مجددًا.",
-        "حدّث يدويًا إلى v1.0.4 أولًا. بعدها تدعم نسخ ZIP على Linux وتطبيقات macOS المؤهلة ذات صلاحية الكتابة التحديث بنقرة واحدة، بينما يتحقق Windows من ملف ZIP ويحفظه للتثبيت اليدوي. لا تُثبّت التحديثات تلقائيًا أبدًا.",
+        "إذا كنت تستخدم الإصدار v1.0.3 أو إصدارًا أقدم، فثبّت أحدث إصدار يدويًا مرة واحدة. بعدها تدعم نسخ ZIP على Linux وتطبيقات macOS المؤهلة ذات صلاحية الكتابة التحديث بنقرة واحدة، بينما يتحقق Windows من ملف ZIP ويحفظه للتثبيت اليدوي. لا تُثبّت التحديثات تلقائيًا أبدًا.",
     ),
     "fa": (
         "پیش از نصب در /Applications/JetClash.app منبع و مقدار SHA-256 را بررسی کنید. در macOS 13 و بالاتر سرویس TUN را جداگانه تأیید کنید. پیش از جایگزینی برنامه، TUN را خاموش کنید و از برنامه خارج شوید، سپس سرویس را تعمیر و دوباره تأیید کنید.",
-        "ابتدا دستی به v1.0.4 ارتقا دهید. پس از آن نسخه‌های ZIP لینوکس و برنامه‌های macOS واجد شرایط با مجوز نوشتن از به‌روزرسانی با یک کلیک پشتیبانی می‌کنند و در Windows فایل ZIP بررسی و برای نصب دستی ذخیره می‌شود. به‌روزرسانی‌ها هرگز خودکار نصب نمی‌شوند.",
+        "اگر از نسخهٔ v1.0.3 یا قدیمی‌تر استفاده می‌کنید، یک بار جدیدترین نسخه را به‌صورت دستی نصب کنید. پس از آن نسخه‌های ZIP لینوکس و برنامه‌های macOS واجد شرایط با مجوز نوشتن از به‌روزرسانی با یک کلیک پشتیبانی می‌کنند و در Windows فایل ZIP بررسی و برای نصب دستی ذخیره می‌شود. به‌روزرسانی‌ها هرگز خودکار نصب نمی‌شوند.",
     ),
     "tt": (
         "Чыганакны һәм SHA-256 суммасын тикшереп, кушымтаны /Applications/JetClash.app юлына урнаштырыгыз. macOS 13 һәм яңарак версияләрдә TUN хезмәтенә аерым рөхсәт бирегез. Кушымтаны алыштырганчы TUN режимын сүндерегез һәм кушымтадан чыгыгыз, аннары хезмәтне төзәтеп, кабат рөхсәт бирегез.",
-        "Башта v1.0.4 версиясенә кулдан яңартыгыз. Аннары язу хокукы булган яраклы Linux ZIP урнаштыруларын һәм macOS кушымталарын бер басуда яңартып була, ә Windows’та тикшерелгән ZIP кулдан урнаштыру өчен саклана. Яңартулар беркайчан да автоматик урнаштырылмый.",
+        "v1.0.3 яки искерәк версияне куллансагыз, соңгы версияне бер тапкыр кулдан урнаштырыгыз. Аннары язу хокукы булган яраклы Linux ZIP урнаштыруларын һәм macOS кушымталарын бер басуда яңартып була, ә Windows’та тикшерелгән ZIP кулдан урнаштыру өчен саклана. Яңартулар беркайчан да автоматик урнаштырылмый.",
     ),
 }
 
 
 KEYS = """language theme system light dark features download help title intro mac other
 home profiles proxies connections impact zoom close
-traffic cap_traffic
+traffic cap_traffic ai cap_ai media cap_media
 cap_home cap_profiles cap_proxies cap_connections cap_impact
 stack_platforms stack_locales features_heading features_intro
 f1_title f1_body f2_title f2_body f3_title f3_body f4_title f4_body f5_title f5_body f6_title f6_body

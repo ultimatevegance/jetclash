@@ -103,7 +103,19 @@
     render();
     warmMode(currentMode());
   });
+  // Use stable fragments for links from release notes and language switches.
+  function selectShot(button) {
+    for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
+    render();
+  }
+  function followShotLink() {
+    const target = buttons.find(button => button.id === location.hash.slice(1));
+    if (!target) return;
+    selectShot(target);
+    document.querySelector(".preview").scrollIntoView({ block: "start" });
+  }
   for (const button of buttons) {
+    button.id = button.dataset.shot;
     const prefetch = () => {
       const img = ensureLayer(button.dataset.shot, currentMode());
       if (img.parentNode !== picture) {
@@ -115,8 +127,8 @@
     button.addEventListener("pointerenter", prefetch, { passive: true });
     button.addEventListener("focus", prefetch, { passive: true });
     button.onclick = () => {
-      for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
-      render();
+      selectShot(button);
+      history.replaceState(null, "", "#" + button.id);
     };
   }
   document.querySelector(".show-impact").onclick = () => {
@@ -141,6 +153,8 @@
     render();
   });
   render();
+  window.addEventListener("hashchange", followShotLink);
+  followShotLink();
   const scheduleWarm = () => warmMode(currentMode());
   const hero = picture.firstElementChild;
   if (hero && !hero.complete) {

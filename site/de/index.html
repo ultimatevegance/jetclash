@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JetClash — Dein Datenverkehr, deine Routen.</title>
-<meta name="description" content="Ein nativer Proxy-Client für den Desktop auf Basis von Rust und GPUI. Wechsle Proxys, vergleiche Regellisten und prüfe aktive Routen ohne Browser-Engine-Ballast.">
+<meta name="description" content="Ein nativer Desktop-Proxy-Client mit Rust und GPUI. Wechsle den Proxy, verfolge laufende Verbindungen und prüfe, wie Claude und ChatGPT auf deiner Route antworten.">
 <meta property="og:title" content="JetClash — Dein Datenverkehr, deine Routen.">
-<meta property="og:description" content="Ein nativer Proxy-Client für den Desktop auf Basis von Rust und GPUI. Wechsle Proxys, vergleiche Regellisten und prüfe aktive Routen ohne Browser-Engine-Ballast.">
+<meta property="og:description" content="Ein nativer Desktop-Proxy-Client mit Rust und GPUI. Wechsle den Proxy, verfolge laufende Verbindungen und prüfe, wie Claude und ChatGPT auf deiner Route antworten.">
 <meta property="og:image" content="https://ultimatevegance.github.io/jetclash/assets/shots/home-light-en.webp">
 <meta property="og:url" content="https://ultimatevegance.github.io/jetclash/de/">
 <link rel="canonical" href="https://ultimatevegance.github.io/jetclash/de/">
@@ -53,11 +53,11 @@
 <main>
   <noscript><nav class="fallback" aria-label="Sprache"><a lang="en" dir="auto" href="../en/">English</a> <a lang="zh-CN" dir="auto" href="../zh-CN/">简体中文</a> <a lang="zh-TW" dir="auto" href="../zh-TW/">繁體中文</a> <a lang="ja" dir="auto" href="../ja/">日本語</a> <a lang="ko" dir="auto" href="../ko/">한국어</a> <a lang="de" dir="auto" href="../de/">Deutsch</a> <a lang="es" dir="auto" href="../es/">Español</a> <a lang="ru" dir="auto" href="../ru/">Русский</a> <a lang="id" dir="auto" href="../id/">Bahasa Indonesia</a> <a lang="tr" dir="auto" href="../tr/">Türkçe</a> <a lang="ar" dir="auto" href="../ar/">العربية</a> <a lang="fa" dir="auto" href="../fa/">فارسی</a> <a lang="tt" dir="auto" href="../tt/">Татарча</a></nav></noscript>
   <div class="hero">
-    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.4" dir="ltr">JetClash v1.0.4 <span>→</span></a>
+    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.5" dir="ltr">JetClash v1.0.5 <span>→</span></a>
     <h1>Dein Datenverkehr, deine Routen.</h1>
-    <p>Ein nativer Proxy-Client für den Desktop auf Basis von Rust und GPUI. Wechsle Proxys, vergleiche Regellisten und prüfe aktive Routen ohne Browser-Engine-Ballast.</p>
+    <p>Ein nativer Desktop-Proxy-Client mit Rust und GPUI. Wechsle den Proxy, verfolge laufende Verbindungen und prüfe, wie Claude und ChatGPT auf deiner Route antworten.</p>
     <div class="actions">
-      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-v1.0.4-macos-arm64.dmg">
+      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-v1.0.5-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
         <span>Für macOS laden<small dir="ltr">Apple Silicon · DMG</small></span>
       </a>
@@ -67,6 +67,8 @@
   <div class="preview">
     <div class="switch">
       <button data-shot="home" data-caption="Standardmäßig siehst du den Datenverkehr als Linien. In der Balkenansicht stehen Downloads über der Mittellinie und Uploads darunter. Hier schaltest du auch Systemproxy und TUN um." aria-pressed="true">Übersicht</button>
+      <button data-shot="ai" data-caption="Vergleiche die Regionen für IPv4 und IPv6 und teste Website, Anmeldung und API von Claude und ChatGPT. Der beispielhafte IP-Risikowert sagt keine Kontosperren voraus." aria-pressed="false">KI-Test</button>
+      <button data-shot="media" data-caption="Filtere bei 13 Diensten die Probleme und teste einzelne Dienste erneut. Eine erkannte Region allein bestätigt noch keine Wiedergabe." aria-pressed="false">Medien</button>
       <button data-shot="profiles" data-caption="Verwalte Abos, Knoten-URI-Listen und lokales YAML mit dreistufigen Kontingentfarben, Zeitplänen und Erweiterungen." aria-pressed="false">Profile</button>
       <button data-shot="proxies" data-caption="Aufklappbare Gruppenkarten und geteilte Ansicht mit parallelen Latenztests, automatischem Timeout-Retry, Favoriten und Suche." aria-pressed="false">Proxys</button>
       <button data-shot="connections" data-caption="Prüfe passende Regeln, vollständige Proxy-Ketten und Live-Datenverkehr je Verbindung oder lege direkt neue lokale Regeln an." aria-pressed="false">Verbindungen</button>
@@ -119,8 +121,8 @@
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg></div>
-        <h3>Menüleisten-Status und Diagnose</h3>
-        <p>Kombiniere vier Tray-Symbole wie FlyCat mit drei Farbmodi. Im Tray-Menü siehst du die Laufzeit des Kerns. Unter macOS hat die Geschwindigkeitsanzeige eine feste Breite. Bei Neuinstallationen stehen Gruppen standardmäßig direkt im Tray-Menü. Prüfe Auswahl und Latenz je Gruppe, öffentliche IP, Website-Latenz und Medienzugriff.</p>
+        <h3>Vor dem Wechsel die Route prüfen</h3>
+        <p>Sieh die Latenz in der Menüleiste und teste Ausgangs-IP, Websites und KI-Dienste. Die letzten Ergebnisse bleiben lokal gespeichert und sichtbar, bis der nächste Test fertig ist.</p>
       </article>
       <article class="feature-card">
         <div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
@@ -132,7 +134,7 @@
   <section id="rule-changes">
     <div>
       <h2>Was ändert sich beim Aktualisieren einer Regelliste?</h2>
-      <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.4/docs/rule-library.md">Leitfaden zur Regelbibliothek ↗</a>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.5/docs/rule-library.md">Leitfaden zur Regelbibliothek ↗</a>
     </div>
     <div>
       <ol>
@@ -146,13 +148,13 @@
     </div>
   </section>
   <section id="download">
-    <div><h2>Downloads</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a><br><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/SHA256SUMS.txt.sig" dir="ltr">SHA256SUMS.txt.sig ↗ (Ed25519)</a></div>
+    <div><h2>Downloads</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a><br><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/SHA256SUMS.txt.sig" dir="ltr">SHA256SUMS.txt.sig ↗ (Ed25519)</a></div>
     <div>
-      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-v1.0.4-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-v1.0.4-macos-arm64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">Erfordert die Visual C++ v14-Laufzeit (x64)</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-v1.0.4-windows-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">Erfordert glibc 2.38 oder neuer</small></strong><a aria-label="Linux amd64 DEB" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-v1.0.4-linux-amd64.deb">DEB</a><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-v1.0.4-linux-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Mihomo · GeoData <span>GPL-3.0 · CC BY-SA 4.0</span><small dir="ltr">JetClash-engine-sources.tar.gz</small></strong><a aria-label="JetClash-engine-sources.tar.gz" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.4/JetClash-engine-sources.tar.gz">tar.gz</a></div>
-      <p>Die macOS-Version erfordert einen Mac mit Apple Silicon (M-Serie). Die Versionen für Windows und Linux benötigen eine CPU mit x86-64-v2-Unterstützung.</p><p>Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert. Prüfe Quelle und SHA-256 und installiere die App unter <bdi dir="ltr">/Applications/JetClash.app</bdi>. Ab macOS 13 benötigt der TUN-Dienst eine eigene Freigabe. Deaktiviere TUN und beende die App vor dem Austausch. Repariere danach den Dienst und gib ihn erneut frei.</p><p>Aktualisiere zuerst manuell auf v1.0.4. Danach sind bei geeigneten Linux-ZIP-Installationen und macOS-Apps mit Schreibzugriff Updates per Klick möglich; unter Windows wird das geprüfte ZIP zur manuellen Installation gespeichert. Updates werden nie automatisch installiert.</p>
+      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-v1.0.5-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-v1.0.5-macos-arm64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">Erfordert die Visual C++ v14-Laufzeit (x64)</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-v1.0.5-windows-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">Erfordert glibc 2.38 oder neuer</small></strong><a aria-label="Linux amd64 DEB" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-v1.0.5-linux-amd64.deb">DEB</a><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-v1.0.5-linux-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Mihomo · GeoData <span>GPL-3.0 · CC BY-SA 4.0</span><small dir="ltr">JetClash-engine-sources.tar.gz</small></strong><a aria-label="JetClash-engine-sources.tar.gz" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/JetClash-engine-sources.tar.gz">tar.gz</a></div>
+      <p>Die macOS-Version erfordert einen Mac mit Apple Silicon (M-Serie). Die Versionen für Windows und Linux benötigen eine CPU mit x86-64-v2-Unterstützung.</p><p>Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert. Prüfe Quelle und SHA-256 und installiere die App unter <bdi dir="ltr">/Applications/JetClash.app</bdi>. Ab macOS 13 benötigt der TUN-Dienst eine eigene Freigabe. Deaktiviere TUN und beende die App vor dem Austausch. Repariere danach den Dienst und gib ihn erneut frei.</p><p>Wenn du v1.0.3 oder älter nutzt, installiere einmalig die neueste Version von Hand. Danach sind bei geeigneten Linux-ZIP-Installationen und macOS-Apps mit Schreibzugriff Updates per Klick möglich; unter Windows wird das geprüfte ZIP zur manuellen Installation gespeichert. Updates werden nie automatisch installiert.</p>
     </div>
   </section>
   <section id="help">
@@ -170,7 +172,7 @@
   <a href="#top" dir="ltr">JetClash ↑</a>
   <div class="footer-links" dir="ltr">
     <a href="https://github.com/ultimatevegance/jetclash/releases">Releases ↗</a>
-    <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.4/LICENSE">GPL-3.0 ↗</a>
+    <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.5/LICENSE">GPL-3.0 ↗</a>
     <a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a>
   </div>
 </footer>

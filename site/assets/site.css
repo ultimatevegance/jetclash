@@ -64,7 +64,7 @@ p { color: var(--muted) }
 .preview::after { background: url(wake.svg) center / 100% 100% no-repeat; opacity: .72 }
 .switch, .frame { background: var(--glass); border: 1px solid var(--line); backdrop-filter: blur(18px); box-shadow: inset 0 1px 1px #ffffff52, 0 5px 24px #3724650b }
 .switch { justify-content: center; flex-wrap: wrap; width: fit-content; max-width: 100%; margin: 0 auto 22px; padding: 5px; border-radius: 28px; gap: 2px }
-.switch button { padding: 10px 20px; border-radius: 22px; font-size: 15px; font-weight: 550; color: var(--muted) }
+.switch button { padding: 10px 15px; border-radius: 22px; font-size: 15px; font-weight: 550; color: var(--muted) }
 .switch [aria-pressed=true] { color: var(--accent); background: var(--face); box-shadow: 0 2px 6px #33285821 }
 .frame { display: block; width: 100%; position: relative; padding: clamp(5px, .8vw, 11px); border-radius: 2.5% / 3.8%; cursor: zoom-in; box-shadow: inset 0 1px 1px #ffffff73, 0 28px 75px -20px #291c673b, 0 4px 13px #2b145621 }
 .preview picture { position: relative; display: block; overflow: hidden; border-radius: 1.6% / 2.5%; box-shadow: 0 0 0 1px var(--line) }
@@ -125,6 +125,10 @@ details[open] summary::after { content: "−" }
 details p { margin: 0 22px 24px 0; margin-inline: 0 22px }
 footer { border-top: 1px solid var(--line); padding-block: 26px; color: var(--muted); font-size: 14px; gap: 16px; flex-wrap: wrap }
 .footer-links { gap: 22px; flex-wrap: wrap }
+@media (max-width: 1080px) {
+  .switch { display: grid; align-items: stretch; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 22px }
+  .switch button { padding-inline: 8px; min-height: 44px; overflow-wrap: anywhere }
+}
 @media (max-width: 960px) {
   .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 }
@@ -135,7 +139,6 @@ footer { border-top: 1px solid var(--line); padding-block: 26px; color: var(--mu
   .hero { padding-top: 24px }
   .language span { display: none }
   .preview { margin-top: 34px; width: 94% }
-  .switch button { padding-inline: 12px }
 }
 @media (max-width: 600px) {
   .switch { display: grid; grid-template-columns: 1fr 1fr; width: 100%; max-width: 380px; border-radius: 22px; margin-bottom: 16px }

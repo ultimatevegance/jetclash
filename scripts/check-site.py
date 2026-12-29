@@ -18,7 +18,7 @@ build = run_path(str(Path(__file__).with_name("build-site.py")))
 SITE = build["SITE"]
 BASE = build["BASE"]
 LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
-SHOTS = "home profiles proxies connections traffic impact".split()
+SHOTS = "home ai media profiles proxies connections traffic impact".split()
 VERSION = build["VERSION"]
 DOWNLOAD = f'{build["REPO"]}/releases/download/{VERSION}/' if VERSION else None
 RELEASE = run_path(str(Path(__file__).with_name("release-assets.py")))
@@ -126,7 +126,8 @@ def static():
                     f"JetClash-{VERSION}-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
                     "SHA256SUMS.txt.sig", "Ed25519", "/Applications/JetClash.app",
                     "GPL-3.0", "CC BY-SA 4.0") if VERSION else ()
-        for text in (*required, "Mihomo", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO"):
+        for text in (*required, "Mihomo", "TUN", "Rust", "GPUI", "SOCKS5", "GNOME", "D-Bus", "dconf", "GIO",
+                     "Claude", "ChatGPT", "IPv4", "IPv6"):
             assert text in html
         assert "v1.19.35" not in html and "clash-verge/" not in html, path
     shots = set()
@@ -254,6 +255,16 @@ def browser(screens, axe):
             page.keyboard.press("Escape")
             page.click("summary")
             assert not page.locator("details").first.evaluate("d => d.open")
+        page.goto(base + "zh-CN/#ai")
+        page.wait_for_selector('[data-shot="ai"][aria-pressed="true"]')
+        page.select_option("#language", "en")
+        page.wait_for_url(base + "en/#ai")
+        page.wait_for_function("document.querySelector('.frame img').currentSrc.endsWith('ai-dark-en.webp')")
+        page.click('[data-shot="media"]')
+        page.wait_for_url(base + "en/#media")
+        page.select_option("#language", "ja")
+        page.wait_for_url(base + "ja/#media")
+        page.wait_for_selector('[data-shot="media"][aria-pressed="true"]')
         page.goto(base + "ar/#download")
         assert page.input_value("#language") == "ar"
         page.goto(base)

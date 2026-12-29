@@ -3,7 +3,8 @@
 
 Place a trusted ui-driver build in target/site-capture/driver before running.
 Use --preview for a short layout check without publishing any assets.
---overview, --traffic and --impact select just one page. --readme takes the
+--overview, --traffic and --impact select just one page. --diagnostics
+captures AI and media using the offline driver only. --readme takes the
 compact dark Overview with diagnostics. All traffic ends at local fixtures.
 """
 import base64
@@ -196,7 +197,20 @@ def capture(app, page, theme, lang, preview):
         app.shot(f"readme-{lang}", 500)
         print(f"readme-{lang}", flush=True)
         return
-    if page != "impact":
+    if page in ("ai", "media"):
+        app.click("tests")
+        app.click("test-tab-3" if page == "ai" else "test-tab-0")
+        if page == "ai":
+            app.click("ai-all")
+            app.wait_visible("ai-copy")
+            assert "192.0.2.42" in app.wait_visible("ai-result-reputation")["label"]
+            assert "403" in app.wait_visible("ai-result-chatgpt-web")["label"]
+        else:
+            app.click("test-ip")
+            app.wait_visible("copy-ip")
+            app.click("test-all")
+            assert "(4)" in app.wait_visible("test-issues")["label"]
+    elif page != "impact":
         app.click(page)
     if page == "home":
         # The README uses the default curves. Show the alternate view in
@@ -294,7 +308,7 @@ def shoot(app, mixed, lang, preview, only=None):
     with ThreadPoolExecutor(max_workers=len(HOSTS)) as pool:
         jobs = [pool.submit(stream, i, mixed, start, stop, table) for i in range(len(HOSTS))]
         try:
-            warmup = 12000 if only == "traffic" else 66500
+            warmup = {"traffic": 12000, "diagnostics": 500}.get(only, 66500)
             app.run(f"wait {3500 if preview else warmup}")
             dark_only = only == "readme" or (preview and not only)
             for theme in (["dark"] if dark_only else ["dark", "light"]):
@@ -304,7 +318,10 @@ def shoot(app, mixed, lang, preview, only=None):
                     app.run("wait 450")
                 app.run("resize 1192 771")
                 app.run("wait 300")
-                for page in ((only,) if only else ("home", "profiles", "proxies", "connections", "traffic")):
+                pages = ("home", "profiles", "proxies", "connections", "traffic", "ai", "media")
+                if only:
+                    pages = ("ai", "media") if only == "diagnostics" else (only,)
+                for page in pages:
                     if page == "proxies":
                         table.set()
                     capture(app, page, theme, lang, preview)
@@ -326,13 +343,16 @@ if __name__ == "__main__":
     SHOTS.mkdir(exist_ok=True, parents=True)
     executable = ui.BINARY if os.environ.get("JETCLASH_UI_BINARY") else WORK / "driver"
     with executable.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        for marker in (b"driver-clipboard", ui.RULE_FIXTURE, b"GPUI_KIT_DRIVER_SIZE"):
+        for marker in (b"driver-clipboard", ui.RULE_FIXTURE, b"GPUI_KIT_DRIVER_SIZE",
+                       ui.AI_FIXTURE, ui.MEDIA_FIXTURE, ui.IP_FIXTURE):
             if image.find(marker) < 0:
                 raise SystemExit("A current offline driver with in-memory clipboard is required")
     with contextlib.ExitStack() as stack:
         plans = fixture(stack)
         preview = "--preview" in sys.argv
         only = "home" if "--overview" in sys.argv else "traffic" if "--traffic" in sys.argv else None
+        if "--diagnostics" in sys.argv:
+            only = "diagnostics"
         if "--readme" in sys.argv:
             if only or "--impact" in sys.argv:
                 raise SystemExit("--readme captures a separate window; select one mode")
