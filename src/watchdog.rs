@@ -208,6 +208,7 @@ pub fn dispatch() -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(unix)]
 fn engine_command() -> Result<(Command, fs::Metadata)> {
     let (bin, dir, config) = engine_paths(&Store::location()?)?;
     let mut cmd = crate::runtime::engine_process(&bin, &dir, &dir.join("config.yaml"));
@@ -857,6 +858,7 @@ mod platform {
         io::{Read, Write},
         os::windows::{
             ffi::OsStringExt,
+            fs::OpenOptionsExt,
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
             process::{ChildExt, CommandExt},
         },
@@ -864,6 +866,7 @@ mod platform {
     };
     use windows_sys::Win32::{
         Foundation::{WAIT_FAILED, WAIT_OBJECT_0},
+        Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
         System::{
             JobObjects::*,
             Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe},
@@ -1012,7 +1015,12 @@ mod platform {
         Ok(managed)
     }
 
-    fn supervise(cmd: &mut Command, mut gate: impl Read, mut reply: impl Write) -> Result<()> {
+    fn supervise(
+        cmd: &mut Command,
+        mut gate: impl Read,
+        mut reply: impl Write,
+        config: Option<fs::File>,
+    ) -> Result<()> {
         let mut child = cmd
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()?;
@@ -1030,6 +1038,12 @@ mod platform {
                 return Err(io::Error::last_os_error().into());
             }
             ensure!(count == 1, "Unexpected child suspension count");
+            // Feed only the confirmed job member. A pipe gives the engine EOF
+            // without leaving it a file handle that would block hot reload.
+            if let Some(mut file) = config {
+                let mut input = child.stdin.take().context("Missing core input pipe")?;
+                io::copy(&mut file, &mut input)?;
+            }
             Ok(())
         })();
         if handshake.is_err() {
@@ -1071,7 +1085,19 @@ mod platform {
         let mut gate = [0; 8];
         stdin.read_exact(&mut gate)?;
         ensure!(&gate == GATE, "Invalid supervisor gate");
-        supervise(&mut engine_command()?.0, stdin, io::stderr())
+        // Go's path-based reader does not share delete access. Open with
+        // delete sharing here and use the same -f - input as the validator.
+        let (bin, dir, _) = engine_paths(&Store::location()?)?;
+        let config = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir.join("config.yaml"))?;
+        ensure!(config.metadata()?.is_file(), "Invalid engine input");
+        let mut cmd = crate::runtime::engine_process(&bin, &dir, Path::new("-"));
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        supervise(&mut cmd, stdin, io::stderr(), Some(config))
     }
 
     #[test]
@@ -1111,7 +1137,7 @@ mod platform {
                     .stdin(Stdio::piped())
                     .stderr(Stdio::null())
                     .spawn()?;
-                let result = supervise(&mut engine, gate, io::stderr());
+                let result = supervise(&mut engine, gate, io::stderr(), None);
                 extra.wait()?;
                 result
             }
@@ -1123,8 +1149,39 @@ mod platform {
                 let _ = io::stdin().read(&mut [0])?;
                 Ok(())
             }
+            Ok("read-config") => {
+                let mut input = vec![];
+                io::stdin().read_to_end(&mut input)?;
+                ensure!(input == vec![42; 256 * 1024]);
+                io::stderr().write_all(b"OK")?;
+                Ok(())
+            }
             _ => Ok(()),
         }
+    }
+
+    #[test]
+    fn confirmed_core_gets_large_configuration_and_eof() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join("config.yaml");
+        fs::write(&config, vec![42; 256 * 1024])?;
+        let (mut output, writer) = io::pipe()?;
+        let mut cmd = fixture("read-config")?;
+        cmd.stdin(Stdio::piped()).stderr(writer);
+        let mut reply = vec![];
+        supervise(
+            &mut cmd,
+            RESUME.as_slice(),
+            &mut reply,
+            Some(fs::File::open(&config)?),
+        )?;
+        drop(cmd);
+        let mut receipt = vec![];
+        output.read_to_end(&mut receipt)?;
+        assert_eq!(receipt, b"OK");
+        assert!(reply.starts_with(RECEIPT) && reply.len() == 12);
+        fs::remove_file(config)?;
+        Ok(())
     }
 
     #[test]
@@ -1179,7 +1236,7 @@ mod platform {
             let mut reply = Vec::new();
             let mut cmd = fixture("engine")?;
             cmd.stdin(Stdio::null()).stderr(writer);
-            assert!(supervise(&mut cmd, ack, &mut reply).is_err());
+            assert!(supervise(&mut cmd, ack, &mut reply, None).is_err());
             drop(cmd);
             assert!(reply.starts_with(RECEIPT) && reply.len() == 12);
             assert_eq!(output.read(&mut [0])?, 0, "unconfirmed child ran");

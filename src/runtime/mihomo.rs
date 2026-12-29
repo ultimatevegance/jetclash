@@ -983,10 +983,6 @@ impl Live {
                 }
                 live.version = version;
                 if live.verify(&live.plan).is_ok() {
-                    #[cfg(windows)]
-                    if let Some(file) = &mut live.config_file {
-                        file.delete_on_close()?;
-                    }
                     live.plan.apply_selections(&live.api)?;
                     live.forwards.prepare(&live.plan)?;
                     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1128,9 +1124,7 @@ impl Live {
         #[cfg(windows)]
         {
             self.config_file = None;
-            let mut next = file::RuntimeFile::publish(plan)?;
-            next.delete_on_close()?;
-            self.config_file = Some(next);
+            self.config_file = Some(file::RuntimeFile::publish(plan)?);
         }
         #[cfg(unix)]
         {

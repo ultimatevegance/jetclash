@@ -255,10 +255,17 @@ pub(crate) fn run<W: Window>(home: &Path, mut launch: impl FnMut() -> Result<W>)
             primary.quit()?;
         }
         expect_exit(primary, if crash { FORCED } else { 0 }).context("Desktop shutdown")?;
+        let mut remaining = (true, true, true);
         until(WAIT, || {
-            Ok(!config.try_exists()? && !listening(mixed)? && !listening(controller)?)
+            remaining = (config.try_exists()?, listening(mixed)?, listening(controller)?);
+            Ok(remaining == (false, false, false))
         })
-        .context("Runtime file or listener remained after shutdown")?;
+        .with_context(|| {
+            let (config, mixed, controller) = remaining;
+            format!(
+                "Incomplete shutdown: forced={crash}, config={config}, mixed={mixed}, controller={controller}"
+            )
+        })?;
         drop(UdpSocket::bind((HOST, mixed))?);
         lock()?.try_lock()?;
         isolated(home, &state)?;
