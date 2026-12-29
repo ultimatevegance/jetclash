@@ -776,13 +776,15 @@ impl JetClash {
             "latency-sort" => self.prefs(cx, |p| p.latency_sort = !p.latency_sort),
             "restart-automatically" => self.prefs(cx, |p| p.auto_restart = !p.auto_restart),
             "auto-check" => self.prefs(cx, |p| p.auto_check_update = !p.auto_check_update),
-            "recover" => self.confirm(
-                t("Restore system proxy?").into(),
-                t("Only settings still owned by JetClash will be restored.").into(),
-                Command::System(false),
-                w,
-                cx,
-            ),
+            "recover" => {
+                if self.core.recovery
+                    && !self.core.system
+                    && self.pending.is_empty()
+                    && !self.modal()
+                {
+                    self.send(Command::System(false), cx);
+                }
+            }
             "host" => self.probe(Probe::HostProxy, cx),
             "tun" => self.toggle_tun(w, cx),
             "tun-recover" | "run-recover" => self.retry_tun_cleanup(w, cx),

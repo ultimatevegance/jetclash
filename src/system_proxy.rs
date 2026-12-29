@@ -16,7 +16,11 @@
 //! try `disable` before stopping the listener; Drop cannot report a failed restore.
 
 use anyhow::Result;
-use std::{borrow::Cow, path::Path};
+use std::{
+    borrow::Cow,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+};
 
 #[path = "system_proxy/bypass.rs"]
 mod bypass;
@@ -240,31 +244,65 @@ fn ipv6_host(host: &str) -> Option<std::net::Ipv6Addr> {
         .ok()
 }
 
-/// Classify the literal OS setting only. Never resolve a name to decide
-/// whether it is safe to discard an active proxy.
-fn loopback_endpoint(host: &str, port: u16) -> bool {
-    port != 0
-        && (host
-            .strip_suffix('.')
-            .unwrap_or(host)
-            .eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::Ipv4Addr>()
-                .is_ok_and(|ip| ip.is_loopback())
-            || ipv6_host(host).is_some_and(|ip| ip.is_loopback()))
+const PROXY_CONFLICT: &str =
+    jetclash_i18n::msgid!("Another proxy is active. JetClash left its settings unchanged.");
+
+/// Check availability without listening, dialing another app or sending a
+/// request to a PAC server. Any ambiguous OS error preserves the setting.
+fn unused(addr: SocketAddr) -> bool {
+    use socket2::{Domain, Protocol, Socket, Type};
+    addr.ip().is_loopback()
+        && addr.port() != 0
+        && Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))
+            .and_then(|socket| socket.bind(&addr.into()))
+            .is_ok()
 }
 
-fn loopback_authority(authority: &str) -> bool {
+/// The host verifies its mixed listener and starts its PAC server before
+/// enabling. Only those endpoints may already be listening on a fresh lease.
+fn takeover(
+    port: u16,
+    pac: Option<&str>,
+    unused: impl Fn(SocketAddr) -> bool + Copy,
+) -> impl Fn(SocketAddr) -> bool + Copy {
+    let mixed = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let server = pac.and_then(|url| url.strip_prefix("http://")?.split_once('/')?.0.parse().ok());
+    move |addr| addr == mixed || Some(addr) == server || unused(addr)
+}
+
+/// Classify literal OS settings only. For localhost both possible listeners
+/// must be accounted for. A hostname is never resolved during recovery.
+fn loopback_endpoint(host: &str, port: u16, allow: impl Fn(SocketAddr) -> bool) -> bool {
+    if port == 0 {
+        return false;
+    }
+    if host
+        .strip_suffix('.')
+        .unwrap_or(host)
+        .eq_ignore_ascii_case("localhost")
+    {
+        return allow((Ipv4Addr::LOCALHOST, port).into())
+            && allow((Ipv6Addr::LOCALHOST, port).into());
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return ip.is_loopback() && allow((ip, port).into());
+    }
+    ipv6_host(host).is_some_and(|ip| ip.is_loopback() && allow((ip, port).into()))
+}
+
+fn loopback_authority(authority: &str, allow: impl Fn(SocketAddr) -> bool) -> bool {
     let Some((host, port)) = authority.rsplit_once(':') else {
         return false;
     };
     // IPv6 needs brackets when the port is part of the same string.
     (!host.contains(':') || host.starts_with('['))
         && port.bytes().all(|b| b.is_ascii_digit())
-        && port.parse().is_ok_and(|port| loopback_endpoint(host, port))
+        && port
+            .parse()
+            .is_ok_and(|port| loopback_endpoint(host, port, allow))
 }
 
-fn loopback_pac(url: &str) -> bool {
+fn loopback_pac(url: &str, allow: impl Fn(SocketAddr) -> bool) -> bool {
     url.len() <= 1024
         && url
             .bytes()
@@ -272,12 +310,13 @@ fn loopback_pac(url: &str) -> bool {
         && url
             .strip_prefix("http://")
             .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(authority, _)| loopback_authority(authority))
+            .is_some_and(|(authority, _)| loopback_authority(authority, allow))
 }
 
 // Keep the narrower, numeric-only allowlist for JetClash's own journal targets.
 fn valid_pac_target(url: &str) -> bool {
-    (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")) && loopback_pac(url)
+    (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:"))
+        && loopback_pac(url, |_| true)
 }
 
 /// Reject the whole value on malformed input. Never strip a scheme, split
@@ -381,8 +420,8 @@ impl SystemProxy {
     /// the script. Otherwise set all three manual proxies to `port`. None or
     /// blank bypass uses platform defaults; nonblank replaces the list.
     /// Comma/semicolon/newline separators; `<local>` on Windows/macOS only.
-    /// A fresh enable can replace unauthenticated loopback proxies and HTTP
-    /// PACs. Disabling leaves these off. Refuses other active proxies, WPAD,
+    /// A fresh enable can replace stale, unauthenticated loopback proxies and
+    /// HTTP PACs. Disabling leaves these off. Refuses other active proxies, WPAD,
     /// and pending backups. Windows uses wildcard bypass patterns rather than CIDR.
     /// Disable first to change modes, settings or network. The PAC URL is stored
     /// in system preferences and the private recovery file until restoration.
@@ -428,6 +467,25 @@ mod status_tests {
     use super::*;
 
     #[test]
+    fn live_listener_blocks_adoption_without_receiving_any_connection() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(!unused(addr));
+        assert!(!loopback_endpoint("localhost", addr.port(), unused));
+        assert!(!loopback_pac(&format!("http://{addr}/pac"), unused));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let owned = takeover(addr.port(), None, |_| false);
+        assert!(owned(addr));
+        assert!(!loopback_endpoint("localhost", addr.port(), owned));
+        drop(listener);
+        assert!(unused(addr));
+    }
+
+    #[test]
     fn takeover_requires_literal_loopback_and_an_explicit_nonzero_port() {
         for host in [
             "127.0.0.1",
@@ -437,8 +495,8 @@ mod status_tests {
             "::1",
             "[::1]",
         ] {
-            assert!(loopback_endpoint(host, 7890), "{host}");
-            assert!(!loopback_endpoint(host, 0));
+            assert!(loopback_endpoint(host, 7890, |_| true), "{host}");
+            assert!(!loopback_endpoint(host, 0, |_| true));
         }
         for host in [
             "localhost..",
@@ -454,14 +512,14 @@ mod status_tests {
             "[::2]",
             " ::1",
         ] {
-            assert!(!loopback_endpoint(host, 7890), "{host}");
+            assert!(!loopback_endpoint(host, 7890, |_| true), "{host}");
         }
         for url in [
             "http://127.0.0.1:7897/proxy.pac?token=old",
             "http://LocalHost.:80/",
             "http://[::1]:65535/pac",
         ] {
-            assert!(loopback_pac(url));
+            assert!(loopback_pac(url, |_| true));
         }
         for url in [
             "https://localhost:8080/proxy.pac",
@@ -477,7 +535,7 @@ mod status_tests {
             "http://127.1:80/pac",
             "http://localhost.example:80/pac",
         ] {
-            assert!(!loopback_pac(url), "{url}");
+            assert!(!loopback_pac(url, |_| true), "{url}");
         }
     }
 

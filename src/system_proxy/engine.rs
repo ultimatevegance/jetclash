@@ -199,6 +199,9 @@ impl Backup {
 
 pub(super) trait Backend {
     type Session: Session;
+    fn unused(&self, addr: std::net::SocketAddr) -> bool {
+        super::unused(addr)
+    }
     /// None means the saved service was confirmed deleted. Lookup failures
     /// must return an error so a transient outage cannot discard a journal.
     fn open(&self, service: Option<&str>) -> Result<Option<Self::Session>>;
@@ -366,6 +369,7 @@ impl<B: Backend> Controller<B> {
         // Only a new lease may take over a local proxy. Inspect PAC even in
         // manual mode, without relaxing the guard's active-competitor checks.
         session.check_automatic(true)?;
+        let allow = super::takeover(port, pac_url, |addr| self.backend.unused(addr));
         let mut original_pac = session.pac()?;
         let mut changes = Changes {
             pac: pac.clone(),
@@ -375,8 +379,11 @@ impl<B: Backend> Controller<B> {
         if original_pac.enabled.unwrap_or_default() != 0 {
             ensure!(
                 original_pac.enabled == Some(1)
-                    && original_pac.url.as_deref().is_some_and(super::loopback_pac),
-                "PAC is already enabled"
+                    && original_pac
+                        .url
+                        .as_deref()
+                        .is_some_and(|url| super::loopback_pac(url, allow)),
+                super::PROXY_CONFLICT
             );
             original_pac = Pac {
                 enabled: Some(0),
@@ -397,12 +404,10 @@ impl<B: Backend> Controller<B> {
             if endpoint.enabled.unwrap_or_default() != 0 {
                 ensure!(
                     endpoint.enabled == Some(1)
-                        && endpoint
-                            .host
-                            .as_deref()
-                            .zip(endpoint.port)
-                            .is_some_and(|(host, port)| super::loopback_endpoint(host, port)),
-                    "A system proxy is already enabled"
+                        && endpoint.host.as_deref().zip(endpoint.port).is_some_and(
+                            |(host, port)| super::loopback_endpoint(host, port, allow)
+                        ),
+                    super::PROXY_CONFLICT
                 );
                 // Discard the stale address, including on crash recovery.
                 *endpoint = Endpoint {
@@ -585,7 +590,15 @@ impl<B: Backend> Controller<B> {
         let mut shared_in_use = self.lease.as_ref().is_some_and(|lease| lease.guard_blocked);
         if let Some(pac) = &backup.pac {
             let now = session.pac()?;
-            if now == pac.target
+            if self.lease.is_none()
+                && now == pac.target
+                && !now
+                    .url
+                    .as_deref()
+                    .is_some_and(|url| super::loopback_pac(url, |addr| self.backend.unused(addr)))
+            {
+                conflicts.push("PAC");
+            } else if now == pac.target
                 || (now.enabled.unwrap_or_default() == 0 && now.url == pac.target.url)
             {
                 // A disabled PAC may still contain our temporary URL/token.
@@ -600,6 +613,17 @@ impl<B: Backend> Controller<B> {
                 .zip(&mut changes.endpoints)
             {
                 match session.read(name)? {
+                    Some(now)
+                        if self.lease.is_none()
+                            && now == target
+                            && !self
+                                .backend
+                                .unused((std::net::Ipv4Addr::LOCALHOST, backup.port).into()) =>
+                    {
+                        // Another process has reused the old port since the crash.
+                        shared_in_use = true;
+                        conflicts.push(name);
+                    }
                     Some(now)
                         if now == target
                             || (now.enabled.unwrap_or_default() == 0
@@ -688,10 +712,15 @@ mod tests {
         fail_apply: usize,
         fail_open: bool,
         service_deleted: bool,
+        busy_port: Option<u16>,
     }
 
     impl Backend for Fake {
         type Session = Self;
+
+        fn unused(&self, addr: std::net::SocketAddr) -> bool {
+            self.0.borrow().busy_port != Some(addr.port())
+        }
 
         fn open(&self, service: Option<&str>) -> Result<Option<Self>> {
             let mut state = self.0.borrow_mut();
@@ -781,6 +810,32 @@ mod tests {
     }
 
     const URL: &str = "http://127.0.0.1:12345/commands/pac?token=fixture";
+
+    #[test]
+    fn never_takes_a_live_loopback_proxy_or_a_reused_journal_port() {
+        for pac in [None, Some(URL)] {
+            let (dir, fake, mut c) = fixture();
+            fake.0.borrow_mut().busy_port = Some(7890);
+            fake.0.borrow_mut().endpoints[1] = Endpoint::local(7890);
+            assert!(c.enable_with(7897, None, pac).is_err());
+            assert_eq!(fake.0.borrow().writes, 0);
+            assert!(!c.needs_recovery());
+            fake.0.borrow_mut().endpoints[1] = Endpoint::local(7897);
+            fake.0.borrow_mut().pac = Pac::target("http://127.0.0.1:7890/private").unwrap();
+            assert!(c.enable_with(7897, None, pac).is_err());
+            assert_eq!(fake.0.borrow().writes, 0);
+            fake.0.borrow_mut().pac = Pac::default();
+            fake.0.borrow_mut().busy_port = Some(7897);
+            c.enable_with(7897, None, pac).unwrap();
+            crash(c);
+            let writes = fake.0.borrow().writes;
+            let mut recovery = Controller::new(dir.path(), fake.clone());
+            fake.0.borrow_mut().busy_port = Some(if pac.is_some() { 12345 } else { 7897 });
+            assert!(recovery.disable().is_err());
+            assert_eq!(fake.0.borrow().writes, writes);
+            assert!(!recovery.needs_recovery());
+        }
+    }
 
     #[test]
     fn fresh_enable_adopts_only_active_loopback_fields_and_leaves_them_off() {

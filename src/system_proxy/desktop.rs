@@ -113,38 +113,47 @@ fn safe_text(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn windows_loopback(server: &str) -> bool {
+fn windows_loopback(server: &str, allow: impl Fn(std::net::SocketAddr) -> bool + Copy) -> bool {
+    if server.len() > 1024 {
+        return false;
+    }
     let server = server.trim_matches(' ').trim_end_matches(';');
     if !server.contains('=') {
-        return super::loopback_authority(server);
+        return super::loopback_authority(server, allow);
     }
     // Inspect the entire WinINet mapping, including entries that are
     // intentionally omitted from the redacted, bounded status display.
+    let mut seen = [false; 3];
     server.split(';').all(|part| {
-        part.split_once('=').is_some_and(|(key, value)| {
-            ["http", "https", "socks"]
-                .iter()
-                .any(|name| key.trim_matches(' ').eq_ignore_ascii_case(name))
-                && super::loopback_authority(value.trim_matches(' '))
-        })
+        let Some((key, value)) = part.split_once('=') else {
+            return false;
+        };
+        let Some(i) = ["http", "https", "socks"]
+            .iter()
+            .position(|name| key.trim_matches(' ').eq_ignore_ascii_case(name))
+        else {
+            return false;
+        };
+        !std::mem::replace(&mut seen[i], true)
+            && super::loopback_authority(value.trim_matches(' '), allow)
     })
 }
 
 impl Config {
     /// A fresh lease must never restore a dead listener, even as a dormant
     /// setting. Preserve independent bypass rules and desktop preferences.
-    fn cleared_loopback(&self) -> Result<Self> {
+    fn cleared_loopback(
+        &self,
+        allow: impl Fn(std::net::SocketAddr) -> bool + Copy,
+    ) -> Result<Self> {
         let mut cleared = self.clone();
         match &mut cleared {
             Self::Pac { url } => {
-                ensure!(
-                    super::loopback_pac(url),
-                    "Another PAC or automatic discovery is enabled"
-                );
+                ensure!(super::loopback_pac(url, allow), super::PROXY_CONFLICT);
                 url.clear();
             }
             Self::Windows { server, .. } => {
-                ensure!(windows_loopback(server), "Another system proxy is active");
+                ensure!(windows_loopback(server, allow), super::PROXY_CONFLICT);
                 server.clear();
             }
             Self::Gnome { servers, .. } | Self::Kde { servers, .. } => {
@@ -153,8 +162,8 @@ impl Config {
                     // Unconfigured protocols can still have a default port.
                     if !host.is_empty() {
                         ensure!(
-                            super::loopback_endpoint(host, *port),
-                            "Another system proxy is active"
+                            super::loopback_endpoint(host, *port, allow),
+                            super::PROXY_CONFLICT
                         );
                         host.clear();
                         *port = 0;
@@ -338,6 +347,9 @@ pub(super) struct State {
 }
 
 pub(super) trait Backend {
+    fn unused(&self, addr: std::net::SocketAddr) -> bool {
+        super::unused(addr)
+    }
     fn platform(&self) -> Platform;
     /// Only query data for the requested mode, plus the actual mode switch.
     fn read(&self, pac: bool) -> Result<State>;
@@ -523,11 +535,12 @@ impl<B: Backend> Controller<B> {
         let lock = self.lock()?;
         ensure!(!self.pending()?, "Recover the previous system proxy first");
         let mut before = self.backend.read(pac.is_some())?;
+        let allow = super::takeover(port, pac, |addr| self.backend.unused(addr));
         let mut switch = None;
         let original = match before.mode {
             Mode::None => before.config.clone(),
             Mode::Other => bail!("Another proxy, PAC or automatic discovery is enabled"),
-            mode if mode == target.mode() => before.config.cleared_loopback()?,
+            mode if mode == target.mode() => before.config.cleared_loopback(allow)?,
             mode => {
                 // The first read contains the requested mode's dormant data.
                 // Read and compare the active settings separately, so a race
@@ -539,7 +552,7 @@ impl<B: Backend> Controller<B> {
                 );
                 let cleared = State {
                     mode: Mode::None,
-                    config: active.config.cleared_loopback()?,
+                    config: active.config.cleared_loopback(allow)?,
                 };
                 switch = Some((active, cleared));
                 before.config.clone()
@@ -637,7 +650,13 @@ impl<B: Backend> Controller<B> {
         let relinquished = self.lease.as_ref().is_some_and(|lease| lease.guard_blocked);
         let owned = !relinquished
             && (now.mode == Mode::None
-                || (now.mode == backup.target.mode() && now.config.same_servers(&backup.target)));
+                || (now.mode == backup.target.mode()
+                    && now.config.same_servers(&backup.target)
+                    && (self.lease.is_some()
+                        || now
+                            .config
+                            .cleared_loopback(|addr| self.backend.unused(addr))
+                            .is_ok())));
         let mut restored = backup.original.clone();
         if owned {
             restored.merge(&backup.target, &now.config)?;
@@ -687,6 +706,7 @@ mod tests {
         fail_after_commit: usize,
         ignore_update: bool,
         competing_write: Option<State>,
+        busy_port: Option<u16>,
     }
 
     impl Fixture {
@@ -717,6 +737,9 @@ mod tests {
     struct Fake(Platform, Rc<RefCell<Fixture>>);
 
     impl Backend for Fake {
+        fn unused(&self, addr: std::net::SocketAddr) -> bool {
+            self.1.borrow().busy_port != Some(addr.port())
+        }
         fn platform(&self) -> Platform {
             self.0
         }
@@ -791,6 +814,7 @@ mod tests {
                 fail_after_commit: 0,
                 ignore_update: false,
                 competing_write: None,
+                busy_port: None,
             })),
         );
         let c = Controller::new(dir.path(), fake.clone());
@@ -805,7 +829,7 @@ mod tests {
             "[::1]:1080",
             "http=127.0.0.1:80; HTTPS=localhost:443; socks=[::1]:1080;",
         ] {
-            assert!(windows_loopback(server), "{server}");
+            assert!(windows_loopback(server, |_| true), "{server}");
         }
         for server in [
             "",
@@ -819,8 +843,39 @@ mod tests {
             "http=user:secret@localhost:7890",
             "http=127.0.0.1:7890;socks=",
             "http=localhost:80;invalid",
+            "http=localhost:80;HTTP=localhost:81",
         ] {
-            assert!(!windows_loopback(server), "{server}");
+            assert!(!windows_loopback(server, |_| true), "{server}");
+        }
+    }
+
+    #[test]
+    fn live_local_proxy_is_preserved_on_enable_and_orphan_recovery() {
+        for platform in PLATFORMS {
+            for old_pac in [false, true] {
+                let (dir, fake, mut c) = fixture(platform, old_pac);
+                let old = Config::desired(platform, 7890, None, old_pac.then_some(PAC)).unwrap();
+                let live = State {
+                    mode: old.mode(),
+                    config: old,
+                };
+                fake.1.borrow_mut().set(live.clone());
+                fake.1.borrow_mut().busy_port = Some(if old_pac { 49001 } else { 7890 });
+                for pac in [None, Some("http://127.0.0.1:39000/pac")] {
+                    assert!(c.enable_with(7897, None, pac).is_err());
+                    assert!(fake.read(old_pac).unwrap() == live);
+                    assert_eq!(fake.1.borrow().writes, 0);
+                }
+                fake.1.borrow_mut().busy_port = Some(7897);
+                c.enable_with(7897, None, old_pac.then_some(PAC)).unwrap();
+                c.lease.take();
+                let writes = fake.1.borrow().writes;
+                let mut recovery = Controller::new(dir.path(), fake.clone());
+                fake.1.borrow_mut().busy_port = Some(if old_pac { 49001 } else { 7897 });
+                assert!(recovery.disable().is_err());
+                assert_eq!(fake.1.borrow().writes, writes);
+                assert!(!recovery.needs_recovery());
+            }
         }
     }
 
