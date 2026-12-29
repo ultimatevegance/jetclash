@@ -17,6 +17,8 @@ unsafe extern "C" {
     fn SCDynamicStoreCopyValue(store: Ref, key: Ref) -> Ref;
     fn SCDynamicStoreCopyProxies(store: Ref) -> Ref;
     fn SCNetworkServiceCopy(prefs: Ref, id: Ref) -> Ref;
+    fn SCNetworkServiceCopyAll(prefs: Ref) -> Ref;
+    fn SCNetworkServiceGetServiceID(service: Ref) -> Ref;
     fn SCNetworkServiceGetName(service: Ref) -> Ref;
     fn SCNetworkServiceGetEnabled(service: Ref) -> u8;
     fn SCNetworkServiceCopyProtocol(service: Ref, kind: Ref) -> Ref;
@@ -213,7 +215,7 @@ impl Dictionary {
         })
     }
 
-    fn check_automatic(&self, pac_mode: bool) -> Result<()> {
+    fn check_automatic(&self, allow_pac: bool) -> Result<()> {
         for protocol in ["FTP", "RTSP", "Gopher"] {
             ensure!(
                 self.number::<u8>(&format!("{protocol}Enable"))?
@@ -228,12 +230,11 @@ impl Dictionary {
                 == 0,
             "Automatic proxy discovery is enabled"
         );
-        if pac_mode {
-            ensure!(
-                self.get("ProxyAutoConfigJavaScript")?.is_null(),
-                "Inline PAC script detected"
-            );
-        } else {
+        ensure!(
+            self.get("ProxyAutoConfigJavaScript")?.is_null(),
+            "Inline PAC script detected"
+        );
+        if !allow_pac {
             ensure!(
                 self.number::<u8>("ProxyAutoConfigEnable")?
                     .unwrap_or_default()
@@ -477,7 +478,7 @@ impl Backend for Preferences {
         false
     }
 
-    fn open(&self, service: Option<&str>) -> Result<Transaction> {
+    fn open(&self, service: Option<&str>) -> Result<Option<Transaction>> {
         let name = Owned::string("JetClash")?;
         let id = match service {
             Some(id) => id.to_owned(),
@@ -491,10 +492,23 @@ impl Backend for Preferences {
                 SCPreferencesCreate(null(), name.0, null()),
                 "Open network preferences",
             )?;
-            let network = Owned::take(
-                SCNetworkServiceCopy(prefs.0, Owned::string(&id)?.0),
-                "Find network service",
-            )?;
+            let network = SCNetworkServiceCopy(prefs.0, Owned::string(&id)?.0);
+            if network.is_null() && service.is_some() {
+                // A null lookup alone can also mean an OS error. Verify the
+                // saved ID is absent from the same preferences snapshot.
+                let all = Owned::take(SCNetworkServiceCopyAll(prefs.0), "List network services")?;
+                for index in 0..CFArrayGetCount(all.0) {
+                    let item = CFArrayGetValueAtIndex(all.0, index);
+                    let key = SCNetworkServiceGetServiceID(item);
+                    ensure!(!key.is_null(), "Missing network service ID");
+                    ensure!(
+                        Dictionary::decode(key, "ServiceID")? != id,
+                        "Find network service failed"
+                    );
+                }
+                return Ok(None);
+            }
+            let network = Owned::take(network, "Find network service")?;
             let raw_name = SCNetworkServiceGetName(network.0);
             ensure!(!raw_name.is_null(), "Missing network service name");
             let service_name = Dictionary::decode(raw_name, "UserDefinedName")?;
@@ -511,11 +525,11 @@ impl Backend for Preferences {
                     "Inactive network service or proxy protocol"
                 );
             }
-            Ok(Transaction {
+            Ok(Some(Transaction {
                 id,
                 service_name,
                 config,
-            })
+            }))
         }
     }
 }
@@ -529,8 +543,8 @@ impl Session for Transaction {
         self.config.endpoint(protocol)
     }
 
-    fn check_automatic(&self, pac_mode: bool) -> Result<()> {
-        self.config.check_automatic(pac_mode)
+    fn check_automatic(&self, allow_pac: bool) -> Result<()> {
+        self.config.check_automatic(allow_pac)
     }
 
     fn pac(&self) -> Result<Pac> {
@@ -760,6 +774,28 @@ mod tests {
             .unwrap();
         assert!(dict.check_automatic(true).is_err());
         assert!(dict.check_automatic(false).is_err());
+    }
+
+    #[test]
+    fn allowing_loopback_pac_never_allows_inline_discovery_or_other_protocols() {
+        let mut dict = fixture();
+        for key in [
+            "FTPEnable",
+            "RTSPEnable",
+            "GopherEnable",
+            "ProxyAutoDiscoveryEnable",
+            "ProxyAutoConfigJavaScript",
+        ] {
+            dict.set(key, Some(Owned::number(1).unwrap())).unwrap();
+            assert!(dict.check_automatic(true).is_err(), "{key}");
+            assert!(dict.check_automatic(false).is_err(), "{key}");
+            dict.set(key, None).unwrap();
+        }
+        for key in ["HTTPUser", "HTTPPassword", "HTTPRequiresPassword"] {
+            dict.set(key, Some(Owned::number(1).unwrap())).unwrap();
+            assert!(dict.endpoint("HTTP").unwrap().is_none());
+            dict.set(key, None).unwrap();
+        }
     }
 
     #[test]

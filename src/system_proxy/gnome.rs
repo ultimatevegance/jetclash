@@ -106,9 +106,14 @@ def current(root, applying):
         ftp = root.get_child('ftp')
         # Manual mode also activates any configured FTP proxy. Never
         # activate dormant FTP or HTTP authentication settings.
-        if applying and (children[0].get_boolean('use-authentication') or
-                         (ftp.get_string('host') and ftp.get_int('port'))):
-            sys.exit(22)
+        if (children[0].get_boolean('use-authentication') or
+                (ftp.get_string('host') and ftp.get_int('port'))):
+            if applying:
+                sys.exit(22)
+            # Neither field is represented in the three-server snapshot.
+            # Reject a switch to manual before clearing a local PAC, too.
+            if mode in ('manual', 'auto'):
+                mode = 'other'
         config = dict(kind='gnome',
                       servers=[[s.get_string('host'), s.get_int('port')] for s in children],
                       bypass=list(root.get_strv('ignore-hosts')),

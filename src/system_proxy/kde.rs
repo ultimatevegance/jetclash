@@ -188,14 +188,21 @@ fn raw_to_status(raw: &RawKdeSettings) -> ProxyStatus {
 }
 
 fn raw_to_state(raw: &RawKdeSettings, pac: bool, applying: bool) -> Result<State> {
-    let mode = parse_proxy_type(&raw.proxy_type);
+    let mut mode = parse_proxy_type(&raw.proxy_type);
     let config = if pac {
         Config::Pac {
             url: raw.pac_url.clone(),
         }
     } else {
-        if applying && (has_auth_configured(&raw.auth_mode) || !raw.ftp_proxy.trim().is_empty()) {
-            bail!("KDE Plasma proxy authentication or FTP proxy configured");
+        if has_auth_configured(&raw.auth_mode) || !raw.ftp_proxy.trim().is_empty() {
+            ensure!(
+                !applying,
+                "KDE Plasma proxy authentication or FTP proxy configured"
+            );
+            // Don't clear an active PAC before finding out manual is unsafe.
+            if matches!(mode, Mode::Manual | Mode::Auto) {
+                mode = Mode::Other;
+            }
         }
         let entries = [
             (raw.http_proxy.as_str(), &["http"][..]),
@@ -209,10 +216,12 @@ fn raw_to_state(raw: &RawKdeSettings, pac: bool, applying: bool) -> Result<State
             }
             match parse_proxy_endpoint(value, schemes) {
                 Some(parsed) => *slot = parsed,
-                None if mode == Mode::None => {
+                None if matches!(mode, Mode::None | Mode::Auto) => {
                     bail!("Unsupported existing KDE Plasma proxy configuration");
                 }
-                None => {}
+                // An unparseable active endpoint must not look like an empty
+                // slot alongside a valid local proxy.
+                None => mode = Mode::Other,
             }
         }
         Config::Kde {
@@ -731,13 +740,18 @@ mod tests {
         };
         assert!(raw_to_state(&dormant_creds, false, false).is_err());
 
-        let active_creds = RawKdeSettings {
-            proxy_type: "1".into(),
-            http_proxy: "http://user:pass@proxy.example:8080".into(),
-            ..Default::default()
-        };
-        let active_state = raw_to_state(&active_creds, false, false).unwrap();
-        assert!(active_state.mode == Mode::Manual);
+        for mut unsafe_setting in [with_auth, with_ftp, dormant_creds] {
+            unsafe_setting.proxy_type = "1".into();
+            unsafe_setting.socks_proxy = "socks://127.0.0.1:1080".into();
+            let active = raw_to_state(&unsafe_setting, false, false).unwrap();
+            assert!(active.mode == Mode::Other);
+            unsafe_setting.proxy_type = "2".into();
+            unsafe_setting.pac_url = "http://localhost:8080/proxy.pac".into();
+            if let Ok(manual) = raw_to_state(&unsafe_setting, false, false) {
+                assert!(manual.mode == Mode::Other);
+            }
+            assert!(raw_to_state(&unsafe_setting, true, false).unwrap().mode == Mode::Auto);
+        }
     }
 
     #[test]

@@ -40,22 +40,7 @@ pub(super) struct Pac {
 
 impl Pac {
     fn target(url: &str) -> Result<Self> {
-        let valid = url
-            .strip_prefix("http://127.0.0.1:")
-            .or_else(|| url.strip_prefix("http://[::1]:"))
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(port, _)| {
-                port.bytes().all(|b| b.is_ascii_digit())
-                    && port.parse::<u16>().is_ok_and(|n| n != 0)
-            });
-        ensure!(
-            valid
-                && url.len() <= 1024
-                && url
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() && !b"\\#".contains(&b)),
-            "Invalid loopback PAC URL"
-        );
+        ensure!(super::valid_pac_target(url), "Invalid loopback PAC URL");
         Ok(Self {
             enabled: Some(1),
             url: Some(url.into()),
@@ -214,8 +199,12 @@ impl Backup {
 
 pub(super) trait Backend {
     type Session: Session;
-    /// Acquire the OS preferences lock before reading; hold through commit/apply.
-    fn open(&self, service: Option<&str>) -> Result<Self::Session>;
+    /// None means the saved service was confirmed deleted. Lookup failures
+    /// must return an error so a transient outage cannot discard a journal.
+    fn open(&self, service: Option<&str>) -> Result<Option<Self::Session>>;
+    fn primary(&self) -> Result<Self::Session> {
+        self.open(None)?.context("Missing primary network service")
+    }
     /// Whether this backend manages macOS's ExcludeSimpleHostnames flag.
     fn supports_local_bypass(&self) -> bool {
         true
@@ -226,7 +215,7 @@ pub(super) trait Session {
     fn service(&self) -> &str;
     /// None means authenticated settings, never read their values.
     fn read(&self, protocol: &str) -> Result<Option<Endpoint>>;
-    fn check_automatic(&self, pac_mode: bool) -> Result<()>;
+    fn check_automatic(&self, allow_pac: bool) -> Result<()>;
     fn pac(&self) -> Result<Pac>;
     fn bypass(&self) -> Result<Bypass>;
     /// Only Some entries may be changed. Even with no changes, reapply after
@@ -373,31 +362,69 @@ impl<B: Backend> Controller<B> {
         }
         let lock = self.lock()?;
         ensure!(!self.pending()?, "Recover the previous system proxy first");
-        let mut session = self.backend.open(None)?;
-        session.check_automatic(pac.is_some())?;
+        let mut session = self.backend.primary()?;
+        // Only a new lease may take over a local proxy. Inspect PAC even in
+        // manual mode, without relaxing the guard's active-competitor checks.
+        session.check_automatic(true)?;
+        let mut original_pac = session.pac()?;
+        let mut changes = Changes {
+            pac: pac.clone(),
+            bypass: bypass.clone(),
+            ..Changes::default()
+        };
+        if original_pac.enabled.unwrap_or_default() != 0 {
+            ensure!(
+                original_pac.enabled == Some(1)
+                    && original_pac.url.as_deref().is_some_and(super::loopback_pac),
+                "PAC is already enabled"
+            );
+            original_pac = Pac {
+                enabled: Some(0),
+                url: None,
+            };
+            if pac.is_none() {
+                changes.pac = Some(original_pac.clone());
+            }
+        }
         let read = |name| {
             session
                 .read(name)?
                 .context("Authenticated proxy settings detected")
         };
         let [http, https, socks] = PROTOCOLS.map(read);
-        let mut changes = Changes::default();
-        if pac.is_none() {
-            changes.endpoints = PROTOCOLS.map(|_| Some(Endpoint::local(port)));
+        let mut original = [http?, https?, socks?];
+        for (endpoint, change) in original.iter_mut().zip(&mut changes.endpoints) {
+            if endpoint.enabled.unwrap_or_default() != 0 {
+                ensure!(
+                    endpoint.enabled == Some(1)
+                        && endpoint
+                            .host
+                            .as_deref()
+                            .zip(endpoint.port)
+                            .is_some_and(|(host, port)| super::loopback_endpoint(host, port)),
+                    "A system proxy is already enabled"
+                );
+                // Discard the stale address, including on crash recovery.
+                *endpoint = Endpoint {
+                    enabled: Some(0),
+                    ..Endpoint::default()
+                };
+                if pac.is_some() {
+                    *change = Some(endpoint.clone());
+                }
+            }
+            if pac.is_none() {
+                *change = Some(Endpoint::local(port));
+            }
         }
-        changes.pac = pac.clone();
-        changes.bypass = bypass.clone();
         let backup = Backup {
             service: session.service().into(),
             port,
-            original: [http?, https?, socks?],
-            pac: match pac {
-                Some(target) => Some(Setting {
-                    original: session.pac()?,
-                    target,
-                }),
-                None => None,
-            },
+            original,
+            pac: pac.map(|target| Setting {
+                original: original_pac,
+                target,
+            }),
             bypass: match bypass {
                 Some(target) => Some(Setting {
                     original: session.bypass()?,
@@ -442,7 +469,7 @@ impl<B: Backend> Controller<B> {
         );
         let mut backup = self.load()?;
         ensure!(backup == lease.backup, "System proxy backup changed");
-        let mut session = self.backend.open(None)?;
+        let mut session = self.backend.primary()?;
         // Keep the lease so shutdown can restore any remaining owned fields.
         // After an active takeover, do not reclaim settings on a later timer tick.
         ensure!(
@@ -533,7 +560,7 @@ impl<B: Backend> Controller<B> {
             return Ok(());
         }
         self.active = false;
-        // Explicit crash recovery never adopts ownership on failure: dropping
+        // Crash recovery never adopts ownership on failure: dropping
         // a controller must not retry another instance's transaction.
         let recovery_lock = if self.lease.is_none() {
             Some(self.lock()?)
@@ -544,7 +571,10 @@ impl<B: Backend> Controller<B> {
         if let Some(lease) = &self.lease {
             ensure!(lease.backup == backup, "System proxy backup changed");
         }
-        let mut session = self.backend.open(Some(&backup.service))?;
+        let Some(mut session) = self.backend.open(Some(&backup.service))? else {
+            // Never fall back to the current primary service.
+            return self.retire(&backup);
+        };
         ensure!(
             session.service() == backup.service,
             "Network service changed"
@@ -553,20 +583,20 @@ impl<B: Backend> Controller<B> {
         let mut conflicts = Vec::new();
         let mut changes = Changes::default();
         let mut shared_in_use = self.lease.as_ref().is_some_and(|lease| lease.guard_blocked);
-        if let Some(pac) = backup.pac {
+        if let Some(pac) = &backup.pac {
             let now = session.pac()?;
             if now == pac.target
                 || (now.enabled.unwrap_or_default() == 0 && now.url == pac.target.url)
             {
                 // A disabled PAC may still contain our temporary URL/token.
-                changes.pac = Some(pac.original);
+                changes.pac = Some(pac.original.clone());
             } else if now != pac.original {
                 conflicts.push("PAC");
             }
         } else {
             for ((name, original), change) in PROTOCOLS
                 .into_iter()
-                .zip(backup.original)
+                .zip(&backup.original)
                 .zip(&mut changes.endpoints)
             {
                 match session.read(name)? {
@@ -576,9 +606,9 @@ impl<B: Backend> Controller<B> {
                                 && now.host == target.host
                                 && now.port == target.port) =>
                     {
-                        *change = Some(original)
+                        *change = Some(original.clone())
                     }
-                    Some(now) if now == original => (),
+                    Some(now) if now == *original => (),
                     other => {
                         shared_in_use |= other.is_none_or(|ep| ep.enabled.unwrap_or_default() != 0);
                         conflicts.push(name);
@@ -589,11 +619,11 @@ impl<B: Backend> Controller<B> {
         if backup.bypass.is_some() && (shared_in_use || session.check_automatic(false).is_err()) {
             // A new manual proxy or PAC can be relying on these shared rules.
             conflicts.push("shared bypass");
-        } else if let Some(bypass) = backup.bypass {
+        } else if let Some(bypass) = &backup.bypass {
             let now = session.bypass()?;
             let mut restored = now.clone();
             if now.entries == bypass.target.entries {
-                restored.entries = bypass.original.entries;
+                restored.entries.clone_from(&bypass.original.entries);
             } else if now.entries != bypass.original.entries {
                 conflicts.push("bypass list");
             }
@@ -611,19 +641,22 @@ impl<B: Backend> Controller<B> {
         }
         // Retire the journal even on external edits: a future coincidental
         // endpoint match must never revive ownership of a relinquished proxy.
-        if let Some(lease) = &self.lease {
-            ensure!(lease.backup == self.load()?, "System proxy backup changed");
-        }
-        fs::remove_file(self.root.join(JOURNAL))?;
-        self.lease = None;
-        #[cfg(unix)]
-        File::open(&self.root)?.sync_all()?;
+        self.retire(&backup)?;
         drop(recovery_lock);
         ensure!(
             conflicts.is_empty(),
             "Preserved external changes: {}",
             conflicts.join(", ")
         );
+        Ok(())
+    }
+
+    fn retire(&mut self, backup: &Backup) -> Result<()> {
+        ensure!(*backup == self.load()?, "System proxy backup changed");
+        fs::remove_file(self.root.join(JOURNAL))?;
+        self.lease = None;
+        #[cfg(unix)]
+        File::open(&self.root)?.sync_all()?;
         Ok(())
     }
 }
@@ -654,16 +687,17 @@ mod tests {
         writes: usize,
         fail_apply: usize,
         fail_open: bool,
+        service_deleted: bool,
     }
 
     impl Backend for Fake {
         type Session = Self;
 
-        fn open(&self, service: Option<&str>) -> Result<Self> {
+        fn open(&self, service: Option<&str>) -> Result<Option<Self>> {
             let mut state = self.0.borrow_mut();
             state.opens.push(service.map(str::to_owned));
             ensure!(!state.fail_open, "Service unavailable");
-            Ok(self.clone())
+            Ok((!state.service_deleted).then(|| self.clone()))
         }
     }
 
@@ -749,6 +783,114 @@ mod tests {
     const URL: &str = "http://127.0.0.1:12345/commands/pac?token=fixture";
 
     #[test]
+    fn fresh_enable_adopts_only_active_loopback_fields_and_leaves_them_off() {
+        for (host, old_url) in [
+            ("127.0.0.1", "http://127.0.0.1:7897/old?token=private"),
+            ("LocalHost.", "http://localhost:7890/proxy.pac"),
+            ("::1", "http://[::1]:8080/pac"),
+            ("[::1]", "http://LOCALHOST.:80/pac"),
+        ] {
+            for pac in [None, Some(URL)] {
+                let (dir, fake, mut c) = fixture();
+                let bypass = Bypass::parse(Some("*.internal,<local>")).unwrap();
+                let mut expected = fake.0.borrow().endpoints.clone();
+                {
+                    let mut state = fake.0.borrow_mut();
+                    state.bypass = bypass.clone();
+                    state.pac = Pac {
+                        enabled: Some(1),
+                        url: Some(old_url.into()),
+                    };
+                    for i in [0, 2] {
+                        state.endpoints[i] = Endpoint {
+                            host: Some(host.into()),
+                            ..Endpoint::local(if i == 0 { 7890 } else { 7897 })
+                        };
+                        expected[i].enabled = Some(0);
+                    }
+                }
+                c.enable_with(7897, None, pac).unwrap();
+                assert!(!c.guard().unwrap());
+                let backup = c.load().unwrap();
+                assert_eq!(backup.original, expected);
+                let off = Pac {
+                    enabled: Some(0),
+                    url: None,
+                };
+                if pac.is_some() {
+                    assert!(backup.pac.unwrap().original == off);
+                    assert!(fake.0.borrow().pac == Pac::target(URL).unwrap());
+                    assert_eq!(fake.0.borrow().endpoints, expected);
+                    assert_eq!(fake.0.borrow().bypass, bypass);
+                } else {
+                    assert!(fake.0.borrow().pac == off);
+                    assert_eq!(
+                        fake.0.borrow().endpoints,
+                        PROTOCOLS.map(|_| Endpoint::local(7897))
+                    );
+                    assert_eq!(backup.bypass.unwrap().original, bypass);
+                }
+                assert!(
+                    !fs::read_to_string(dir.path().join(JOURNAL))
+                        .unwrap()
+                        .contains(old_url)
+                );
+                crash(c);
+                let mut recovery = Controller::new(dir.path(), fake.clone());
+                recovery.disable().unwrap();
+                let state = fake.0.borrow();
+                assert!(state.pac == off);
+                assert_eq!(state.endpoints, expected);
+                assert_eq!(state.bypass, bypass);
+                assert!(!recovery.needs_recovery());
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_unsafe_active_field_prevents_either_takeover() {
+        for pac in [None, Some(URL)] {
+            let (dir, fake, mut c) = fixture();
+            fake.0.borrow_mut().endpoints[0] = Endpoint::local(7890);
+            for url in [
+                None,
+                Some("https://corp.example/pac"),
+                Some("http://user@localhost:80/pac"),
+            ] {
+                fake.0.borrow_mut().pac = Pac {
+                    enabled: Some(1),
+                    url: url.map(String::from),
+                };
+                assert!(c.enable_with(7897, None, pac).is_err());
+            }
+            fake.0.borrow_mut().pac = Pac::target(URL).unwrap();
+            for endpoint in [
+                Endpoint {
+                    host: Some("10.0.0.1".into()),
+                    ..Endpoint::local(8080)
+                },
+                Endpoint {
+                    host: None,
+                    ..Endpoint::local(8080)
+                },
+                Endpoint::local(0),
+                Endpoint {
+                    enabled: Some(2),
+                    ..Endpoint::local(8080)
+                },
+            ] {
+                fake.0.borrow_mut().endpoints[2] = endpoint;
+                assert!(c.enable_with(7897, None, pac).is_err());
+            }
+            fake.0.borrow_mut().endpoints[2] = Endpoint::local(7890);
+            fake.0.borrow_mut().authenticated = Some(2);
+            assert!(c.enable_with(7897, None, pac).is_err());
+            assert_eq!(fake.0.borrow().writes, 0);
+            assert!(!dir.path().join(JOURNAL).exists());
+        }
+    }
+
+    #[test]
     fn pac_is_exclusive_and_guard_restores_latest_dormant_url_after_crash() {
         let (dir, fake, mut c) = fixture();
         let before = fake.0.borrow().endpoints.clone();
@@ -793,9 +935,9 @@ mod tests {
         assert_eq!(fake.0.borrow().writes, 1);
         assert!(c.disable().is_err());
         assert_eq!(fake.0.borrow().pac.url.as_deref(), Some(other));
-        assert!(c.enable(7890).is_err());
-        fake.0.borrow_mut().pac = Pac::default();
+        // Only an explicit fresh lease may replace that local PAC.
         c.enable(7890).unwrap();
+        assert_eq!(fake.0.borrow().pac.enabled, Some(0));
         fake.0.borrow_mut().endpoints[2] = Endpoint::local(9876);
         fake.0.borrow_mut().endpoints[0].enabled = Some(0);
         assert!(c.guard().is_err());
@@ -957,7 +1099,10 @@ mod tests {
         fake.0.borrow_mut().authenticated = Some(2);
         assert!(c.enable(7890).is_err());
         fake.0.borrow_mut().authenticated = None;
-        fake.0.borrow_mut().endpoints[0] = Endpoint::local(7890);
+        fake.0.borrow_mut().endpoints[0] = Endpoint {
+            host: Some("proxy.corp.example".into()),
+            ..Endpoint::local(8080)
+        };
         assert!(c.enable(7890).is_err());
         fake.0.borrow_mut().endpoints[0] = Endpoint {
             host: Some("user@example.org".into()),
@@ -1028,6 +1173,29 @@ mod tests {
     }
 
     #[test]
+    fn deleted_service_retires_only_its_own_journal_without_writing() {
+        for orphan in [false, true] {
+            let (dir, fake, mut c) = fixture();
+            c.enable(7897).unwrap();
+            fake.0.borrow_mut().service_deleted = true;
+            if orphan {
+                crash(c);
+                c = Controller::new(dir.path(), fake.clone());
+            }
+            c.disable().unwrap();
+            assert!(!c.needs_recovery() && !c.owns_lease() && !c.active());
+            assert!(!dir.path().join(JOURNAL).exists());
+            assert_eq!(fake.0.borrow().opens, [None, Some("service-123".into())]);
+            assert_eq!(fake.0.borrow().writes, 1);
+            assert!(c.enable(7897).is_err());
+            assert_eq!(fake.0.borrow().writes, 1);
+            fake.0.borrow_mut().service_deleted = false;
+            c.enable(7897).unwrap();
+            c.disable().unwrap();
+        }
+    }
+
+    #[test]
     fn external_edits_and_authentication_relinquish_only_affected_protocols() {
         let (_dir, fake, mut c) = fixture();
         let mut expected = fake.0.borrow().endpoints.clone();
@@ -1073,7 +1241,8 @@ mod tests {
         assert!(c.disable().is_err());
         drop(c);
         assert_eq!(fake.0.borrow().writes, 1);
-        backup.original[0].enabled = Some(1);
+        // Even a well-formed local proxy is never a valid restore target.
+        backup.original[0] = Endpoint::local(7890);
         for data in [
             serde_json::to_vec(&backup).unwrap(),
             b"{".to_vec(),

@@ -113,7 +113,60 @@ fn safe_text(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn windows_loopback(server: &str) -> bool {
+    let server = server.trim_matches(' ').trim_end_matches(';');
+    if !server.contains('=') {
+        return super::loopback_authority(server);
+    }
+    // Inspect the entire WinINet mapping, including entries that are
+    // intentionally omitted from the redacted, bounded status display.
+    server.split(';').all(|part| {
+        part.split_once('=').is_some_and(|(key, value)| {
+            ["http", "https", "socks"]
+                .iter()
+                .any(|name| key.trim_matches(' ').eq_ignore_ascii_case(name))
+                && super::loopback_authority(value.trim_matches(' '))
+        })
+    })
+}
+
 impl Config {
+    /// A fresh lease must never restore a dead listener, even as a dormant
+    /// setting. Preserve independent bypass rules and desktop preferences.
+    fn cleared_loopback(&self) -> Result<Self> {
+        let mut cleared = self.clone();
+        match &mut cleared {
+            Self::Pac { url } => {
+                ensure!(
+                    super::loopback_pac(url),
+                    "Another PAC or automatic discovery is enabled"
+                );
+                url.clear();
+            }
+            Self::Windows { server, .. } => {
+                ensure!(windows_loopback(server), "Another system proxy is active");
+                server.clear();
+            }
+            Self::Gnome { servers, .. } | Self::Kde { servers, .. } => {
+                let mut found = false;
+                for (host, port) in servers {
+                    // Unconfigured protocols can still have a default port.
+                    if !host.is_empty() {
+                        ensure!(
+                            super::loopback_endpoint(host, *port),
+                            "Another system proxy is active"
+                        );
+                        host.clear();
+                        *port = 0;
+                        found = true;
+                    }
+                }
+                ensure!(found, "Missing active proxy address");
+            }
+        }
+        Ok(cleared)
+    }
+
     fn desired(
         platform: Platform,
         port: u16,
@@ -122,21 +175,7 @@ impl Config {
     ) -> Result<Self> {
         ensure!(port != 0, "Invalid mixed port");
         if let Some(url) = pac {
-            let valid = url
-                .strip_prefix("http://127.0.0.1:")
-                .or_else(|| url.strip_prefix("http://[::1]:"))
-                .and_then(|s| s.split_once('/'))
-                .is_some_and(|(p, _)| {
-                    p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
-                });
-            ensure!(
-                valid
-                    && url.len() <= 1024
-                    && url
-                        .bytes()
-                        .all(|b| b.is_ascii_graphic() && !b"\\#".contains(&b)),
-                "Invalid loopback PAC URL"
-            );
+            ensure!(super::valid_pac_target(url), "Invalid loopback PAC URL");
             return Ok(Self::Pac { url: url.into() });
         }
         let bypass = platform.bypass(bypass)?;
@@ -483,16 +522,34 @@ impl<B: Backend> Controller<B> {
         }
         let lock = self.lock()?;
         ensure!(!self.pending()?, "Recover the previous system proxy first");
-        let before = self.backend.read(pac.is_some())?;
-        ensure!(
-            before.mode == Mode::None,
-            "Another proxy, PAC or automatic discovery is enabled"
-        );
+        let mut before = self.backend.read(pac.is_some())?;
+        let mut switch = None;
+        let original = match before.mode {
+            Mode::None => before.config.clone(),
+            Mode::Other => bail!("Another proxy, PAC or automatic discovery is enabled"),
+            mode if mode == target.mode() => before.config.cleared_loopback()?,
+            mode => {
+                // The first read contains the requested mode's dormant data.
+                // Read and compare the active settings separately, so a race
+                // with a new external proxy cannot silently switch it off.
+                let active = self.backend.read(mode == Mode::Auto)?;
+                ensure!(
+                    active.mode == mode && active.config.mode() == mode,
+                    "System proxy changed during update"
+                );
+                let cleared = State {
+                    mode: Mode::None,
+                    config: active.config.cleared_loopback()?,
+                };
+                switch = Some((active, cleared));
+                before.config.clone()
+            }
+        };
         let backup = Backup {
             platform,
             port,
             target,
-            original: before.config.clone(),
+            original,
         };
         self.persist(&backup)?;
         let desired = backup.desired();
@@ -501,7 +558,15 @@ impl<B: Backend> Controller<B> {
             backup,
             guard_blocked: false,
         });
-        if let Err(error) = self.write(&before, &desired) {
+        let apply = || {
+            if let Some((active, cleared)) = switch {
+                self.write(&active, &cleared)?;
+                // Only the global mode changed in the requested view.
+                before.mode = Mode::None;
+            }
+            self.write(&before, &desired)
+        };
+        if let Err(error) = apply() {
             if let Err(restore) = self.disable() {
                 bail!("System proxy failed: {error:#}; restore failed: {restore:#}");
             }
@@ -616,11 +681,36 @@ mod tests {
 
     struct Fixture {
         state: State,
+        other: Config,
         calls: usize,
         writes: usize,
         fail_after_commit: usize,
         ignore_update: bool,
         competing_write: Option<State>,
+    }
+
+    impl Fixture {
+        // As on real desktops, the mode switch is shared but each read
+        // returns only one of the two independent sets of settings.
+        fn view(&self, pac: bool) -> State {
+            if (self.state.config.mode() == Mode::Auto) == pac {
+                self.state.clone()
+            } else {
+                State {
+                    mode: self.state.mode,
+                    config: self.other.clone(),
+                }
+            }
+        }
+
+        fn set(&mut self, state: State) {
+            self.state.mode = state.mode;
+            if self.state.config.mode() == state.config.mode() {
+                self.state.config = state.config;
+            } else {
+                self.other = state.config;
+            }
+        }
     }
 
     #[derive(Clone)]
@@ -630,19 +720,22 @@ mod tests {
         fn platform(&self) -> Platform {
             self.0
         }
-        fn read(&self, _: bool) -> Result<State> {
+        fn read(&self, pac: bool) -> Result<State> {
             let mut fixture = self.1.borrow_mut();
             fixture.calls += 1;
-            Ok(fixture.state.clone())
+            Ok(fixture.view(pac))
         }
         fn replace(&self, expected: &State, desired: &State) -> Result<()> {
             let mut fixture = self.1.borrow_mut();
             if let Some(other) = fixture.competing_write.take() {
-                fixture.state = other;
+                fixture.set(other);
             }
-            ensure!(fixture.state == *expected, "Lost race");
+            ensure!(
+                fixture.view(desired.config.mode() == Mode::Auto) == *expected,
+                "Lost race"
+            );
             if !fixture.ignore_update {
-                fixture.state = desired.clone();
+                fixture.set(desired.clone());
                 fixture.writes += 1;
             }
             if fixture.fail_after_commit > 0 {
@@ -653,9 +746,8 @@ mod tests {
         }
     }
 
-    fn fixture(platform: Platform, pac: bool) -> (tempfile::TempDir, Fake, Controller<Fake>) {
-        let dir = tempfile::tempdir().unwrap();
-        let config = match (pac, platform) {
+    fn dormant(platform: Platform, pac: bool) -> Config {
+        match (pac, platform) {
             (true, _) => Config::Pac {
                 url: "https://example.org/original.pac".into(),
             },
@@ -681,14 +773,19 @@ mod tests {
                 bypass: vec!["localhost".into()],
                 reversed: true,
             },
-        };
+        }
+    }
+
+    fn fixture(platform: Platform, pac: bool) -> (tempfile::TempDir, Fake, Controller<Fake>) {
+        let dir = tempfile::tempdir().unwrap();
         let fake = Fake(
             platform,
             Rc::new(RefCell::new(Fixture {
                 state: State {
                     mode: Mode::None,
-                    config,
+                    config: dormant(platform, pac),
                 },
+                other: dormant(platform, !pac),
                 calls: 0,
                 writes: 0,
                 fail_after_commit: 0,
@@ -698,6 +795,160 @@ mod tests {
         );
         let c = Controller::new(dir.path(), fake.clone());
         (dir, fake, c)
+    }
+
+    #[test]
+    fn wininet_requires_every_protocol_and_address_to_be_local() {
+        for server in [
+            "127.0.0.1:7897",
+            "LocalHost.:7890",
+            "[::1]:1080",
+            "http=127.0.0.1:80; HTTPS=localhost:443; socks=[::1]:1080;",
+        ] {
+            assert!(windows_loopback(server), "{server}");
+        }
+        for server in [
+            "",
+            ";;",
+            "127.0.0.1",
+            "127.0.0.1:0",
+            "127.0.0.1:7890;corp.example:80",
+            "http=127.0.0.1:7890;ftp=127.0.0.1:80",
+            "http=127.0.0.1:7890;custom=localhost:80",
+            "http=127.0.0.1:7890;https=192.168.1.1:8080",
+            "http=user:secret@localhost:7890",
+            "http=127.0.0.1:7890;socks=",
+            "http=localhost:80;invalid",
+        ] {
+            assert!(!windows_loopback(server), "{server}");
+        }
+    }
+
+    #[test]
+    fn adopts_loopback_in_either_mode_and_recovers_to_off_with_bypass_intact() {
+        for platform in PLATFORMS {
+            for (host, old_url) in [
+                ("127.0.0.1", "http://127.0.0.1:7890/pac?token=old"),
+                ("LocalHost.", "http://localhost:80/pac"),
+                ("[::1]", "http://[::1]:7897/proxy.pac"),
+            ] {
+                for (old_pac, new_pac) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let (dir, fake, mut c) = fixture(platform, new_pac);
+                    let mut local = dormant(platform, old_pac);
+                    let mut off = local.clone();
+                    match (&mut local, &mut off) {
+                        (Config::Pac { url }, Config::Pac { url: prev }) => {
+                            *url = old_url.into();
+                            prev.clear();
+                        }
+                        (Config::Windows { server, .. }, Config::Windows { server: prev, .. }) => {
+                            *server =
+                                format!("http={host}:7890;https=127.0.0.1:7897;socks=[::1]:1080");
+                            prev.clear();
+                        }
+                        (Config::Gnome { servers, .. }, Config::Gnome { servers: prev, .. })
+                        | (Config::Kde { servers, .. }, Config::Kde { servers: prev, .. }) => {
+                            servers[0] = (host.into(), 7890);
+                            servers[1] = ("::1".into(), 7897);
+                            prev[0] = Default::default();
+                        }
+                        _ => unreachable!(),
+                    }
+                    fake.1.borrow_mut().set(State {
+                        mode: local.mode(),
+                        config: local,
+                    });
+                    c.enable_with(7897, None, new_pac.then_some(PAC)).unwrap();
+                    assert!(!c.guard().unwrap());
+                    assert!(fake.read(new_pac).unwrap() == c.load().unwrap().desired());
+                    assert!(!fs::read_to_string(c.path()).unwrap().contains(old_url));
+                    if old_pac == new_pac {
+                        c.disable().unwrap();
+                    } else {
+                        assert!(fake.read(old_pac).unwrap().config == off);
+                        c.lease.take();
+                        let mut recovery = Controller::new(dir.path(), fake.clone());
+                        recovery.disable().unwrap();
+                    }
+                    assert!(
+                        fake.read(old_pac).unwrap()
+                            == State {
+                                mode: Mode::None,
+                                config: off
+                            }
+                    );
+                    assert!(fake.read(!old_pac).unwrap().config == dormant(platform, !old_pac));
+                    assert!(!c.needs_recovery());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unsafe_active_settings_are_rejected_even_when_switching_modes() {
+        for platform in PLATFORMS {
+            for new_pac in [false, true] {
+                let (_dir, fake, mut c) = fixture(platform, new_pac);
+                let mut mixed = Config::desired(platform, 7890, None, None).unwrap();
+                match &mut mixed {
+                    Config::Windows { server, .. } => server.push_str(";ftp=localhost:80"),
+                    Config::Gnome { servers, .. } | Config::Kde { servers, .. } => {
+                        servers[2] = ("proxy.corp.example".into(), 8080);
+                    }
+                    _ => unreachable!(),
+                }
+                for (mode, config) in [
+                    (Mode::Manual, mixed),
+                    (
+                        Mode::Other,
+                        Config::desired(platform, 7890, None, None).unwrap(),
+                    ),
+                    (Mode::Auto, dormant(platform, true)),
+                    (Mode::Auto, Config::Pac { url: String::new() }),
+                    (
+                        Mode::Auto,
+                        Config::Pac {
+                            url: "http://user@localhost:80/pac".into(),
+                        },
+                    ),
+                ] {
+                    let active = State { mode, config };
+                    fake.1.borrow_mut().set(active.clone());
+                    assert!(c.enable_with(7897, None, new_pac.then_some(PAC)).is_err());
+                    assert!(fake.read(mode == Mode::Auto).unwrap() == active);
+                    assert_eq!(fake.1.borrow().writes, 0);
+                    assert!(!c.path().exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mode_switch_rechecks_the_active_view_before_clearing_it() {
+        for platform in PLATFORMS {
+            for old_pac in [false, true] {
+                let (_dir, fake, mut c) = fixture(platform, !old_pac);
+                let local = Config::desired(platform, 7890, None, old_pac.then_some(PAC)).unwrap();
+                let other = State {
+                    mode: local.mode(),
+                    config: dormant(platform, old_pac),
+                };
+                fake.1.borrow_mut().set(State {
+                    mode: local.mode(),
+                    config: local,
+                });
+                fake.1.borrow_mut().competing_write = Some(other.clone());
+                assert!(
+                    c.enable_with(7897, None, (!old_pac).then_some(PAC))
+                        .is_err()
+                );
+                assert!(fake.read(old_pac).unwrap() == other);
+                assert_eq!(fake.1.borrow().writes, 0);
+                assert!(!c.needs_recovery());
+            }
+        }
     }
 
     #[test]

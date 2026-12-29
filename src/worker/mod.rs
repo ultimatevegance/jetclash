@@ -661,11 +661,33 @@ impl Worker {
             self.emit(Event::Core(current));
         }
     }
+
+    fn recover_system_proxy(&mut self) -> Result<()> {
+        if !self.runtime.status().recovery {
+            return Ok(());
+        }
+        // disable() takes the journal lock before opening any OS settings.
+        // A live owner or an invalid backup must keep blocking a new lease.
+        match self.runtime.set_proxy(false) {
+            Ok(()) => self.log(Level::Info, "Recovered system proxy settings"),
+            Err(error) if self.runtime.status().recovery => {
+                return Err(error.context("System proxy recovery failed"));
+            }
+            // External changes can be preserved and the journal retired.
+            // A new enable will independently validate the current settings.
+            Err(error) => self.log(Level::Warning, &format!("System proxy recovery: {error:#}")),
+        }
+        Ok(())
+    }
+
     fn run(&mut self, rx: mpsc::Receiver<Message>) {
         self.emit(Event::WebDav {
             connected: false,
             remembered: vault::remembered(&self.store.root),
         });
+        if let Err(error) = self.recover_system_proxy() {
+            self.log(Level::Warning, &format!("{error:#}"));
+        }
         if self.state.preferences.start_core {
             let result = self.start();
             self.done(0, result);
@@ -843,8 +865,11 @@ impl Worker {
             }
             System(enabled) => {
                 self.retry = None;
-                if enabled && !self.runtime.status().running {
-                    self.start()?;
+                if enabled {
+                    self.recover_system_proxy()?;
+                    if !self.runtime.status().running {
+                        self.start()?;
+                    }
                 }
                 let disabling = !enabled && self.runtime.status().system;
                 self.runtime.set_proxy(enabled)?;
@@ -1255,6 +1280,50 @@ fn same_subscription(before: &State, after: &State, id: Uuid) -> bool {
 enum Dispatch {
     Immediate,
     Deferred,
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[test]
+fn system_proxy_startup_checks_the_lock_and_enable_retries_before_starting_core() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, mut state) = Store::open(dir.path().into())?;
+    state.preferences.start_core = false;
+    state.preferences.auto_check_update = false;
+    state.preferences.log_app_level = Level::Info;
+    // Both failures occur before opening a native backend. An invalid journal
+    // also makes an accidental attempt to touch host settings impossible.
+    for journal in [
+        "system-proxy-v1.json",
+        "system-proxy-wininet-v1.json",
+        "system-proxy-gnome-v1.json",
+        "system-proxy-kde-v1.json",
+    ] {
+        std::fs::write(dir.path().join(journal), b"{")?;
+    }
+    let lock = std::fs::File::create(dir.path().join("system-proxy.lock"))?;
+    lock.try_lock()?;
+    let client = Client {
+        tx: mpsc::sync_channel(1).0,
+        ticket: Default::default(),
+        stopped: Arc::new(AtomicBool::new(true)), // run startup and shutdown only
+    };
+    let (tx, events) = async_channel::unbounded();
+    let (pool, _jobs) = async_channel::bounded(1);
+    let mut worker = Worker::new(store, Arc::new(state), &client, tx, pool.clone(), pool);
+    worker.run(mpsc::channel().1);
+    assert!(worker.last_status.recovery && !worker.last_status.running);
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+        matches!(event, Event::Logs(rows) if rows.iter().any(|row|
+            row.level == Level::Warning && row.message.contains("busy in another instance")))
+    }));
+    drop(lock);
+    let error = worker
+        .handle(1, Command::System(true))
+        .err()
+        .context("Expected invalid backup")?;
+    assert!(format!("{error:#}").contains("Invalid system proxy backup"));
+    assert!(worker.runtime.status().recovery && !worker.runtime.status().running);
+    Ok(())
 }
 
 #[test]

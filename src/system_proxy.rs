@@ -240,6 +240,46 @@ fn ipv6_host(host: &str) -> Option<std::net::Ipv6Addr> {
         .ok()
 }
 
+/// Classify the literal OS setting only. Never resolve a name to decide
+/// whether it is safe to discard an active proxy.
+fn loopback_endpoint(host: &str, port: u16) -> bool {
+    port != 0
+        && (host
+            .strip_suffix('.')
+            .unwrap_or(host)
+            .eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_loopback())
+            || ipv6_host(host).is_some_and(|ip| ip.is_loopback()))
+}
+
+fn loopback_authority(authority: &str) -> bool {
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    // IPv6 needs brackets when the port is part of the same string.
+    (!host.contains(':') || host.starts_with('['))
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse().is_ok_and(|port| loopback_endpoint(host, port))
+}
+
+fn loopback_pac(url: &str) -> bool {
+    url.len() <= 1024
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"\\#".contains(&b))
+        && url
+            .strip_prefix("http://")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(authority, _)| loopback_authority(authority))
+}
+
+// Keep the narrower, numeric-only allowlist for JetClash's own journal targets.
+fn valid_pac_target(url: &str) -> bool {
+    (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")) && loopback_pac(url)
+}
+
 /// Reject the whole value on malformed input. Never strip a scheme, split
 /// userinfo, resolve DNS, or echo an untrusted string in an error.
 pub(crate) fn display_host(host: &str) -> Option<String> {
@@ -319,8 +359,8 @@ impl SystemProxy {
         false
     }
 
-    /// Shutdown must retry our own failed restores, but never take over an
-    /// unresolved journal from a different process without explicit consent.
+    /// Shutdown retries only our own failed restores. The worker separately
+    /// attempts locked crash recovery on startup and before explicit enable.
     pub(crate) fn owns_lease(&self) -> bool {
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         return self.inner.owns_lease();
@@ -329,7 +369,7 @@ impl SystemProxy {
     }
 
     /// An unresolved backup exists (possibly held by another running instance).
-    /// Offer explicit recovery via `disable`; never recover on startup.
+    /// `disable` checks the transaction lock before attempting recovery.
     pub fn needs_recovery(&self) -> bool {
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         return self.inner.needs_recovery();
@@ -341,8 +381,9 @@ impl SystemProxy {
     /// the script. Otherwise set all three manual proxies to `port`. None or
     /// blank bypass uses platform defaults; nonblank replaces the list.
     /// Comma/semicolon/newline separators; `<local>` on Windows/macOS only.
-    /// Refuses active proxies, PAC/WPAD, detectable authentication and pending
-    /// backups. Windows uses wildcard bypass patterns rather than CIDR.
+    /// A fresh enable can replace unauthenticated loopback proxies and HTTP
+    /// PACs. Disabling leaves these off. Refuses other active proxies, WPAD,
+    /// and pending backups. Windows uses wildcard bypass patterns rather than CIDR.
     /// Disable first to change modes, settings or network. The PAC URL is stored
     /// in system preferences and the private recovery file until restoration.
     pub fn enable_with(
@@ -385,6 +426,60 @@ impl SystemProxy {
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn takeover_requires_literal_loopback_and_an_explicit_nonzero_port() {
+        for host in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "LocalHost.",
+            "localhost",
+            "::1",
+            "[::1]",
+        ] {
+            assert!(loopback_endpoint(host, 7890), "{host}");
+            assert!(!loopback_endpoint(host, 0));
+        }
+        for host in [
+            "localhost..",
+            "localhost.example",
+            "127.1",
+            "127.0.0.1.",
+            "0.0.0.0",
+            "10.0.0.1",
+            "192.168.1.1",
+            "user@localhost",
+            "[localhost]",
+            "[::ffff:127.0.0.1]",
+            "[::2]",
+            " ::1",
+        ] {
+            assert!(!loopback_endpoint(host, 7890), "{host}");
+        }
+        for url in [
+            "http://127.0.0.1:7897/proxy.pac?token=old",
+            "http://LocalHost.:80/",
+            "http://[::1]:65535/pac",
+        ] {
+            assert!(loopback_pac(url));
+        }
+        for url in [
+            "https://localhost:8080/proxy.pac",
+            "http://localhost/pac",
+            "http://localhost:0/pac",
+            "http://localhost:65536/pac",
+            "http://localhost:+80/pac",
+            "http://localhost:80",
+            "http://localhost:80@proxy.example:80/pac",
+            "http://user@localhost:80/pac",
+            "http://localhost:80\\@proxy.example/pac",
+            "http://::1:80/pac",
+            "http://127.1:80/pac",
+            "http://localhost.example:80/pac",
+        ] {
+            assert!(!loopback_pac(url), "{url}");
+        }
+    }
 
     #[test]
     fn custom_lists_supplement_defaults_unless_explicitly_disabled() {
