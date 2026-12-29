@@ -1,4 +1,9 @@
-//! Hand-picked Phosphor 2.1.1 glyphs. See assets/phosphor/LICENSE.
+//! Phosphor 2.1.1 glyphs and local diagnostic service marks.
+//! See assets/phosphor/LICENSE and packaging/NOTICES.md.
+
+pub const CLAUDE: &str = "brands/claude.svg";
+pub const OPENAI: &str = "brands/openai.svg";
+
 macro_rules! icons {
     ($($name:ident => $file:literal),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,6 +15,8 @@ macro_rules! icons {
         }
         pub fn load(path:&str)->Option<&'static [u8]>{
             match path{
+                CLAUDE => Some(include_bytes!("../../assets/brands/claude.svg")),
+                OPENAI => Some(include_bytes!("../../assets/brands/openai.svg")),
                 $(concat!("phosphor/", $file, ".svg") => Some(include_bytes!(concat!("../../assets/phosphor/", $file, ".svg"))),)+
                 _=>None,
             }

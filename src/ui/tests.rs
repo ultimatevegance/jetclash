@@ -1,22 +1,30 @@
 use super::*;
 use jetclash::worker::{Diagnostic, Event, TestPath};
-use jetclash_diagnostics::{Check, IpInfo};
+use jetclash_diagnostics::{Check, IpInfo, ai as checks};
 use std::collections::VecDeque;
 
-mod cards;
-mod sites;
+const HISTORY_LIMIT: usize = 200;
 
-pub(super) use cards::{compact_route, preview_sites};
+mod ai;
+mod cache;
+mod cards;
+mod header;
+mod list;
+mod results;
+mod sites;
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
     tab: Tab,
     managing_sites: bool,
+    issues_only: bool,
     choice: Choice,
     staged: Vec<(String, Outcome)>,
     stale: HashSet<u64>,
     history: VecDeque<Arc<Reading>>,
     latest: Vec<Arc<Reading>>,
+    cache: cache::Cache,
+    confirming_clear: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -45,6 +53,7 @@ enum Tab {
     Media,
     Sites,
     History,
+    Ai,
 }
 
 impl Tab {
@@ -52,15 +61,19 @@ impl Tab {
         match self {
             Self::Media => t("Media unlock"),
             Self::Sites => t("Sites"),
+            Self::Ai => t("AI environment"),
             Self::History => t("History"),
         }
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Outcome {
     Address(IpInfo),
+    #[serde(skip)]
     HiddenAddress,
     Media(Check),
+    Ai(checks::Finding),
     Site(u64),
     Failed(String),
     Rejected(String),
@@ -69,7 +82,10 @@ enum Outcome {
 impl Outcome {
     // Redact before formatting any labels, search strings, or dialog contents.
     fn displayed(&self, hide_public_ip: bool) -> &Self {
-        if hide_public_ip && matches!(self, Self::Address(_)) {
+        if hide_public_ip
+            && (matches!(self, Self::Address(_))
+                || matches!(self, Self::Ai(finding) if finding.sensitive()))
+        {
             &Self::HiddenAddress
         } else {
             self
@@ -81,14 +97,9 @@ impl Outcome {
             Self::Address(info) => (info.ip.clone(), p.green),
             Self::HiddenAddress => (t("Public IP hidden").into(), p.green),
             Self::Site(ms) => (format!("{ms} ms"), p.green),
+            Self::Ai(finding) => ai::status(finding, p),
             Self::Media(check) => {
-                let (label, color) = match check.status.as_str() {
-                    "ok" if check.detail == "Region check only" => (t("Region OK"), p.green),
-                    "ok" => (t("Available"), p.green),
-                    "limited" => (t("Limited"), p.amber),
-                    "blocked" => (t("Blocked"), p.red),
-                    _ => (t("Error"), p.red),
-                };
+                let (label, color) = self.verdict().media_label(p);
                 if check.region.is_empty() {
                     (label.into(), color)
                 } else {
@@ -103,7 +114,8 @@ impl Outcome {
         match self {
             Self::Address(ip) => address_detail(ip),
             Self::HiddenAddress => String::new(),
-            Self::Media(check) => check.detail.clone(),
+            Self::Media(check) => localized(&check.detail),
+            Self::Ai(finding) => ai::detail(finding),
             Self::Failed(error) | Self::Rejected(error) => localized(error),
             Self::Site(_) => t("GET response headers · No redirects").into(),
         }
@@ -200,6 +212,8 @@ struct Reading {
     key: String,
     name: String,
     kind: Option<Tab>,
+    measured_at: u64,
+    ai_batch: Option<Uuid>,
     time: String,
     path: TestPath,
     site_url: Option<String>,
@@ -218,7 +232,7 @@ impl Reading {
         if matches!(self.result, Outcome::Rejected(_)) {
             return format!("{} · {}", choice(self.path).label(), t("Route unconfirmed"));
         }
-        compact_route(self.path)
+        cards::compact_route(self.path)
     }
 }
 
@@ -252,15 +266,44 @@ fn service_name(name: &str) -> &str {
     }
 }
 
-fn glyph(kind: Option<Tab>, name: &str) -> Icon {
+// Queries can contain credentials. Keep the original URL for dispatch and
+// matching only, even in result dialogs and tooltips.
+fn display_destination(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or_default()
+}
+
+fn service_logo(service: checks::Service, size: f32, p: Palette) -> Svg {
+    let (path, color) = match service {
+        checks::Service::Claude => (icons::CLAUDE, rgb(0xd97757)),
+        checks::Service::ChatGpt => (icons::OPENAI, rgb(if p.dark { 0xffffff } else { 0x000000 })),
+    };
+    svg()
+        .path(path)
+        .size(px(size))
+        .text_color(color)
+        .flex_shrink_0()
+}
+
+fn service_glyph(kind: Option<Tab>, name: &str, p: Palette) -> Svg {
+    use checks::{Service, Target};
+    let generic = |glyph| icon(glyph, 18., p.dim);
+    let logo = |service| service_logo(service, 20., p);
     match kind {
-        None => Icon::World,
-        Some(Tab::Sites) => Icon::Globe,
+        None => generic(Icon::World),
+        Some(Tab::Sites) => generic(Icon::Globe),
+        Some(Tab::Ai) => match Target::all().find(|t| t.id() == name) {
+            Some(Target::Reputation) => generic(Icon::Shield),
+            Some(Target::Cli(_) | Target::ProxyEnv) => generic(Icon::Terminal),
+            Some(target) => target.service().map_or_else(|| generic(Icon::World), logo),
+            None => generic(Icon::Chat),
+        },
         _ => match name {
-            "ChatGPT iOS" | "ChatGPT Web" | "Claude" | "Gemini" => Icon::Chat,
-            "Spotify" => Icon::Music,
-            "TikTok" | "YouTube Premium" => Icon::Video,
-            _ => Icon::Film,
+            "Claude" => logo(Service::Claude),
+            "ChatGPT iOS" | "ChatGPT Web" => logo(Service::ChatGpt),
+            "Gemini" => generic(Icon::Chat),
+            "Spotify" => generic(Icon::Music),
+            "TikTok" | "YouTube Premium" => generic(Icon::Video),
+            _ => generic(Icon::Film),
         },
     }
 }
@@ -269,18 +312,29 @@ fn flow() -> Div {
     row().when(i18n::rtl(), |s| s.flex_row_reverse().text_right())
 }
 
-fn service_icon(glyph: Icon, p: Palette) -> Div {
+// Keep the digits, delimiters and Latin units together inside RTL sentences.
+fn ltr_token(value: impl Into<String>) -> String {
+    let value = value.into();
+    if i18n::rtl() {
+        format!("\u{2066}{value}\u{2069}")
+    } else {
+        value
+    }
+}
+
+fn service_icon(kind: Option<Tab>, name: &str, p: Palette) -> Div {
     center()
         .size(px(32.))
         .flex_shrink_0()
         .rounded(px(p.radius.icon))
         .bg(p.surface_alt)
-        .child(icon(glyph, 18., p.dim))
+        .child(service_glyph(kind, name, p))
 }
 
 pub(super) fn overlaps(probe: &Probe, test: &Diagnostic) -> bool {
     match (probe, test) {
         (Probe::Ip, Diagnostic::Ip) => true,
+        (Probe::Ai(a), Diagnostic::Ai(b)) => a.overlaps(*b),
         (Probe::Media(a), Diagnostic::Media(b)) | (Probe::Sites(a), Diagnostic::Sites(b, _)) => {
             a.is_none() || b.is_none() || a == b
         }
@@ -290,6 +344,7 @@ pub(super) fn overlaps(probe: &Probe, test: &Diagnostic) -> bool {
 
 impl Diagnostics {
     pub(super) fn sites_changed(&mut self, probes: &HashMap<u64, Probe>) {
+        self.issues_only = false;
         self.latest.retain(|r| r.kind != Some(Tab::Sites));
         self.stale.extend(probes.iter().filter_map(|(&id, probe)| {
             matches!(probe, Probe::Via(_, Diagnostic::Sites(..))).then_some(id)
@@ -297,6 +352,7 @@ impl Diagnostics {
     }
 
     pub(super) fn invalidate(&mut self, probes: &HashMap<u64, Probe>) {
+        self.issues_only = false;
         self.latest.clear();
         self.stale.extend(
             probes
@@ -310,6 +366,11 @@ impl Diagnostics {
     pub(super) fn stage(&mut self, event: Event) {
         self.staged = match event {
             Event::Ip(info) => vec![(String::new(), Outcome::Address(info))],
+            Event::Ai(rows) => rows
+                .into_iter()
+                .filter(checks::Finding::valid)
+                .map(|row| (row.target.id().into(), Outcome::Ai(row)))
+                .collect(),
             Event::Media(rows) => rows
                 .into_iter()
                 .map(|row| (row.name.clone(), Outcome::Media(row)))
@@ -328,20 +389,40 @@ impl Diagnostics {
         path: TestPath,
         test: &Diagnostic,
         error: Option<&str>,
-    ) {
+    ) -> bool {
         let stale = self.stale.remove(&ticket);
         let (kind, target) = match test {
             Diagnostic::Ip => (None, ""),
+            Diagnostic::Ai(_) => (Some(Tab::Ai), ""),
             Diagnostic::Media(name) => (Some(Tab::Media), name.as_deref().unwrap_or("")),
             Diagnostic::Sites(id, _) => (Some(Tab::Sites), id.as_deref().unwrap_or("")),
         };
         let mut rows = std::mem::take(&mut self.staged);
-        if let Some(error) = error {
+        if let Diagnostic::Ai(request) = test {
+            if stale {
+                return false;
+            }
+            if let Some(error) = error {
+                // Keep the error scoped to the requested service or row.
+                rows = request
+                    .targets()
+                    .map(|t| (t.id().into(), Outcome::Rejected(error.into())))
+                    .collect();
+            } else {
+                rows.retain(|(_, result)| matches!(result, Outcome::Ai(row) if request.contains(row.target)));
+            }
+        } else if let Some(error) = error {
             rows = vec![(target.to_owned(), Outcome::Rejected(error.to_owned()))];
             if !stale && target.is_empty() && kind.is_some() {
                 self.latest.retain(|r| r.path != path || r.kind != kind);
             }
         }
+        let measured_at = jetclash::data::now();
+        // Multiple retests may finish within the same second. Only a single
+        // full pass can support a cross-provider exit comparison.
+        let ai_batch = matches!(test, Diagnostic::Ai(checks::Request::All)).then(Uuid::new_v4);
+        let time = cache::display_time(measured_at);
+        let mut changed = false;
         for (key, result) in rows.into_iter().rev() {
             let (name, site_url) = match test {
                 Diagnostic::Sites(only, sites) if !key.is_empty() => {
@@ -362,16 +443,35 @@ impl Diagnostics {
                 path,
                 site_url,
                 result,
-                time: jiff::Zoned::now().strftime("%m-%d %H:%M:%S").to_string(),
+                measured_at,
+                ai_batch,
+                time: time.clone(),
             });
             if !stale {
-                self.latest
-                    .retain(|r| r.path != path || r.kind != kind || r.key != reading.key);
+                // A later individual result also supersedes a route-level
+                // batch rejection. Keep the original rejection in history.
+                self.latest.retain(|r| {
+                    r.path != path || r.kind != kind || (!r.key.is_empty() && r.key != reading.key)
+                });
                 self.latest.push(reading.clone());
+                self.cache.remember(&reading);
+                changed = true;
             }
             self.history.push_front(reading);
-            self.history.truncate(200);
+            self.history.truncate(HISTORY_LIMIT);
         }
+        if !stale
+            && self.issues_only
+            && kind == Some(self.tab)
+            && choice(path) == self.choice
+            && !self
+                .latest
+                .iter()
+                .any(|r| r.path == path && r.kind == kind && r.result.is_issue())
+        {
+            self.issues_only = false;
+        }
+        changed
     }
 }
 
@@ -389,6 +489,7 @@ impl JetClash {
     pub(super) fn routed_probe(&self, probe: Probe) -> Probe {
         let test = match probe {
             Probe::Ip => Diagnostic::Ip,
+            Probe::Ai(request) => Diagnostic::Ai(request),
             Probe::Media(name) => Diagnostic::Media(name),
             Probe::Sites(id) => Diagnostic::Sites(id, self.state.preferences.test_sites.clone()),
             other => return other,
@@ -396,61 +497,33 @@ impl JetClash {
         Probe::Via(self.test_path(), test)
     }
 
-    pub(super) fn tests_page(&mut self, p: Palette, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tests_page(
+        &mut self,
+        p: Palette,
+        width: f32,
+        short: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if self.diagnostics.managing_sites {
             return self.site_manager(p, cx);
         }
         let tab = self.diagnostics.tab;
         let path = self.test_path();
-        let selected = self.diagnostics.choice;
-        let mut choices = motion::track(p, "test-path", Some(selected as usize))
+        let order = [Tab::Media, Tab::Sites, Tab::Ai, Tab::History];
+        let mut tabs = motion::track(p, "diagnostics", order.iter().position(|&item| item == tab))
             .when(i18n::rtl(), |s| s.flex_row_reverse())
             .max_w_full()
             .flex_wrap()
             .h_auto()
             .min_h(px(40.));
-        for (i, item) in [Choice::Auto, Choice::Direct, Choice::System, Choice::Mihomo]
-            .into_iter()
-            .enumerate()
-        {
-            choices = choices.child(
-                segment(("path-choice", i), item.label(), selected == item, p).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.diagnostics.choice = item;
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-        let route_bar = flow().gap(px(8.)).flex_shrink_0()
-            .child(icon(Icon::Branch, 16., p.dim))
-            .child(text(t("Next test via"), 14., p.muted).max_w(px(170.)).truncate())
-            .child(strong(route(path), 14., p.ink).min_w_0().flex_1().truncate())
-            .child(tool("test-route", t("Route details"), Icon::Info, p)
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    let body = match selected {
-                        Choice::Auto => t("Auto uses Mihomo when running and connects directly otherwise."),
-                        Choice::Direct => t("Ignores system and environment proxies. VPNs and OS routing can still affect the exit IP."),
-                        Choice::System => t("Uses the manual system HTTP/HTTPS proxy, ignoring bypass lists. PAC, auto-discovery and SOCKS-only settings are unsupported. Tests fail if the proxy is unavailable."),
-                        Choice::Mihomo => t("Uses only the local Mihomo mixed port. Tests fail if Mihomo is stopped."),
-                    };
-                    this.show_text(t("Test route").into(), format!("{}\n\n{body}", route(path)), w, cx);
-                })));
-
-        let mut tabs = motion::track(p, "diagnostics", Some(tab as usize))
-            .when(i18n::rtl(), |s| s.flex_row_reverse())
-            .max_w_full()
-            .flex_wrap()
-            .h_auto()
-            .min_h(px(40.));
-        for (i, item) in [Tab::Media, Tab::Sites, Tab::History]
-            .into_iter()
-            .enumerate()
-        {
+        for item in order {
+            let i = item as usize;
             tabs = tabs.child(
                 segment(("test-tab", i), item.label(), item == tab, p).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.diagnostics.tab = item;
+                        this.diagnostics.issues_only = false;
+                        this.diagnostics.confirming_clear = false;
                         cx.notify();
                     },
                 )),
@@ -463,34 +536,20 @@ impl JetClash {
             .gap(px(8.))
             .justify_end();
         let (controls, results) = if tab == Tab::History {
-            let controls =
-                controls.child(actions.when(!self.diagnostics.history.is_empty(), |s| {
-                    s.child(
-                        link("clear-tests", t("Clear history"), p).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.diagnostics.history.clear();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }));
-            (controls, self.history_list(p, cx))
+            let controls = controls.child(self.clear_controls(actions, p, cx));
+            (controls, self.history_list(p, width, short, cx))
+        } else if tab == Tab::Ai {
+            let actions = self.ai_controls(actions, p, width, cx);
+            (controls.child(actions), self.ai_health(p, width, short, cx))
         } else {
-            let keys = if tab == Tab::Sites {
-                self.state
-                    .preferences
-                    .test_sites
-                    .iter()
-                    .map(|site| site.id.clone())
-                    .collect::<Vec<_>>()
-            } else {
-                jetclash_diagnostics::services()
-            };
+            let results = self
+                .diagnostics
+                .results(tab, path, &self.state.preferences.test_sites);
+            let count = results.targets.len();
             let batch = test_probe(tab, None);
-            let busy = self.probing(&batch)
-                || keys
-                    .iter()
-                    .any(|n| self.probing(&test_probe(tab, Some(n.clone()))));
+            // A batch conflicts with every single test on this path. Individual
+            // row spinners use only the single-target overlap check.
+            let busy = self.probing(&batch);
             let controls = controls.child(
                 actions
                     .when(tab == Tab::Sites && !busy, |s| {
@@ -499,11 +558,11 @@ impl JetClash {
                                 .on_click(cx.listener(|this, _, w, cx| this.edit_sites(w, cx))),
                         )
                     })
-                    .when(!keys.is_empty(), |s| {
+                    .when(count > 0, |s| {
                         if busy {
                             s.child(progress(p))
                         } else {
-                            let label = format!("{} ({})", t("Test all"), keys.len());
+                            let label = format!("{} ({count})", t("Test all"));
                             s.child(
                                 action("test-all", label, Some(Icon::Play), true, p).on_click(
                                     cx.listener(move |this, _, _, cx| {
@@ -514,365 +573,16 @@ impl JetClash {
                         }
                     }),
             );
-            (controls, self.test_list(tab, keys, p, width, cx))
+            (controls, self.test_list(results, p, width, short, cx))
         };
 
         col()
             .flex_1()
             .min_h_0()
-            .gap(px(12.))
-            .child(
-                card(p)
-                    .flex_shrink_0()
-                    .p(px(16.))
-                    .gap(px(12.))
-                    .child(route_bar)
-                    .child(flow().child(choices))
-                    .child(divider(p))
-                    .child(self.address_row(p, cx)),
-            )
+            .gap(px(if short { 8. } else { 12. }))
+            .child(self.test_header(p, width, short, cx))
             .child(controls)
             .child(card(p).flex_1().min_h_0().child(results))
-    }
-
-    fn address_row(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let busy = self.probing(&Probe::Ip);
-        let last = self
-            .diagnostics
-            .latest
-            .iter()
-            .find(|r| r.kind.is_none() && r.path == self.test_path())
-            .map(Arc::as_ref);
-        let hide_ip = self.display_preferences().hide_public_ip;
-        let result = last.map(|r| r.result.displayed(hide_ip));
-        let hidden = matches!(result, Some(Outcome::HiddenAddress));
-        let title = if (hidden || matches!(result, Some(Outcome::Address(_)))) && !busy {
-            t("Last public IP")
-        } else {
-            t("Public IP")
-        };
-        let mut line = flow()
-            .gap(px(6.))
-            .min_w_0()
-            .child(strong(title, 14., p.dim).max_w(px(172.)).truncate());
-        let mut network = String::new();
-        let detail = if busy {
-            t("Looking up public IP…").into()
-        } else if let Some(Outcome::Rejected(error)) = result {
-            line = line.child(strong(t("Lookup failed"), 14., p.red).min_w_0().truncate());
-            localized(error)
-        } else if hidden {
-            t("Public IP hidden").into()
-        } else if let Some(Outcome::Address(info)) = result {
-            let value = info.ip.clone();
-            line = line
-                .child(headline(value.clone(), p).min_w_0().truncate())
-                .child(
-                    tool("copy-ip", t("Copy IP"), Icon::Copy, p)
-                        .on_click(cx.listener(move |this, _, _, cx| this.copy(value.clone(), cx))),
-                );
-            network = address_network(info);
-            let location = address_location(info);
-            let details = [location.as_str(), info.timezone.as_str()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            if details.is_empty() && network.is_empty() {
-                t("Location unavailable").into()
-            } else {
-                details
-            }
-        } else {
-            t("Tries up to six HTTPS providers until one succeeds.").into()
-        };
-        flow()
-            .gap(px(12.))
-            .child(service_icon(Icon::World, p))
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(line)
-                    .when(!detail.is_empty(), |s| {
-                        s.child(text(detail, 12., p.muted).truncate())
-                    })
-                    .when(!network.is_empty(), |s| {
-                        s.child(text(network, 12., p.dim).truncate())
-                    }),
-            )
-            .when(last.is_none() && !busy, |s| {
-                let title = t("IP lookup providers");
-                s.child(
-                    tool("ip-providers", title, Icon::Info, p).on_click(cx.listener(
-                        move |this, _, w, cx| {
-                            this.show_text(
-                                title.into(),
-                                jetclash_diagnostics::IP_PROVIDERS.join("\n"),
-                                w,
-                                cx,
-                            )
-                        },
-                    )),
-                )
-            })
-            .when_some(last.filter(|_| !busy && !hidden), |s, reading| {
-                let body = format!(
-                    "{}\n{}\n{}\n{}",
-                    reading.time,
-                    reading.path(),
-                    reading.result.status(p).0,
-                    reading.result.detail()
-                );
-                s.child(
-                    tool("ip-info", t("Last lookup"), Icon::Info, p).on_click(cx.listener(
-                        move |this, _, w, cx| this.show_text(title.into(), body.clone(), w, cx),
-                    )),
-                )
-            })
-            .map(|s| {
-                if busy {
-                    s.child(progress(p))
-                } else {
-                    s.child(
-                        action("test-ip", t("Check IP"), Some(Icon::Locate), false, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.probe(Probe::Ip, cx))),
-                    )
-                }
-            })
-    }
-
-    fn test_list(
-        &self,
-        tab: Tab,
-        keys: Vec<String>,
-        p: Palette,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        if keys.is_empty() {
-            return empty(
-                Icon::Globe,
-                t("No sites"),
-                t("Edit the site list to add a URL."),
-                p,
-            )
-            .child(
-                action("add-sites", t("Add sites"), Some(Icon::Plus), false, p)
-                    .on_click(cx.listener(|this, _, w, cx| this.edit_sites(w, cx))),
-            );
-        }
-        let matcher = self.matcher(cx);
-        let batch = self.probing(&test_probe(tab, None));
-        let columns = if tab == Tab::Sites {
-            1
-        } else if width >= 1260. {
-            3
-        } else if width >= 840. {
-            2
-        } else {
-            1
-        };
-        let mut rows = Vec::new();
-        for (i, key) in keys.into_iter().enumerate() {
-            let probe = test_probe(tab, Some(key.clone()));
-            let busy = batch || self.probing(&probe);
-            let (title, site_url) = if tab == Tab::Sites {
-                let Some(site) = self
-                    .state
-                    .preferences
-                    .test_sites
-                    .iter()
-                    .find(|s| s.id == key)
-                else {
-                    continue;
-                };
-                (site.name.as_str(), Some(&site.url))
-            } else {
-                (service_name(&key), None)
-            };
-            let destination = site_url
-                .map(|url| url.split(['?', '#']).next().unwrap_or_default())
-                .unwrap_or_default();
-            let last = self.diagnostics.latest.iter().find(|r| {
-                r.kind == Some(tab)
-                    && r.key == key
-                    && r.path == self.test_path()
-                    && r.site_url.as_ref() == site_url
-            });
-            let result = last.map(|r| &r.result);
-            let (label, color) = result
-                .map(|v| v.status(p))
-                .unwrap_or_else(|| (t("Untested").into(), p.muted));
-            let detail = result.map(Outcome::detail).unwrap_or_default();
-            if ![title, destination, &label, &detail]
-                .iter()
-                .any(|v| matcher.matches(v))
-                && !(tab == Tab::Media && matcher.matches(&key))
-            {
-                continue;
-            }
-            let subtitle = if tab == Tab::Sites
-                && !matches!(result, Some(Outcome::Failed(_) | Outcome::Rejected(_)))
-            {
-                destination
-            } else {
-                &detail
-            };
-            let mut item = flow()
-                .flex_1()
-                .min_w_0()
-                .gap(px(12.))
-                .px(px(16.))
-                .h(px(60.))
-                .hover(move |s| s.bg(p.soft))
-                .child(service_icon(glyph(Some(tab), title), p))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(strong(title.to_owned(), 14., p.ink).truncate())
-                        .when(!subtitle.is_empty(), |s| {
-                            s.child(text(subtitle.to_owned(), 12., p.muted).truncate())
-                        }),
-                );
-            if busy {
-                item = item.child(progress(p));
-            } else {
-                if result.is_some() {
-                    let heading = title.to_owned();
-                    let stamp = last
-                        .map(|r| format!("\n{}\n{}", r.time, r.path()))
-                        .unwrap_or_default();
-                    let address = site_url.map(|url| format!("\n{url}")).unwrap_or_default();
-                    let body = format!("{label}\n{detail}{stamp}{address}");
-                    item = item.child(
-                        p.hit(("test-detail", i), t("Show result"))
-                            .when(i18n::rtl(), |s| s.flex_row_reverse())
-                            .max_w(px(160.))
-                            .gap(px(4.))
-                            .h(px(32.))
-                            .rounded(px(p.radius.sm))
-                            .hover(move |s| s.bg(p.soft))
-                            .child(strong(label, 12., color).min_w_0().truncate())
-                            .child(icon(Icon::Info, 14., p.muted))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.show_text(heading.clone(), body.clone(), w, cx)
-                            })),
-                    );
-                } else {
-                    item = item.child(text(label, 12., color));
-                }
-                item = item.child(
-                    tool(
-                        ("run-test", i),
-                        format!("{} {title}", t("Test")),
-                        if result.is_some() {
-                            Icon::Refresh
-                        } else {
-                            Icon::Play
-                        },
-                        p,
-                    )
-                    .bg(p.surface_alt)
-                    .on_click(cx.listener(move |this, _, _, cx| this.probe(probe.clone(), cx))),
-                );
-            }
-            rows.push(item);
-        }
-        if rows.is_empty() {
-            return no_matches(p);
-        }
-        let mut list = scroll(("test-list", tab as usize)).gap_0();
-        let mut items = rows.into_iter();
-        while let Some(first) = items.next() {
-            let mut line = flow()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(p.line)
-                .child(first);
-            for _ in 1..columns {
-                line = line.child(items.next().unwrap_or_else(|| spacer().px(px(16.))));
-            }
-            list = list.child(line);
-        }
-        col().flex_1().min_h_0().child(list)
-    }
-
-    fn history_list(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        if self.diagnostics.history.is_empty() {
-            return empty(
-                Icon::History,
-                t("No test history"),
-                t("The last 200 results from this session will appear here."),
-                p,
-            );
-        }
-        let matcher = self.matcher(cx);
-        let mut list = scroll("test-history").gap_0();
-        let hide_ip = self.display_preferences().hide_public_ip;
-        let mut found = false;
-        for (i, reading) in self.diagnostics.history.iter().enumerate() {
-            let title = match reading.kind {
-                None => t("Public IP"),
-                Some(tab) if reading.name.is_empty() => tab.label(),
-                Some(Tab::Media) => service_name(&reading.name),
-                _ => &reading.name,
-            }
-            .to_owned();
-            let result = reading.result.displayed(hide_ip);
-            let (status, color) = result.status(p);
-            let detail = result.detail();
-            let path = reading.path();
-            if ![&title, &status, &detail, &path, &reading.time]
-                .iter()
-                .any(|s| matcher.matches(s))
-            {
-                continue;
-            }
-            found = true;
-            let address = reading
-                .site_url
-                .as_ref()
-                .map(|url| format!("\n{url}"))
-                .unwrap_or_default();
-            let body = format!("{}\n{path}{address}\n\n{status}\n{detail}", reading.time);
-            list = list.child(
-                p.hit(("history-entry", i), title.clone())
-                    .when(i18n::rtl(), |s| s.flex_row_reverse().text_right())
-                    .h(px(60.))
-                    .flex_shrink_0()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(p.line)
-                    .hover(move |s| s.bg(p.soft))
-                    .child(service_icon(glyph(reading.kind, &reading.name), p))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(strong(title.clone(), 14., p.ink).truncate())
-                            .child(
-                                text(format!("{} · {path}", reading.time), 12., p.muted).truncate(),
-                            ),
-                    )
-                    .child(strong(status, 14., color).max_w(px(230.)).truncate())
-                    .child(icon(
-                        if i18n::rtl() { Icon::Left } else { Icon::Right },
-                        14.,
-                        p.muted,
-                    ))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.show_text(title.clone(), body.clone(), w, cx)
-                    })),
-            );
-        }
-        if found {
-            col().flex_1().min_h_0().child(list)
-        } else {
-            no_matches(p)
-        }
     }
 }
 
@@ -880,7 +590,7 @@ fn test_probe(tab: Tab, name: Option<String>) -> Probe {
     match tab {
         Tab::Media => Probe::Media(name),
         Tab::Sites => Probe::Sites(name),
-        Tab::History => unreachable!("History is read-only"),
+        Tab::History | Tab::Ai => unreachable!("Not a site or media test"),
     }
 }
 

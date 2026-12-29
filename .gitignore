@@ -23,6 +23,8 @@ __pycache__/
 *.pem
 *.mobileprovision
 **/state.json
+**/diagnostics-v1.json
+**/latency-v1.json
 **/window.json
 **/app.lock
 **/cache.db

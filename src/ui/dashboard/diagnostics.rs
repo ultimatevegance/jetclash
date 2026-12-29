@@ -127,26 +127,7 @@ fn card_hint(title: &str, value: &str, action: &str, lines: &[String]) -> (Strin
 }
 
 impl JetClash {
-    fn ip_visibility(&self, p: Palette, cx: &Context<Self>) -> Button {
-        let (label, glyph) = if self.display_preferences().hide_public_ip {
-            (t("Show public IP"), Icon::EyeOff)
-        } else {
-            (t("Hide public IP"), Icon::Eye)
-        };
-        p.hit("home-ip-visibility", label)
-            .size_full()
-            .justify_center()
-            .rounded(px(p.radius.sm))
-            .hover(move |s| s.bg(p.hover))
-            .child(icon(glyph, 14., p.dim))
-            .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
-            .on_click(cx.listener(|app, _, _, cx| {
-                cx.stop_propagation();
-                app.prefs(cx, |prefs| prefs.hide_public_ip = !prefs.hide_public_ip);
-            }))
-    }
-
-    fn ip_routing_context(&self) -> String {
+    pub(in crate::ui) fn ip_routing_context(&self) -> String {
         if !self.core.running {
             return core_warning(&self.core)
                 .unwrap_or_else(|| t("Core stopped"))
@@ -302,18 +283,6 @@ impl JetClash {
                     summary.detail_secondary,
                     summary.tooltip_lines,
                 )
-            } else if busy {
-                let (d1, d2, lines) = if matches!(probe, Probe::Ip) {
-                    let context = self.ip_routing_context();
-                    (
-                        tests::compact_route(path),
-                        context.clone(),
-                        vec![tests::route(path), context],
-                    )
-                } else {
-                    tests::preview_sites(&self.state.preferences.test_sites, path, &fits)
-                };
-                (action.clone(), p.blue, d1, d2, lines)
             } else {
                 let mut reading = self.dashboard_reading(&probe, p, &fits);
                 if matches!(probe, Probe::Ip) && reading.value.is_none() {
@@ -350,7 +319,7 @@ impl JetClash {
                             .size(px(22.))
                             .flex_shrink_0()
                             .occlude()
-                            .child(self.ip_visibility(p, cx)),
+                            .child(self.ip_visibility("home-ip-visibility", p, cx)),
                     )
                 })
                 .child(spacer())

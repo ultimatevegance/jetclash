@@ -90,7 +90,16 @@ static void compactMenu(NSMenu *root) {
     assert([group.accessibilityLabel hasSuffix:@"1234 ms"]);
     assert(root.size.width <= main + 1);
     NSMenuItem *selected = [nodes itemAtIndex:2];
+    // Restored readings must leave enough room for the AppKit checkmark
+    // and be replaced in place as a preview completes.
+    jc_menu_group(group, @"Cloudflare", @"Proxies", @"1234 ms*");
+    jc_menu_node(selected, selected.title, @"1234 ms*", 3);
+    assert([group.accessibilityLabel hasSuffix:@"1234 ms*"]);
+    assert([selected.accessibilityLabel hasSuffix:@"1234 ms*"]);
+    assert(root.size.width <= main + 1 && nodes.size.width <= sub + 1);
+    assert(selected.state == NSControlStateValueOn);
     jc_menu_node(selected, selected.title, @"999 ms", 3);
+    assert([selected.accessibilityLabel hasSuffix:@"999 ms"]);
     assert(selected.state == NSControlStateValueOn && nodes.size.width <= sub + 1);
     NSString *longName = @"🇭🇰 香港 · Very long proxy with a unique suffix 02";
     jc_menu_reserve_node(nodes, longName);

@@ -3,6 +3,7 @@ use anyhow::Context as _;
 use gpui_kit::{
     base::{FocusTrapElement, ScrollBounce, TestSupportExt},
     component::input::{Editor, EditorState, Textarea, TextareaState},
+    component::tooltip::Tooltip,
 };
 
 mod ordering;
@@ -478,6 +479,7 @@ enum Purpose {
         cancel: FocusHandle,
     },
     Inspect(Entity<EditorState>),
+    Details,
     Quick(Box<Quick>),
     About,
 }
@@ -889,6 +891,25 @@ impl JetClash {
             cx,
         );
     }
+    /// Compact read-only explanations. The full text inspector deliberately
+    /// has a Copy action, which isn't appropriate for private address details.
+    pub(super) fn show_details(
+        &mut self,
+        title: String,
+        body: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal() {
+            return self.decline_dialog(cx);
+        }
+        self.open_dialog(
+            Dialog::simple(title, body, t("Close"), Icon::Info, Purpose::Details),
+            w,
+            cx,
+        );
+    }
+
     pub(super) fn show_text(
         &mut self,
         title: String,
@@ -1311,7 +1332,7 @@ impl JetClash {
                 self.quick_key("enter", w, cx);
                 return;
             }
-            Purpose::About => return self.close_dialog(w, cx),
+            Purpose::Details | Purpose::About => return self.close_dialog(w, cx),
             Purpose::Inspect(editor) => return self.copy(editor.read(cx).value().to_string(), cx),
             Purpose::Script { candidate, .. } => {
                 if clicked && self.can_edit_script() && !self.suspended && w.is_visible() {
@@ -1586,7 +1607,11 @@ impl JetClash {
                                 QuickItems::Proxies(g) => {
                                     let live = live?;
                                     let node = live.nodes.get(i).filter(|n| n.name == name)?;
-                                    (name == g.now, Some(latency(app.delay_for(live, node), p)))
+                                    let (label, color) = latency(app.delay_for(live, node), p);
+                                    let hint =
+                                        app.delay_detail(live, node, format!("{name} · {label}"));
+                                    let marker = app.delay_marker(live, node);
+                                    (name == g.now, Some((label, color, hint, marker)))
                                 }
                             };
                             let key = if groups { "quick-group" } else { "quick-proxy" };
@@ -1624,11 +1649,27 @@ impl JetClash {
                                                 .max_w(relative(if groups { 0.44 } else { 0.25 }))
                                                 .truncate(),
                                         )
-                                        .when_some(reading, |s, (label, color)| {
+                                        .when_some(reading, |s, (label, color, hint, marker)| {
                                             s.child(
-                                                text(label, 12., color)
+                                                row()
+                                                    .id(("quick-delay", i))
+                                                    .test_support()
+                                                    .role(Role::Status)
+                                                    .aria_label(hint.clone())
+                                                    .tooltip(move |w, cx| {
+                                                        Tooltip::new(hint.clone()).build(w, cx)
+                                                    })
+                                                    .when(i18n::rtl(), |s| s.flex_row_reverse())
                                                     .max_w(relative(0.25))
-                                                    .truncate(),
+                                                    .gap(px(3.))
+                                                    .when_some(marker, |s, glyph| {
+                                                        s.child(icon(glyph, 13., p.dim))
+                                                    })
+                                                    .child(
+                                                        text(label, 12., color)
+                                                            .min_w_0()
+                                                            .truncate(),
+                                                    ),
                                             )
                                         })
                                         .on_click(cx.listener(move |app, _, w, cx| {
@@ -1815,7 +1856,10 @@ impl JetClash {
                     }
                 }
             }
-            Purpose::Confirm(_) | Purpose::Website { .. } | Purpose::Script { .. } => {}
+            Purpose::Details
+            | Purpose::Confirm(_)
+            | Purpose::Website { .. }
+            | Purpose::Script { .. } => {}
         }
         let mut footer = row()
             .when(i18n::rtl(), |s| s.flex_row_reverse())
@@ -1837,7 +1881,7 @@ impl JetClash {
                 )
                 .child(spacer());
         }
-        if (!busy || can_cancel) && !matches!(d.purpose, Purpose::About) {
+        if (!busy || can_cancel) && !matches!(d.purpose, Purpose::Details | Purpose::About) {
             let cancel = if info { t("Close") } else { t("Cancel") };
             let mut button = action("cancel", cancel, None, false, p);
             if let Purpose::Confirm(Confirmation { cancel, .. })

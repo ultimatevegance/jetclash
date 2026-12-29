@@ -44,6 +44,84 @@ fn selected_sites<'a>(
     }
 }
 
+// Driven builds never contact public media endpoints. Keep the same service
+// order and payload shape as the worker, including limited and region-only
+// outcomes. The verifier checks the binary marker before clicking Test all.
+#[cfg(all(debug_assertions, feature = "ui-driver"))]
+fn media_fixture(only: Option<&str>) -> Vec<checks::Check> {
+    checks::services()
+        .into_iter()
+        .filter(|name| only.is_none_or(|wanted| name == wanted))
+        .map(|name| {
+            let (status, detail, region) = match name.as_str() {
+                "Bilibili · Mainland China" => ("blocked", "Regional restriction", ""),
+                "Bilibili · HK, MO, TW" => ("ok", "Playback API accepted", ""),
+                "ChatGPT iOS" => ("limited", "Endpoint reached; request refused", "JP"),
+                "ChatGPT Web" => ("ok", "Compliance endpoint reachable", "JP"),
+                "Claude" | "Prime Video" | "TikTok" => ("ok", "Region check only", "JP"),
+                "Gemini" => ("ok", "Region check only", "JPN"),
+                "YouTube Premium" => ("ok", "Premium offer page", "JP"),
+                "Bahamut Anime" => ("error", "Request timed out", ""),
+                "Netflix" => ("ok", "Catalog title reachable", "JP"),
+                "Disney+" => ("limited", "Region detected; availability unconfirmed", "JP"),
+                "Spotify" => ("ok", "Country selector reachable", "JP"),
+                _ => ("error", "Missing offline media fixture", ""),
+            };
+            checks::Check {
+                name,
+                status: status.into(),
+                detail: detail.into(),
+                region: region.into(),
+            }
+        })
+        .collect()
+}
+
+// Driven windows never inspect the developer's CLI installation or public IP.
+#[cfg(all(debug_assertions, feature = "ui-driver"))]
+fn ai_fixture(request: ai::Request) -> Vec<ai::Finding> {
+    use ai::{Finding, Observation as O, Profile, ProxyEnv, Request, Service, Target as T};
+    let retry = matches!(request, Request::One(_));
+    thread::sleep(Duration::from_millis(if retry { 1050 } else { 300 }));
+    let ip = "192.0.2.42".parse().expect("offline AI health fixture");
+    request
+        .targets()
+        .map(|target| {
+            let result = match target {
+                T::Reputation => O::Reputation(Profile {
+                    ip,
+                    country: Some("JP".into()),
+                    city: Some("Tokyo".into()),
+                    asn: Some(64512),
+                    org: Some("Example Network".into()),
+                    risk: Some(if retry { 0 } else { 28 }),
+                    datacenter: Some(true),
+                    vpn: Some(!retry),
+                    tor: Some(false),
+                    proxy: Some(false),
+                    mobile: None,
+                }),
+                T::DualStack => O::DualStack {
+                    v4: Some("JP".into()),
+                    v6: Some(if retry { "JP" } else { "SG" }.into()),
+                },
+                T::Region(_) => O::Region {
+                    country: "JP".into(),
+                    ip: Some(ip),
+                },
+                T::Web(Service::ChatGpt) if !retry => O::Http { code: 403, ms: 173 },
+                T::Web(_) => O::Http { code: 200, ms: 121 },
+                T::Login(_) => O::Http { code: 302, ms: 142 },
+                T::Api(_) => O::Http { code: 401, ms: 109 },
+                T::Dns(_) => O::ProxyDns,
+                T::Cli(s) => O::Cli(s == Service::Claude),
+                T::ProxyEnv => O::ProxyEnv(ProxyEnv::Absent),
+            };
+            Finding { target, result }
+        })
+        .collect()
+}
+
 #[test]
 fn site_selection_preserves_order_and_rejects_stale_ids() {
     let sites = ["second", "first"].map(|id| crate::data::TestSite {
@@ -396,6 +474,7 @@ impl Worker {
                 probe,
                 Probe::Via(TestPath::Auto(_) | TestPath::Mihomo(_), _)
                     | Probe::Ip
+                    | Probe::Ai(_)
                     | Probe::Media(_)
                     | Probe::Sites(_)
             )
@@ -430,6 +509,7 @@ impl Worker {
                     };
                     let probe = match test {
                         Diagnostic::Ip => Probe::Ip,
+                        Diagnostic::Ai(request) => Probe::Ai(request),
                         Diagnostic::Media(name) => Probe::Media(name),
                         Diagnostic::Sites(id, sites) => {
                             ensure!(sites == state.preferences.test_sites, msgid!("Test sites changed"));
@@ -460,6 +540,18 @@ impl Worker {
                     })
                 }
                 Probe::Ip=>Event::Ip(checks::ip(route)?),
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                Probe::Ai(request) if std::env::var_os("GPUI_KIT_DRIVER").is_some() => {
+                    Event::Ai(ai_fixture(request))
+                }
+                Probe::Ai(request) => Event::Ai(ai::check(
+                    route, request, Duration::from_millis(state.preferences.timeout_ms),
+                    || cancelled.load(Ordering::Acquire)
+                )?),
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                Probe::Media(only) if std::env::var_os("GPUI_KIT_DRIVER").is_some() => {
+                    Event::Media(media_fixture(only.as_deref()))
+                }
                 Probe::Media(None)=>Event::Media(checks::media(route)?),
                 Probe::Media(Some(name))=>Event::Media(vec![checks::media_one(&name,route)?]),
                 Probe::Sites(only)=>{

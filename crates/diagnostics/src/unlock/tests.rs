@@ -14,6 +14,14 @@ fn page(status: u16, body: &str) -> Page {
 }
 
 #[test]
+fn preview_uses_probe_order_without_paths_or_query_strings() {
+    for ((name, host), &(_, expected_name, url)) in media_targets().zip(SERVICES) {
+        assert_eq!(name, expected_name);
+        assert_eq!(Some(host), Url::parse(url).unwrap().host_str(), "{name}");
+    }
+}
+
+#[test]
 fn single_check_accepts_only_known_names_and_valid_proxy_ports() {
     assert_eq!(
         media_one("unknown", Some(0)).unwrap_err().to_string(),

@@ -72,6 +72,17 @@ pub fn services() -> Vec<String> {
         .collect()
 }
 
+/// Only expose the initial host. Some checks use additional requests and
+/// internal query parameters are not part of the display or search text.
+pub fn media_targets() -> impl ExactSizeIterator<Item = (&'static str, &'static str)> {
+    SERVICES.iter().map(|&(_, name, url)| {
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next());
+        (name, host.unwrap_or_default())
+    })
+}
+
 /// Stable upstream default order. Individual failures remain visible in their own rows.
 pub fn media<'a>(route: impl Into<Route<'a>>) -> Result<Vec<Check>> {
     let route = route.into();
@@ -108,7 +119,7 @@ async fn check(
     let probe = probe(service, url, http, route, trace);
     let result = tokio::time::timeout(Duration::from_secs(21), probe)
         .await
-        .unwrap_or_else(|_| Err(anyhow!("Check timed out")));
+        .unwrap_or_else(|_| Err(anyhow!(msgid!("Check timed out"))));
     let mut row = result.unwrap_or_else(|e| outcome("error", &e.to_string(), ""));
     row.name = name.into();
     row
@@ -132,7 +143,7 @@ async fn probe(
         let id = data["deviceid"]
             .as_str()
             .filter(|s| (1..=256).contains(&s.len()))
-            .ok_or_else(|| anyhow!("Missing device ID"))?;
+            .ok_or_else(|| anyhow!(msgid!("Missing device ID")))?;
         let request = session
             .get("https://ani.gamer.com.tw/ajax/token.php")
             .query(&[("adID", "89422"), ("sn", "37783"), ("device", id)]);
@@ -248,7 +259,7 @@ fn netflix(a: &Page, b: &Page) -> Check {
     if a.status == 404 && b.status == 404 {
         return outcome(
             "limited",
-            "Both catalog titles missing; possibly originals only",
+            msgid!("Both catalog titles missing; possibly originals only"),
             "",
         );
     }
@@ -269,10 +280,14 @@ fn netflix(a: &Page, b: &Page) -> Check {
             .iter()
             .any(|marker| text.contains(marker))
         {
-            return outcome("ok", "Catalog title reachable", &path_region(&page.path));
+            return outcome(
+                "ok",
+                msgid!("Catalog title reachable"),
+                &path_region(&page.path),
+            );
         }
     }
-    outcome("error", "Unrecognized title response", "")
+    outcome("error", msgid!("Unrecognized title response"), "")
 }
 
 fn interpret(service: Service, page: &Page) -> Check {
@@ -280,9 +295,9 @@ fn interpret(service: Service, page: &Page) -> Check {
     let text = body.to_ascii_lowercase();
     if matches!(service, Web | Ios) {
         for (marker, detail) in [
-            ("unsupported_country", "Unsupported country/region"),
-            ("disallowed isp", "Disallowed ISP"),
-            ("sorry, you have been blocked", "Access denied"),
+            ("unsupported_country", msgid!("Unsupported country/region")),
+            ("disallowed isp", msgid!("Disallowed ISP")),
+            ("sorry, you have been blocked", msgid!("Access denied")),
         ] {
             if text.contains(marker) {
                 return outcome("blocked", detail, "");
@@ -293,30 +308,30 @@ fn interpret(service: Service, page: &Page) -> Check {
         return http_failure(page.status);
     }
     if text.contains("access denied") {
-        return outcome("blocked", "Access denied", "");
+        return outcome("blocked", msgid!("Access denied"), "");
     }
     if text.contains("cf-chl-") || text.contains("<title>just a moment") {
-        return outcome("error", "Browser verification required", "");
+        return outcome("error", msgid!("Browser verification required"), "");
     }
-    let unknown = || outcome("error", "Unrecognized response", "");
+    let unknown = || outcome("error", msgid!("Unrecognized response"), "");
     let json = || serde_json::from_str::<Value>(body).unwrap_or_default();
     let regional = |region: String, blocked: &[&str]| {
         if matches!(region.as_str(), "" | "XX" | "ZZ" | "XXX" | "ZZZ") {
             unknown()
         } else if blocked.contains(&region.as_str()) {
-            outcome("blocked", "Restricted region", &region)
+            outcome("blocked", msgid!("Restricted region"), &region)
         } else {
-            outcome("ok", "Region check only", &region)
+            outcome("ok", msgid!("Region check only"), &region)
         }
     };
     match service {
         Mainland | HkMcTw => match json()["code"].as_i64() {
-            Some(0) => outcome("ok", "Playback API accepted", ""),
-            Some(-10403) => outcome("blocked", "Regional restriction", ""),
+            Some(0) => outcome("ok", msgid!("Playback API accepted"), ""),
+            Some(-10403) => outcome("blocked", msgid!("Regional restriction"), ""),
             _ => unknown(),
         },
         Ios if text.contains("request is not allowed. please try again later.") => {
-            outcome("limited", "Endpoint reached; request refused", "")
+            outcome("limited", msgid!("Endpoint reached; request refused"), "")
         }
         Web => {
             let data = json();
@@ -324,7 +339,7 @@ fn interpret(service: Service, page: &Page) -> Check {
                 && (data["requires_cookie_consent"].is_boolean()
                     || data["cookie_requirements"].is_object())
             {
-                outcome("ok", "Compliance endpoint reachable", "")
+                outcome("ok", msgid!("Compliance endpoint reachable"), "")
             } else {
                 unknown()
             }
@@ -349,12 +364,12 @@ fn interpret(service: Service, page: &Page) -> Check {
                 );
             }
             if text.contains("premium is not available in your") {
-                outcome("blocked", "Premium unavailable", &region)
+                outcome("blocked", msgid!("Premium unavailable"), &region)
             } else if text.contains("youtube premium")
                 || text.contains("ad-free")
                 || text.contains(r#""browseid":"spunlimited""#)
             {
-                outcome("ok", "Premium offer page", &region)
+                outcome("ok", msgid!("Premium offer page"), &region)
             } else {
                 unknown()
             }
@@ -362,9 +377,9 @@ fn interpret(service: Service, page: &Page) -> Check {
         Bahamut => {
             let data = json();
             if data["animeSn"].as_u64() == Some(37783) || data["animeSn"] == "37783" {
-                outcome("ok", "Episode available", "")
+                outcome("ok", msgid!("Episode available"), "")
             } else if text.contains("地區限制") || text.contains("地區無法") {
-                outcome("blocked", "Regional restriction", "")
+                outcome("blocked", msgid!("Regional restriction"), "")
             } else {
                 unknown()
             }
@@ -376,13 +391,13 @@ fn interpret(service: Service, page: &Page) -> Check {
                 || page.path.contains("unavailable")
                 || supported == "FALSE"
             {
-                outcome("blocked", "Disney+ unavailable", &region)
+                outcome("blocked", msgid!("Disney+ unavailable"), &region)
             } else if supported == "TRUE" {
-                outcome("ok", "Supported location", &region)
+                outcome("ok", msgid!("Supported location"), &region)
             } else if !region.is_empty() {
                 outcome(
                     "limited",
-                    "Region detected; availability unconfirmed",
+                    msgid!("Region detected; availability unconfirmed"),
                     &region,
                 )
             } else {
@@ -394,14 +409,14 @@ fn interpret(service: Service, page: &Page) -> Check {
             if body.contains("isServiceRestricted")
                 && capture(body, r#""isServiceRestricted"\s*:\s*(true|false)"#) != "FALSE"
             {
-                outcome("blocked", "Service restricted", &region)
+                outcome("blocked", msgid!("Service restricted"), &region)
             } else {
                 regional(region, &[])
             }
         }
         Spotify => {
             if text.contains("not available in your country") {
-                return outcome("blocked", "Spotify unavailable", "");
+                return outcome("blocked", msgid!("Spotify unavailable"), "");
             }
             let mut region = path_region(&page.path);
             if region.is_empty() {
@@ -409,7 +424,7 @@ fn interpret(service: Service, page: &Page) -> Check {
             }
             let data = json();
             if data.is_object() && data["error"].is_null() && !region.is_empty() {
-                outcome("ok", "Country selector reachable", &region)
+                outcome("ok", msgid!("Country selector reachable"), &region)
             } else {
                 unknown()
             }
@@ -418,7 +433,7 @@ fn interpret(service: Service, page: &Page) -> Check {
             if text.contains("not available in your region")
                 || text.contains("tiktok is not available")
             {
-                outcome("blocked", "TikTok unavailable", "")
+                outcome("blocked", msgid!("TikTok unavailable"), "")
             } else {
                 regional(
                     capture(body, r#""region"\s*:\s*"([a-zA-Z]{2})(?:-[a-zA-Z]+)?""#),

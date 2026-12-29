@@ -13,7 +13,7 @@ pub const IP_PROVIDERS: [&str; 6] = [
     "https://get.geojs.io/v1/ip/geo.json",
 ];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct IpInfo {
     pub ip: String,
     pub provider: String,

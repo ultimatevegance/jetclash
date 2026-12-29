@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{base::TestSupportExt, component::tooltip::Tooltip};
 use jetclash::{
     controller::Group,
     data::Mode,
@@ -10,19 +10,27 @@ use std::collections::HashSet;
 
 mod hover;
 mod query;
+mod readings;
 use query::NodeQuery;
+pub(super) use readings::{DelayStore, source_changed};
 
 #[derive(Clone, Copy)]
 pub(super) struct Reading {
     pub delay: Delay,
-    pub at: Instant,
+    // Only a completed test in this process has a monotonic freshness clock.
+    pub at: Option<Instant>,
+    pub tested: Option<u64>,
+    testing: bool,
 }
 
+#[cfg(test)]
 impl From<Delay> for Reading {
     fn from(delay: Delay) -> Self {
         Self {
             delay,
-            at: Instant::now(),
+            at: Some(Instant::now()),
+            tested: None,
+            testing: delay == Delay::Testing,
         }
     }
 }
@@ -37,6 +45,12 @@ pub(super) fn lookup_delay(cache: &DelayCache, state: &State, group: &Group, nod
         .get(group.name.as_str())
         .and_then(|rows| rows.get(&node.name))
     {
+        if reading.delay == Delay::Testing {
+            let previous = history(state, group, node);
+            if previous != Delay::Untested {
+                return previous;
+            }
+        }
         return reading.delay;
     }
     history(state, group, node)
@@ -64,6 +78,8 @@ fn timed_out_nodes<'a>(
     visible: &'a [usize],
 ) -> impl Iterator<Item = &'a str> {
     let mut seen = HashSet::new();
+    // This list powers only the explicit "Retest timed-out nodes" button.
+    // A restored timeout is actionable without triggering a background retry.
     visible.iter().filter_map(move |&i| {
         let node = &group.nodes[i];
         let name = node.name.as_str();
@@ -341,6 +357,43 @@ impl Proxies {
 }
 
 impl JetClash {
+    pub(super) fn clear_delay_results(&mut self) -> bool {
+        self.delays.clear();
+        self.proxies.measurements_finished();
+        self.delay_store.clear(&self.root)
+    }
+
+    fn node_reading(&self, group: &Group, node: &Node) -> Option<&Reading> {
+        self.delays
+            .get(group.name.as_str())
+            .and_then(|r| r.get(&node.name))
+    }
+
+    pub(super) fn delay_marker(&self, group: &Group, node: &Node) -> Option<Icon> {
+        let reading = self.node_reading(group, node)?;
+        if reading.testing {
+            Some(Icon::Pulse)
+        } else if reading.at.is_none() && reading.tested.is_some() {
+            Some(Icon::History)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn delay_detail(&self, group: &Group, node: &Node, mut detail: String) -> String {
+        if let Some(reading) = self.node_reading(group, node) {
+            if let Some(at) = reading.tested {
+                let time = jetclash::runtime::log::timestamp(at, "%Y-%m-%d %H:%M:%S");
+                detail.push_str(&format!(" · {} {time}", t("Last test")));
+            }
+            if reading.testing && reading.delay != Delay::Testing {
+                detail.push_str(" · ");
+                detail.push_str(t("Testing…"));
+            }
+        }
+        detail
+    }
+
     fn hover_ready(&self) -> bool {
         self.page == Watch::Proxies
             && !self.modal()
@@ -1346,8 +1399,10 @@ impl JetClash {
                 app.proxies.initialized = true;
                 cx.notify();
             }));
-        header_left =
-            header_left.tooltip(move |w, cx| Tooltip::new(active_label.clone()).build(w, cx));
+        let detail = active_node
+            .map(|n| self.delay_detail(g, n, active_label.clone()))
+            .unwrap_or(active_label);
+        header_left = header_left.tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx));
         let mut actions = proxy_row().gap(px(6.)).flex_shrink_0();
         if pin && g.pinned {
             let resume_group = group_name.clone();
@@ -1608,6 +1663,8 @@ impl JetClash {
                 })
             }));
         let (ms, fg) = latency(self.delay_for(g, node), p);
+        let marker = self.delay_marker(g, node);
+        let detail = self.delay_detail(g, node, format!("{} · {ms}", t("Test latency")));
         let mut tools = col()
             .items_end()
             .when(i18n::rtl(), |s| s.items_start())
@@ -1617,15 +1674,23 @@ impl JetClash {
         if self.testing || !available {
             tools = tools.child(
                 proxy_row()
+                    .id(("proxy-delay-reading", key))
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(detail.clone())
+                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
                     .max_w_full()
                     .h(px(26.))
                     .px(px(6.))
-                    .child(text(ms, 12., fg).truncate()),
+                    .gap(px(3.))
+                    .when_some(marker, |s, glyph| s.child(icon(glyph, 13., p.blue)))
+                    .child(text(ms, 12., fg).min_w_0().truncate()),
             );
         } else {
             let target = DelayTarget::new(&self.state, g);
             tools = tools.child(
-                p.hit(("proxy-delay", key), t("Test latency"))
+                p.hit(("proxy-delay", key), detail.clone())
+                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
                     .when(i18n::rtl(), |s| s.flex_row_reverse())
                     .max_w_full()
                     .gap(px(3.))
@@ -1633,7 +1698,7 @@ impl JetClash {
                     .px(px(6.))
                     .rounded(px(p.radius.pill))
                     .hover(move |s| s.bg(p.hover))
-                    .child(icon(Icon::Bolt, 13., fg))
+                    .child(icon(marker.unwrap_or(Icon::Bolt), 13., fg))
                     .child(text(ms, 12., fg).min_w_0().truncate())
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.send(Command::Delay(target.clone(), vec![name.clone()]), cx)
@@ -1764,7 +1829,10 @@ impl JetClash {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Delay, Filter, Filters, Group, Index, Matcher, can_select, label, sortable};
+    use super::{
+        Arc, Delay, DelayCache, DelayStore, Filter, Filters, Group, Index, Matcher, State,
+        can_select, label, lookup_delay, sortable, timed_out_nodes,
+    };
     use jetclash::{controller::Node, display::Search};
 
     fn group(name: &str, kind: &str) -> Group {
@@ -1782,6 +1850,197 @@ mod tests {
                 .into(),
             ..Group::default()
         }
+    }
+
+    #[test]
+    fn restart_and_retest_keep_the_last_completion_but_never_restore_freshness() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut state = State::default();
+        state.preferences.test_url = "https://probe.invalid/token".into();
+        let profile = state.profile_mut(state.active).unwrap();
+        profile.name = "private profile".into();
+        profile.yaml = "password: private-secret".into();
+        profile.source = Some(jetclash::data::Source {
+            url: "https://source.invalid/credential".into(),
+            ..Default::default()
+        });
+        let groups = [
+            group("Private group", "Selector"),
+            group("Other", "Selector"),
+        ];
+        let g = &groups[0];
+        let node = &g.nodes[1];
+        let event = |delay| (g.name.as_str().into(), node.name.clone(), delay);
+        let mut store = DelayStore::load(root);
+        let mut cache = DelayCache::new();
+        store.bind(&state, &groups, &mut cache);
+        store.observe(&mut cache, vec![event(Delay::Testing)], true);
+        assert_eq!(lookup_delay(&cache, &state, g, node), Delay::Testing);
+        store.observe(&mut cache, vec![event(Delay::Measured(55))], true);
+        assert!(store.finish(&mut cache, root));
+        let path = root.join("latency-v1.json");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for secret in [
+            "private",
+            "Private",
+            "credential",
+            "https",
+            "token",
+            "Seattle",
+            "Testing",
+        ] {
+            assert!(!saved.contains(secret), "stored {secret}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+
+        let mut previous = Delay::Measured(55);
+        for result in [
+            Delay::Untested,
+            Delay::Timeout,
+            Delay::Error,
+            Delay::Measured(3),
+        ] {
+            let mut store = DelayStore::load(root);
+            cache.clear();
+            store.bind(&state, &groups, &mut cache);
+            let r = cache["Private group"]["Seattle"];
+            assert!(r.tested.is_some() && r.at.is_none());
+            assert_eq!(r.delay, previous);
+            assert_eq!(
+                lookup_delay(&cache, &state, &groups[1], node),
+                Delay::Untested
+            );
+            assert_eq!(
+                timed_out_nodes(&cache, &state, g, &[1]).next().is_some(),
+                previous == Delay::Timeout
+            );
+            store.observe(&mut cache, vec![event(Delay::Testing)], true);
+            assert_eq!(lookup_delay(&cache, &state, g, node), previous);
+            assert!(cache["Private group"]["Seattle"].testing);
+            store.observe(&mut cache, vec![event(result)], true);
+            if result != Delay::Untested {
+                previous = result;
+                assert!(cache["Private group"]["Seattle"].at.is_some());
+            }
+            assert_eq!(lookup_delay(&cache, &state, g, node), previous);
+            assert!(store.finish(&mut cache, root));
+            assert!(!cache["Private group"]["Seattle"].testing);
+        }
+        let mut store = DelayStore::load(root);
+        cache.clear();
+        store.bind(&state, &groups, &mut cache);
+        assert_eq!(lookup_delay(&cache, &state, g, node), Delay::Measured(3));
+        // A replacement core with identical groups restores the last result,
+        // but an outstanding reply belongs to the previous instance.
+        store.observe(&mut cache, vec![event(Delay::Testing)], true);
+        cache.clear();
+        store.restore(&state, &groups, &mut cache);
+        assert!(!super::desktop::retain_route_delays(
+            &mut cache, &groups, &groups
+        ));
+        store.observe(&mut cache, vec![event(Delay::Error)], true);
+        assert_eq!(lookup_delay(&cache, &state, g, node), Delay::Measured(3));
+        assert!(cache["Private group"]["Seattle"].at.is_none());
+        assert!(store.clear(root) && store.clear(root));
+        assert!(!path.exists());
+        cache.clear();
+        store.bind(&state, &groups, &mut cache);
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn saved_delays_follow_effective_url_timeout_profile_and_document() {
+        let mut state = State::default();
+        let mut group = group("Selector", "Selector");
+        group.test_url = Some("https://probe.invalid".into());
+        let mut store = DelayStore::default();
+        let mut cache = DelayCache::new();
+        store.bind(&state, std::slice::from_ref(&group), &mut cache);
+        store.observe(
+            &mut cache,
+            vec![("Selector".into(), "Seattle".into(), Delay::Error)],
+            false,
+        );
+        let mut restored = |state: &State, group: &Group| {
+            cache.clear();
+            store.bind(state, std::slice::from_ref(group), &mut cache);
+            !cache.is_empty()
+        };
+        state.preferences.test_url = "https://ignored.invalid".into();
+        assert!(restored(&state, &group));
+        let mut changed = state.clone();
+        changed.preferences.timeout_ms += 1;
+        assert!(!restored(&changed, &group));
+        let mut changed = state.clone();
+        changed
+            .profile_mut(changed.active)
+            .unwrap()
+            .set_group_test_url("Selector", "https://custom.invalid")
+            .unwrap();
+        assert!(!restored(&changed, &group));
+        let mut changed = state.clone();
+        changed.profile_mut(changed.active).unwrap().yaml = "different".into();
+        assert!(!restored(&changed, &group));
+        let mut changed = state.clone();
+        changed.profile_mut(changed.active).unwrap().source = Some(Default::default());
+        assert!(!restored(&changed, &group));
+        let mut changed = state.clone();
+        let new_id = uuid::Uuid::new_v4();
+        changed.profile_mut(changed.active).unwrap().id = new_id;
+        changed.active = new_id;
+        assert!(!restored(&changed, &group));
+        group.nodes[1].kind = "Other".into();
+        assert!(!restored(&state, &group));
+    }
+
+    #[test]
+    fn nested_delays_restore_only_for_the_selected_exit_and_cycles_do_not_loop() {
+        let state = State::default();
+        let mut groups = ["Root", "Middle", "Exit"].map(|name| group(name, "Selector"));
+        for (i, child) in [(0, "Middle"), (1, "Exit")] {
+            groups[i].now = child.into();
+            groups[i].nodes[0].name = child.into();
+        }
+        let mut store = DelayStore::default();
+        let mut cache = DelayCache::new();
+        store.bind(&state, &groups, &mut cache);
+        store.observe(
+            &mut cache,
+            vec![
+                ("Root".into(), "Middle".into(), Delay::Measured(8)),
+                ("Middle".into(), "Exit".into(), Delay::Timeout),
+                ("Exit".into(), "Seattle".into(), Delay::Error),
+            ],
+            false,
+        );
+        let mut switched = groups.clone();
+        switched[2].now = "Seattle".into();
+        assert!(super::desktop::retain_route_delays(
+            &mut cache, &groups, &switched
+        ));
+        store.bind_groups(&state, &switched, &mut cache);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache["Exit"]["Seattle"].delay, Delay::Error);
+        store.bind_groups(&state, &groups, &mut cache);
+        assert_eq!(cache["Root"]["Middle"].delay, Delay::Measured(8));
+        assert_eq!(cache["Middle"]["Exit"].delay, Delay::Timeout);
+        groups[2].now = "Middle".into();
+        groups[2].nodes[0].name = "Middle".into();
+        cache.clear();
+        store.bind(&state, &groups, &mut cache);
+        store.observe(
+            &mut cache,
+            vec![("Root".into(), "Middle".into(), Delay::Timeout)],
+            false,
+        );
+        cache.clear();
+        store.bind(&state, &groups, &mut cache);
+        assert!(!cache.contains_key("Root"));
     }
 
     #[test]

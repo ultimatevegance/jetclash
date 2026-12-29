@@ -31,7 +31,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use jetclash_backup::{Automatic, Entry, Snapshot, WebDav};
-use jetclash_diagnostics::{Check, Interface, IpInfo};
+use jetclash_diagnostics::{Check, Interface, IpInfo, ai};
 use jetclash_enhance::Enhancement;
 use jetclash_subscription::Downloaded;
 use std::{
@@ -65,6 +65,7 @@ pub enum Watch {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Probe {
     Ip,
+    Ai(ai::Request),
     Media(Option<String>),
     /// Stable site ID, or all sites in preference order.
     Sites(Option<String>),
@@ -77,7 +78,7 @@ pub enum Probe {
 
 /// Capture the displayed listener at dispatch so a queued test cannot
 /// silently change between a local proxy and a direct connection.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum TestPath {
     Auto(Option<u16>),
     Direct,
@@ -88,6 +89,7 @@ pub enum TestPath {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Diagnostic {
     Ip,
+    Ai(ai::Request),
     Media(Option<String>),
     Sites(Option<String>, Vec<crate::data::TestSite>),
 }
@@ -268,6 +270,7 @@ pub enum Event {
     /// Terminal failure for a still-current subscription, in Unix seconds.
     RefreshFailed(Uuid, u64),
     Ip(IpInfo),
+    Ai(Vec<ai::Finding>),
     Media(Vec<Check>),
     Sites(Vec<(String, Result<u64, String>)>),
     Interfaces(Vec<Interface>),

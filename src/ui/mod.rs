@@ -78,6 +78,7 @@ pub struct JetClash {
     providers: Arc<Vec<Provider>>,
     provider_jobs: [providers::Progress; 2],
     delays: proxies::DelayCache,
+    delay_store: proxies::DelayStore,
     logs: VecDeque<Record>,
     metrics: Metrics,
     revision: u64,
@@ -224,6 +225,8 @@ impl JetClash {
         .detach();
         let page = shell::page(&state.preferences.start_page).unwrap_or_default();
         let mut app = Self {
+            delay_store: proxies::DelayStore::load(&root),
+            diagnostics: tests::Diagnostics::load(&root, &state),
             root,
             material: background(&state.preferences),
             state,
@@ -276,7 +279,6 @@ impl JetClash {
             tun_service: Default::default(),
             proxies: Default::default(),
             inspect: Default::default(),
-            diagnostics: Default::default(),
             profile_menu: None,
         };
         app.init_desktop(w, cx);
@@ -502,6 +504,7 @@ impl JetClash {
             (Probe::Media(a), Probe::Media(b)) | (Probe::Sites(a), Probe::Sites(b)) => {
                 a.is_none() || b.is_none() || a == b
             }
+            (Probe::Ai(a), Probe::Ai(b)) => a.overlaps(*b),
             _ => p == probe,
         })
     }
@@ -572,8 +575,21 @@ impl JetClash {
             Event::State(state) => {
                 let old = std::mem::replace(&mut self.state, state);
                 self.inspect.library_state_changed(&self.state);
-                if old.preferences.test_sites != self.state.preferences.test_sites {
+                let profile_changed = old.active != self.state.active
+                    || old.network.mode != self.state.network.mode
+                    || !Arc::ptr_eq(&old.active().yaml, &self.state.active().yaml);
+                let source_changed = profile_changed || proxies::source_changed(&old, &self.state);
+                if source_changed
+                    || old.active().selected != self.state.active().selected
+                    || old.active().rule_library != self.state.active().rule_library
+                {
+                    self.clear_probes();
+                    self.diagnostics
+                        .route_changed(&self.state, &self.core, true);
+                } else if old.preferences.test_sites != self.state.preferences.test_sites {
                     self.diagnostics.sites_changed(&self.probes);
+                    self.diagnostics
+                        .route_changed(&self.state, &self.core, false);
                 }
                 self.share_changed(w, cx);
                 self.refresh_failed.retain(|id, _| {
@@ -587,6 +603,9 @@ impl JetClash {
                 }
                 self.sync_material(w, cx);
                 let prefs = &self.state.preferences;
+                let reset_delays = source_changed
+                    || old.preferences.timeout_ms != prefs.timeout_ms
+                    || old.preferences.test_url != prefs.test_url;
                 if old.preferences.appearance != prefs.appearance
                     || old.preferences.accent != prefs.accent
                     || old.preferences.custom_accent != prefs.custom_accent
@@ -601,27 +620,23 @@ impl JetClash {
                 if old.preferences.show_hidden_groups != self.state.preferences.show_hidden_groups {
                     self.desktop.test_generation += 1;
                 }
-                if old.active != self.state.active
-                    || old.network.mode != self.state.network.mode
-                    || !Arc::ptr_eq(&old.active().yaml, &self.state.active().yaml)
-                {
-                    self.desktop.test_generation += 1;
-                    self.clear_probes();
-                    self.delays.clear();
-                    self.proxies.measurements_finished();
+                if profile_changed {
                     self.provider_jobs = Default::default();
-                } else if old.preferences.timeout_ms != self.state.preferences.timeout_ms
-                    || old.preferences.test_url != self.state.preferences.test_url
+                }
+                if reset_delays
+                    || old.active().group_test_urls != self.state.active().group_test_urls
                 {
                     self.desktop.test_generation += 1;
-                    self.delays.clear();
-                    self.proxies.measurements_finished();
-                } else if old.active().group_test_urls != self.state.active().group_test_urls {
-                    self.desktop.test_generation += 1;
-                    self.delays.retain(|group, _| {
-                        old.active().group_test_urls.get(group.as_ref())
-                            == self.state.active().group_test_urls.get(group.as_ref())
-                    });
+                    if reset_delays {
+                        self.delays.clear();
+                    } else {
+                        self.delays.retain(|group, _| {
+                            old.active().group_test_urls.get(group.as_ref())
+                                == self.state.active().group_test_urls.get(group.as_ref())
+                        });
+                    }
+                    self.delay_store
+                        .bind(&self.state, &self.groups, &mut self.delays);
                     self.proxies.measurements_finished();
                 }
                 tray = true;
@@ -630,6 +645,11 @@ impl JetClash {
                 self.desktop.core_changed(&self.core, &status);
                 if status.instance != self.core.instance || status.running != self.core.running {
                     self.delays.clear();
+                    if status.running {
+                        // The new instance may publish exactly the same group snapshot.
+                        self.delay_store
+                            .restore(&self.state, &self.groups, &mut self.delays);
+                    }
                     self.proxies.measurements_finished();
                 }
                 if tun::unknown(&status) != tun::unknown(&self.core)
@@ -649,6 +669,7 @@ impl JetClash {
                     || status.tun_unknown != self.core.tun_unknown
                 {
                     self.clear_probes();
+                    self.diagnostics.route_changed(&self.state, &status, false);
                 }
                 self.core = status;
                 tray = true;
@@ -709,7 +730,10 @@ impl JetClash {
             Event::Groups(groups) => {
                 // Invalidate queued tests on membership changes, not latency or selection updates.
                 self.desktop.groups_changed(&self.groups, &groups);
-                desktop::retain_route_delays(&mut self.delays, &self.groups, &groups);
+                if desktop::retain_route_delays(&mut self.delays, &self.groups, &groups) {
+                    self.delay_store
+                        .bind_groups(&self.state, &groups, &mut self.delays);
+                }
                 self.groups = groups;
                 tray = true;
             }
@@ -720,7 +744,8 @@ impl JetClash {
                 {
                     group.record_selection(node);
                 }
-                self.clear_probes();
+                // State, published before Selection, already switched the
+                // diagnostic scope to the complete (possibly linked) route.
                 tray = true;
             }
             Event::Rules(rows) => {
@@ -754,12 +779,10 @@ impl JetClash {
                 }
             }
             Event::Delays(rows) => {
-                let at = Instant::now();
-                for (group, name, delay) in rows {
-                    self.delays
-                        .entry(group)
-                        .or_default()
-                        .insert(name, proxies::Reading { delay, at });
+                self.delay_store
+                    .observe(&mut self.delays, rows, self.testing);
+                if !self.testing && !self.delay_store.finish(&mut self.delays, &self.root) {
+                    self.notify(t("Could not save test results.").into(), true, cx);
                 }
                 // Repaint an open menu as batches arrive. Background sweeps
                 // still commit the entire set just once at Testing(false).
@@ -771,10 +794,9 @@ impl JetClash {
                 }
                 self.testing = busy;
                 if !busy {
-                    self.delays.retain(|_, rows| {
-                        rows.retain(|_, d| d.delay != Delay::Testing);
-                        !rows.is_empty()
-                    });
+                    if !self.delay_store.finish(&mut self.delays, &self.root) {
+                        self.notify(t("Could not save test results.").into(), true, cx);
+                    }
                     tray = true;
                 }
             }
@@ -790,7 +812,7 @@ impl JetClash {
             Event::RefreshFailed(id, time) => {
                 self.refresh_failed.insert(id, time);
             }
-            Event::Ip(_) | Event::Media(_) | Event::Sites(_) => {
+            Event::Ip(_) | Event::Media(_) | Event::Sites(_) | Event::Ai(_) => {
                 self.diagnostics.stage(event);
             }
             Event::Interfaces(rows) => {
@@ -874,13 +896,16 @@ impl JetClash {
                     self.notify(t("Subscriptions refreshed").into(), false, cx);
                 }
                 let probe = self.probes.remove(&ticket);
-                if let Some(Probe::Via(path, test)) = &probe {
-                    self.diagnostics.finish(
+                if let Some(Probe::Via(path, test)) = &probe
+                    && self.diagnostics.finish(
                         ticket,
                         *path,
                         test,
                         outcome.as_ref().err().map(String::as_str),
-                    );
+                    )
+                    && self.diagnostics.save(&self.root).is_err()
+                {
+                    self.notify(t("Could not save test results.").into(), true, cx);
                 }
                 let visible = self.pending.remove(&ticket) | probe.is_some() | refreshed.is_some();
                 if self.finish_app_install(ticket, outcome.is_ok(), w, cx) {

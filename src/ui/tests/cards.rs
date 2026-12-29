@@ -3,7 +3,7 @@
 use super::*;
 use jetclash::data::TestSite;
 
-pub(in crate::ui) fn compact_route(path: TestPath) -> String {
+pub(super) fn compact_route(path: TestPath) -> String {
     match path {
         TestPath::Auto(Some(port)) => {
             format!("{} · Mihomo 127.0.0.1:{port}", Choice::Auto.label())
@@ -50,7 +50,7 @@ fn site_lines(
     (first, format!("+{}", rest.len()), split)
 }
 
-pub(in crate::ui) fn preview_sites(
+fn preview_sites(
     sites: &[TestSite],
     path: TestPath,
     fits: &dyn Fn(&str) -> bool,
@@ -246,7 +246,12 @@ impl Diagnostics {
         let value = if ok > 0 {
             let sum: u128 = ok_latencies.iter().map(|&ms| u128::from(ms)).sum();
             let avg = (sum + (ok as u128 / 2)) / ok as u128;
-            format!("{ok}/{} · {} {avg} ms", sites.len(), t("Average"))
+            format!(
+                "{ok}/{} · {} {}",
+                sites.len(),
+                t("Average"),
+                ltr_token(format!("{avg} ms"))
+            )
         } else {
             format!("0/{} · {}", sites.len(), t("Failed"))
         };

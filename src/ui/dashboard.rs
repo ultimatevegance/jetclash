@@ -8,7 +8,7 @@ mod route_tests;
 mod traffic;
 
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{base::TestSupportExt, component::tooltip::Tooltip};
 use jetclash::display::{bytes, traffic};
 use std::{
     cell::{Cell, RefCell},
@@ -868,18 +868,37 @@ impl JetClash {
                 .find(|n| n.name == g.now && !n.kind.is_empty())
         {
             let (label, color) = latency(self.delay_for(g, node), p);
+            let marker = self.delay_marker(g, node);
+            let detail = self.delay_detail(
+                g,
+                node,
+                format!("{} · {label}", t("Test current proxy latency")),
+            );
             let reading = text(label, 12., color).min_w_0().truncate();
             if self.testing {
-                body = body.child(reading.max_w(px(76.)).mx(px(6.)));
+                body = body.child(
+                    row()
+                        .id("current-proxy-reading")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(detail.clone())
+                        .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .max_w(px(92.))
+                        .h(px(32.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .when_some(marker, |s, glyph| s.child(icon(glyph, 15., p.blue)))
+                        .child(reading),
+                );
             } else {
                 let target = jetclash::worker::DelayTarget::new(&self.state, g);
                 let profile = self.state.active;
                 let group = g.name.clone();
                 let proxy = node.name.clone();
-                let test = t("Test current proxy latency");
                 body = body.child(
-                    p.hit("current-proxy-delay", test)
-                        .tooltip(move |w, cx| Tooltip::new(test).build(w, cx))
+                    p.hit("current-proxy-delay", detail.clone())
+                        .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
                         .when(i18n::rtl(), |s| s.flex_row_reverse())
                         .max_w(px(92.))
                         .h(px(32.))
@@ -887,7 +906,7 @@ impl JetClash {
                         .gap(px(4.))
                         .rounded(px(p.radius.pill))
                         .hover(move |s| s.bg(p.soft))
-                        .child(icon(Icon::Bolt, 15., p.blue))
+                        .child(icon(marker.unwrap_or(Icon::Bolt), 15., p.blue))
                         .child(reading)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if !app.testing

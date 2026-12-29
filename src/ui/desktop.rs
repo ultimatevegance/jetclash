@@ -108,9 +108,23 @@ fn tray_choices<'a>(
     (choices, truncated)
 }
 
-pub(super) fn retain_route_delays(cache: &mut proxies::DelayCache, old: &[Group], new: &[Group]) {
+/// Return whether the on-disk identities need rebuilding. Ordinary history
+/// refreshes require neither hashing nor a second pass over the nodes.
+pub(super) fn retain_route_delays(
+    cache: &mut proxies::DelayCache,
+    old: &[Group],
+    new: &[Group],
+) -> bool {
+    if old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| a.now == b.now && a.same_delay_source(b))
+    {
+        return false;
+    }
     if cache.is_empty() {
-        return;
+        return true;
     }
     let mut previous: HashMap<_, _> = old.iter().map(|g| (g.name.as_str(), g)).collect();
     let mut kept = HashMap::new();
@@ -131,7 +145,7 @@ pub(super) fn retain_route_delays(cache: &mut proxies::DelayCache, old: &[Group]
     *cache = kept;
     changed.extend(previous.into_keys());
     if changed.is_empty() || cache.is_empty() {
-        return;
+        return true;
     }
 
     // Follow selected edges backwards once, even for shared or cyclic routes.
@@ -157,12 +171,14 @@ pub(super) fn retain_route_delays(cache: &mut proxies::DelayCache, old: &[Group]
         rows.retain(|name, _| !stale.contains(name.as_str()));
         !rows.is_empty()
     });
+    true
 }
 
 /// Index the existing group caches by effective probe URL without copying
 /// subscription data. The main window retains its per-group test semantics.
 struct TraySource<'a> {
     index: usize,
+    cache: &'a proxies::DelayCache,
     rows: Vec<&'a HashMap<String, proxies::Reading>>,
 }
 
@@ -179,6 +195,7 @@ impl<'a> TraySource<'a> {
                 .entry(group.latency_url(state))
                 .or_insert_with(|| Self {
                     index,
+                    cache,
                     rows: Vec::new(),
                 });
             if let Some(rows) = cache.get(group.name.as_str()) {
@@ -192,22 +209,40 @@ impl<'a> TraySource<'a> {
         self.rows
             .iter()
             .filter_map(|rows| rows.get(name))
+            .filter(|r| r.at.is_some())
             .max_by_key(|r| r.at)
     }
 
-    fn delay(&self, state: &State, group: &Group, node: &Node, nested: bool) -> Delay {
+    fn latency(
+        &self,
+        state: &State,
+        group: &Group,
+        node: &Node,
+        nested: bool,
+    ) -> Option<jetclash_desktop::TrayLatency> {
         if node.kind.is_empty() {
-            return Delay::Untested;
+            return None;
         }
-        if let Some(reading) = self.latest(&node.name) {
-            return reading.delay;
-        }
+        // URL sharing is only for live measurements. Restore an older reading
+        // strictly in its original group, never for preview freshness.
+        let reading = self
+            .latest(&node.name)
+            .or_else(|| self.cache.get(group.name.as_str())?.get(&node.name));
+        let mut delay = reading.map_or(Delay::Untested, |r| r.delay);
         // Generic controller history cannot attest to a group's current exit.
-        if nested {
-            Delay::Untested
-        } else {
-            proxies::history(state, group, node)
+        if !nested && matches!(delay, Delay::Untested | Delay::Testing) {
+            let previous = proxies::history(state, group, node);
+            if previous != Delay::Untested {
+                delay = previous;
+            }
         }
+        let mut label = tray_latency(delay)?;
+        // The native menu reserves only 48 points for the badge. Keep the
+        // full local time in the overview and node tooltips.
+        if reading.is_some_and(|r| r.at.is_none() && r.tested.is_some()) {
+            label.text.push('*');
+        }
+        Some(label)
     }
 
     fn preview(
@@ -222,7 +257,8 @@ impl<'a> TraySource<'a> {
             .filter(|node| remaining.remove(node.name.as_str()))
             .filter(|node| {
                 self.latest(&node.name)
-                    .is_none_or(|r| now.saturating_duration_since(r.at) >= Duration::from_secs(30))
+                    .and_then(|r| r.at)
+                    .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(30))
             })
             .map(|node| node.name.clone())
             .collect()
@@ -271,8 +307,8 @@ fn tray_route_change_drops_only_measurements_through_changed_descendants() {
     let child = &parent.nodes[0];
     assert_eq!(
         TraySource::collect(&cache, &state, &new)[parent.latency_url(&state)]
-            .delay(&state, parent, child, true),
-        Delay::Untested
+            .latency(&state, parent, child, true),
+        None
     );
     cache
         .get_mut("G")
@@ -281,8 +317,8 @@ fn tray_route_change_drops_only_measurements_through_changed_descendants() {
     retain_route_delays(&mut cache, &new, &new);
     assert_eq!(
         TraySource::collect(&cache, &state, &new)[parent.latency_url(&state)]
-            .delay(&state, parent, child, true),
-        Delay::Measured(42)
+            .latency(&state, parent, child, true),
+        tray_latency(Delay::Measured(42))
     );
 }
 
@@ -425,22 +461,21 @@ fn tray_preview_tests_only_stale_visible_nodes_on_the_same_endpoint() {
         ("Sibling", "Timeout", Delay::Timeout, now),
         ("Private", "Other", Delay::Measured(3), now),
     ] {
+        let mut reading = proxies::Reading::from(delay);
+        reading.at = Some(at);
         cache
             .entry(group.into())
             .or_default()
-            .insert(name.into(), proxies::Reading { delay, at });
+            .insert(name.into(), reading);
     }
     let menu = &groups[0];
     let sources = TraySource::collect(&cache, &state, &groups);
     let source = &sources[menu.latency_url(&state)];
     assert_eq!(
-        source.delay(&state, menu, &menu.nodes[0], true),
-        Delay::Measured(14)
+        source.latency(&state, menu, &menu.nodes[0], true),
+        tray_latency(Delay::Measured(14))
     );
-    assert_eq!(
-        source.delay(&state, menu, &menu.nodes[3], false),
-        Delay::Untested
-    );
+    assert_eq!(source.latency(&state, menu, &menu.nodes[3], false), None);
     let shown = ["Nested", "Timeout", "Fresh", "Other", "Hidden"].map(str::to_string);
     let hidden = HashSet::from(["Hidden"]);
     assert_eq!(source.preview(menu, &hidden, &shown, now), ["Other"]);
@@ -448,6 +483,51 @@ fn tray_preview_tests_only_stale_visible_nodes_on_the_same_endpoint() {
         source.preview(menu, &hidden, &shown, now + Duration::from_secs(30)),
         ["Nested", "Timeout", "Fresh", "Other"]
     );
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_restores_only_the_original_group_and_still_previews_its_node() {
+    let state = State::default();
+    let groups = ["Menu", "Sibling"].map(|name| Group {
+        name: name.into(),
+        nodes: vec![Node {
+            name: "Node".into(),
+            kind: "Proxy".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut cache = proxies::DelayCache::new();
+    let mut store = proxies::DelayStore::default();
+    store.bind(&state, &groups, &mut cache);
+    let observe = |delay| vec![("Menu".into(), "Node".into(), delay)];
+    store.observe(&mut cache, observe(Delay::Measured(81)), false);
+    cache.clear();
+    store.restore(&state, &groups, &mut cache);
+    let shown = ["Node".into()];
+    let group = &groups[0];
+    for delay in [Delay::Untested, Delay::Testing, Delay::Measured(12)] {
+        store.observe(&mut cache, observe(delay), true);
+        let sources = TraySource::collect(&cache, &state, &groups);
+        let source = &sources[group.latency_url(&state)];
+        let text = source
+            .latency(&state, group, &group.nodes[0], false)
+            .unwrap()
+            .text;
+        let preview = source.preview(group, &HashSet::new(), &shown, Instant::now());
+        if delay == Delay::Measured(12) {
+            assert_eq!(text, "12 ms");
+            assert!(preview.is_empty());
+        } else {
+            assert_eq!(text, "81 ms*");
+            assert_eq!(preview, shown);
+            assert_eq!(
+                source.latency(&state, &groups[1], &groups[1].nodes[0], false),
+                None
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1145,12 +1225,12 @@ impl JetClash {
             let mut values = BTreeMap::new();
             for node in choices {
                 if self.core.running
-                    && let Some(text) = tray_latency(source.delay(
+                    && let Some(text) = source.latency(
                         &self.state,
                         g,
                         node,
                         group_names.contains(node.name.as_str()),
-                    ))
+                    )
                 {
                     values.insert(node.name.clone(), text);
                 }
@@ -1327,8 +1407,13 @@ impl JetClash {
         self.logs.truncate(100);
         self.logs.shrink_to_fit();
         self.rules = Arc::default();
-        self.delays.clear();
-        self.delays.shrink_to_fit();
+        // Preserve the pending targets until the worker closes its batch.
+        if !self.testing {
+            self.delays.clear();
+            self.delays.shrink_to_fit();
+            self.delay_store
+                .restore(&self.state, &self.groups, &mut self.delays);
+        }
         self.inspect = Default::default();
         self.sync_desktop(cx);
     }

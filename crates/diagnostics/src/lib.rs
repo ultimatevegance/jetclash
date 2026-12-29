@@ -15,13 +15,14 @@ macro_rules! msgid {
 }
 
 mod address;
+pub mod ai;
 mod local;
 mod unlock;
 pub use address::{IP_PROVIDERS, IpInfo, ip};
 pub use local::{Interface, env_script, hostname, interfaces, system_info};
-pub use unlock::{media, media_one, services};
+pub use unlock::{media, media_one, media_targets, services};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Check {
     pub name: String,
     pub status: String,
@@ -134,6 +135,7 @@ impl Route<'_> {
 
 enum RequestKind {
     Address,
+    Ai,
     Lookup,
     Session,
     Site { secure: bool },
@@ -159,7 +161,7 @@ fn client(route: Route<'_>, timeout: Duration, kind: RequestKind) -> Result<Clie
                     attempt.stop()
                 }
             }),
-            RequestKind::Site { .. } => Policy::none(),
+            RequestKind::Site { .. } | RequestKind::Ai => Policy::none(),
         })
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
         .timeout(timeout);
@@ -173,11 +175,11 @@ fn client(route: Route<'_>, timeout: Duration, kind: RequestKind) -> Result<Clie
 
 fn network_error(error: reqwest::Error) -> anyhow::Error {
     if error.is_timeout() {
-        anyhow!("Request timed out")
+        anyhow!(msgid!("Request timed out"))
     } else if error.is_connect() {
-        anyhow!("Connection or TLS failed")
+        anyhow!(msgid!("Connection or TLS failed"))
     } else {
-        anyhow!("HTTP request failed")
+        anyhow!(msgid!("HTTP request failed"))
     }
 }
 
@@ -195,14 +197,17 @@ async fn fetch(request: RequestBuilder, limit: usize) -> Result<Page> {
     // Count decoded bytes even when compressed or missing Content-Length.
     if status == 200 || matches!(status, 400 | 401 | 403) {
         while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-            ensure!(chunk.len() <= limit - bytes.len(), "Response too large");
+            ensure!(
+                chunk.len() <= limit - bytes.len(),
+                msgid!("Response too large")
+            );
             bytes.extend_from_slice(&chunk);
         }
     }
     Ok(Page {
         status,
         path,
-        body: String::from_utf8(bytes).map_err(|_| anyhow!("Invalid response encoding"))?,
+        body: String::from_utf8(bytes).map_err(|_| anyhow!(msgid!("Invalid response encoding")))?,
     })
 }
 

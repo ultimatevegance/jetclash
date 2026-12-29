@@ -4347,6 +4347,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustix",
+ "serde",
  "serde_json",
  "sysinfo",
  "tokio",

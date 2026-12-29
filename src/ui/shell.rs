@@ -777,7 +777,7 @@ impl Render for JetClash {
             Watch::Traffic => self.traffic_page(p, area, short, w, cx),
             Watch::Rules => self.rules_page(p, area, cx),
             Watch::Logs => self.logs_page(p, area, cx),
-            Watch::Tests => self.tests_page(p, area, cx),
+            Watch::Tests => self.tests_page(p, area, short, cx),
             Watch::Settings => self.settings_page(p, area, cx),
         };
         let dialog = if self.dialog.is_some() {

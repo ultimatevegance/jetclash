@@ -11,6 +11,8 @@ exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
 starting the core or any test servers. It never clicks Install or a release URL.
 --tray-icon-only checks built-in tray icons, colors, previews and persistence offline.
+--diagnostics-only exercises offline IP and media fixtures and six local sites.
+--ai-only checks both AI services with fixed addresses and no provider traffic.
 """
 import argparse
 import base64
@@ -43,6 +45,8 @@ TRAFFIC_HOSTS = ("media.invalid", "updates.invalid", "sync.invalid", "chat.inval
 # Must match the debug-only, network-free branch of rules::fetch.
 RULE_FIXTURE = b"+.example.invalid\napi.example.invalid\n"
 IP_FIXTURE = b"https://geo.jetclash.invalid/ip-ui-fixture"
+MEDIA_FIXTURE = b"Missing offline media fixture"
+AI_FIXTURE = b"offline AI health fixture"
 THEMES = ("default", "sky", "lavender", "mint", "netflix", "uber", "brutalism", "glass", "mouve")
 PAGES = ("proxies", "profiles", "connections", "traffic", "rules", "logs", "tests", "settings", "home")
 
@@ -57,9 +61,26 @@ class Profiles(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def do_HEAD(self):
+        # Activating an imported profile runs Mihomo's automatic delay sweep.
+        # An immediate loopback reply may round down to a timeout (0 ms).
+        if self.path != "/node-delay":
+            self.send_error(404)
+            return
+        time.sleep(.035)
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
+        if self.path == "/node-delay":
+            self.do_HEAD()
+            return
         self.server.paths.append(self.path)
         if self.path.startswith("/diagnostics/"):
+            if gate := getattr(self.server, "probe_gate", None):
+                gate[0].set()
+                gate[1].wait(5)
+            time.sleep(getattr(self.server, "probe_delays", {}).get(self.path, 0))
             self.send_response(504 if self.path == self.server.failed_probe else 204)
             self.end_headers()
             return
@@ -711,8 +732,12 @@ def quick_groups(app):
         assert app.element(f"quick-sort-{i}")["selected"]
         rows = [app.element(f"quick-proxy-{n}") for n in range(2)]
         order = [r["label"] for r in sorted(rows, key=lambda r: r["bounds"]["y"])]
-        # Latency sorting uses existing readings; both nodes are untested.
-        assert order == (["DIRECT", "REJECT"] if i == 1 else ["REJECT", "DIRECT"]), order
+        # The import sweep measures DIRECT on our loopback endpoint. REJECT
+        # cannot return a successful measurement. Default order stays intact.
+        if i == 2:
+            labels = [app.element(f"quick-delay-{n}")["label"] for n in range(2)]
+            assert not re.search(r"\d+ ms", labels[0]) and re.search(r"\d+ ms", labels[1]), labels
+        assert order == (["REJECT", "DIRECT"] if i == 0 else ["DIRECT", "REJECT"]), (i, order)
         if i == 1:
             app.shot("quick-name")
     app.close_modal()
@@ -778,14 +803,196 @@ def dashboard_cards(app, server):
     assert server.count == count
 
 
-def dashboard_loopback(home, language, output, executable, server, profile):
+def diagnostics_page(app, server, paths):
+    """All external services are fixtures. Only the six loopback URLs can be contacted."""
+    offset = len(server.paths)
+    app.run("resize 1192 770")
+    app.click("tests")
+    app.wait_visible("copy-ip")
+    assert "13" in app.element("test-summary")["label"]
+    app.click("test-all")
+    assert "(4)" in app.wait_visible("test-issues")["label"]
+    media = app.element("test-summary")["label"]
+    assert re.findall(r"\d+", media)[:5] == ["5", "4", "2", "1", "1"], media
+    assert "JP" in app.element("test-detail-4")["label"]
+    app.shot("diagnostics-media")
+    app.click("test-issues")
+    assert app.element("test-issues")["selected"]
+    for index in (0, 2, 7, 9):
+        app.element(f"test-detail-{index}")
+    for index in (1, 3, 4, 5):
+        app.element(f"test-detail-{index}", False)
+    app.shot("diagnostics-media-issues")
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run("type ChatGPT")
+    app.wait_visible("clear-query")
+    app.element("test-detail-2")
+    app.element("test-detail-0", False)
+    app.element("test-detail-3", False)
+    app.click("clear-query")
+    app.click("path-choice-1")
+    app.element("test-issues", False)
+    app.element("test-detail-0", False)
+    app.element("copy-ip", False)
+    app.click("path-choice-0")
+    assert not app.wait_visible("test-issues")["selected"]
+    app.element("copy-ip")
+    app.run("resize 820 560")
+    app.shot("diagnostics-compact")
+    app.run("resize 1192 770")
+    app.click("test-tab-1")
+    assert "5/6" in app.wait_visible("test-summary")["label"]
+    assert "504" in app.element("test-detail-4")["label"]
+    app.shot("diagnostics-sites")
+    app.click("test-issues")
+    app.element("run-test-0", False)
+    app.element("run-test-4")
+    app.click("test-issues")
+    assert len(server.paths) == offset, server.paths[offset:]
+    # An outstanding individual request must leave all other row controls usable.
+    started, release = server.probe_gate = threading.Event(), threading.Event()
+    server.failed_probe = None
+    try:
+        app.click("run-test-4")
+        assert started.wait(3)
+        app.run("wait 100")
+        app.element("run-test-4", False)
+        app.element("test-running-4")
+        assert "504" in app.element("test-detail-4")["label"]
+        app.element("run-test-0")
+        app.element("test-all", False)
+    finally:
+        release.set()
+        server.probe_gate = None
+    app.wait_visible("test-all")
+    assert server.paths[offset:] == [paths[4]], server.paths[offset:]
+    assert "6/6" in app.element("test-summary")["label"]
+    app.element("test-issues", False)
+    app.click("test-tab-2")
+    app.click("test-issues")
+    assert "(5)" in app.element("test-issues")["label"]
+    app.shot("diagnostics-history-issues")
+    app.click("test-issues")
+    # Search the entire session. The previously recorded fixture must be
+    # removed from text, controls and accessibility labels when hidden.
+    app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+    app.run("type Tokyo")
+    app.wait_visible("clear-query")
+    ip_entry = "history-entry-26"  # IP, two site runs, media, one retry
+    assert "192.0.2.42" in app.wait_visible(ip_entry)["label"]
+    app.click("test-ip-visibility")
+    app.run("wait 400")
+    assert app.preferences()["hide_public_ip"]
+    for name in (ip_entry, "ip-info", "copy-ip"):
+        app.element(name, False)
+    app.click("clear-query")
+    app.click("home")
+    hidden = app.wait_visible("home-ip")["label"]
+    assert all(secret not in hidden for secret in ("192.0.2.42", "Tokyo", "64512", "🇯🇵")), hidden
+    app.click("tests")
+    app.click("test-tab-0")
+    app.shot("diagnostics-hidden")
+    assert app.element("test-summary")["label"] == media
+    assert server.paths[offset:] == [paths[4]], server.paths[offset:]
+    app.click("test-tab-1")
+    return media, [app.element(f"test-detail-{i}")["label"] for i in range(len(paths))]
+
+
+def diagnostics_restart(home, language, output, executable, server, paths, previous):
+    """Check the same data directory in fresh processes, without re-running probes on load."""
+    media, results = previous
+    saved = home / "diagnostics-v1.json"
+    data = saved.read_text()
+    assert "192.0.2.42" in data and "Example Network" in data and paths[4] not in data
+    assert len(json.loads(data)) == 20  # one IP + 13 services + six sites, no duplicate runs
+    if os.name == "posix":
+        assert saved.stat().st_mode & 0o077 == 0
+    offset = len(server.paths)
+    with Driver(home, language, output, executable) as app:
+        app.wait_visible("copy-port")
+        assert app.preferences()["hide_public_ip"]
+        hidden = app.element("home-ip")["label"]
+        assert all(s not in hidden for s in ("192.0.2.42", "64512", "Tokyo", "🇯🇵", "Example Network"))
+        assert "6/6" in app.element("home-sites")["label"]
+        app.click("tests")
+        assert app.wait_visible("test-summary")["label"] == media
+        app.element("copy-ip", False)
+        app.element("ip-info", False)
+        app.click("test-tab-2")
+        assert "20/200" in app.wait_visible("test-summary")["label"]
+        app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+        app.run("type Tokyo")
+        app.wait_visible("clear-query")
+        app.element("history-entry-19", False)
+        app.click("test-ip-visibility")
+        assert "192.0.2.42" in app.wait_visible("history-entry-19")["label"]
+        app.click("clear-query")
+        app.wait_visible("copy-ip")
+        app.click("test-tab-1")
+        assert results == [app.element(f"test-detail-{i}")["label"] for i in range(len(paths))]
+        assert len(server.paths) == offset, server.paths[offset:]
+        app.shot("diagnostics-restored")
+        started, release = server.probe_gate = threading.Event(), threading.Event()
+        server.failed_probe = paths[4]
+        try:
+            app.click("run-test-4")
+            assert started.wait(3)
+            app.wait_visible("test-running-4")
+            assert app.element("test-detail-4")["label"] == results[4]
+            assert saved.read_text() == data
+            app.shot("diagnostics-retesting")
+        finally:
+            release.set()
+            server.probe_gate = None
+        app.wait_visible("run-test-4")
+        assert "504" in app.element("test-detail-4")["label"]
+        assert app.element("test-detail-3")["label"] == results[3]
+        assert "5/6" in app.element("test-summary")["label"]
+        assert server.paths[offset:] == [paths[4]]
+        app.shot("diagnostics-updated")
+    offset = len(server.paths)
+    with Driver(home, language, output, executable) as app:
+        app.wait_visible("copy-port")
+        assert "192.0.2.42" in app.element("home-ip")["label"]
+        assert "5/6" in app.element("home-sites")["label"]
+        app.click("tests")
+        app.click("test-tab-1")
+        assert "504" in app.wait_visible("test-detail-4")["label"]
+        app.click("test-tab-2")
+        app.click("clear-tests")
+        app.click("cancel-clear-tests")
+        assert saved.is_file() and "20/200" in app.element("test-summary")["label"]
+        app.click("clear-tests")
+        app.click("confirm-clear-tests")
+        app.element("history-entry-0", False)
+        app.element("test-summary", False)
+        app.element("copy-ip", False)
+        assert not saved.exists()
+    with Driver(home, language, output, executable) as app:
+        app.wait_visible("copy-port")
+        app.click("tests")
+        assert "13" in app.wait_visible("test-summary")["label"]
+        for control in ("copy-ip", "ip-info", "test-detail-0", "test-issues"):
+            app.element(control, False)
+        app.click("test-tab-1")
+        app.element("test-detail-4", False)
+        assert not saved.exists()
+    assert len(server.paths) == offset, server.paths[offset:]
+    print("Verified last results, IP privacy, retest, replacement and clearing across four launches.")
+
+
+def dashboard_loopback(home, language, output, executable, server, profile, *, diagnostics=False):
     """Test the cards through a fresh local core. Never probe default sites or a public IP."""
     with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
         if image.find(IP_FIXTURE) < 0:
             raise RuntimeError("Dashboard IP checks require the offline IP lookup fixture")
+        if diagnostics and image.find(MEDIA_FIXTURE) < 0:
+            raise RuntimeError("Diagnostics require a debug driver with an offline media fixture")
     home.mkdir(mode=0o700)
     names = ("Apple", "Baidu", "Cloudflare", "GitHub", "Google", "YouTube")
     paths = [f"/diagnostics/{i}" for i in range(len(names))]
+    if diagnostics:
+        server.probe_delays = dict(zip(paths, (.030, .160, .054, .087, .005, .240)))
     sites = [dict(id=f"s{i}", name=name, url=f"http://{LOCAL}:{server.server_port}{paths[i]}")
              for i, name in enumerate(names)]
     with socket.socket() as listener:
@@ -858,6 +1065,10 @@ def dashboard_loopback(home, language, output, executable, server, profile):
                 app.run("wait 250")
             else:
                 app.shot("dashboard-sites-failure-narrow")
+        if diagnostics:
+            previous = diagnostics_page(app, server, paths)
+    if diagnostics:
+        diagnostics_restart(home, language, output, executable, server, paths, previous)
 
 
 def cancel_settings(app):
@@ -1493,12 +1704,12 @@ def preview_progress(app, previous=0):
 
 
 def preview_transfer(app, tr, check_action):
-    assert app.element("about-app")["label"].endswith("v1.0.4")
+    assert app.element("about-app")["label"].endswith("v1.0.5")
     app.click("about-app")
     app.wait_visible("check-version")
     app.click("check-version")
     app.wait_visible("download-app")
-    offer = tr("Update available") + " v1.0.5"
+    offer = tr("Update available") + " v1.0.6"
     assert app.element("app-update-status")["label"] == offer
     app.save()
     app.element("app-update-status", False)
@@ -1524,7 +1735,7 @@ def preview_transfer(app, tr, check_action):
     started = preview_progress(app)
     app.click("background-app")
     notice = app.wait_visible("show-app-download")
-    assert notice["label"] == "JetClash v1.0.5 · " + tr("Downloading…")
+    assert notice["label"] == "JetClash v1.0.6 · " + tr("Downloading…")
     app.element("background-app", False)
     app.element("cancel-app")
     background = preview_progress(app, started)
@@ -1565,7 +1776,7 @@ def preview_transfer(app, tr, check_action):
 
 
 def app_update_only(language):
-    output = ROOT / "target/release-review/v1.0.4/ui" / language
+    output = ROOT / "target/release-review/v1.0.5/ui" / language
     output.mkdir(parents=True, exist_ok=True)
     print(f"Offline update screenshots: {output.relative_to(ROOT)}", flush=True)
     translations = {}
@@ -1679,6 +1890,166 @@ def tray_icon_only(language, output):
     print(f"Offline tray icon checks passed. Screenshots: {output.relative_to(ROOT)}")
 
 
+def ai_lifecycle(home, language, output, executable, server):
+    """Exercise the driven window and persisted AI results without public requests."""
+    with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        if image.find(AI_FIXTURE) < 0:
+            raise RuntimeError("--ai-only requires the debug ui-driver with offline AI checks")
+    with socket.socket() as listener:
+        listener.bind((LOCAL, 0))
+        port = listener.getsockname()[1]
+    profile = dict(id=str(uuid.uuid4()), name="Fixture Network", source=None, updated=0,
+                   yaml=server.profile.decode(), selected={"Route": "DIRECT"})
+    prefs = dict(start_core=True, auto_restart=False, auto_check_update=False,
+                 check_app_on_launch=False, hotkeys_enabled=False, backup_on_change=False,
+                 auto_delay_minutes=0, test_url=f"http://{LOCAL}:{server.server_port}/unused",
+                 test_sites=[], home_ip=True, home_sites=False, hide_public_ip=False)
+    seed = dict(format=1, profiles=[profile], active=profile["id"], preferences=prefs,
+                network=dict(mixed_port=port, allow_lan=False, tun=False, dns_enabled=False))
+    (home / "state.json").write_text(json.dumps(seed))
+    saved = home / "diagnostics-v1.json"
+    private = ("192.0.2.", "Tokyo", "🇯🇵", "JP", "SG", "64512", "Example Network")
+
+    def open_page(app):
+        app.wait_visible("copy-port")
+        app.click("tests")
+        app.click("test-tab-3")
+        app.wait_visible("ai-all")
+
+    def reading(key):
+        return app.wait_visible(f"ai-result-{key}")["label"]
+
+    def search(query):
+        app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+        app.run(f"type {query}")
+        app.wait_visible("clear-query")
+        app.run("wait 200")
+
+    def check_hidden():
+        assert "28/100" in reading("reputation")
+        for key in ("reputation", "dual-stack", "claude-region", "chatgpt-region"):
+            value = reading(key)
+            assert not any(secret in value for secret in private), value
+
+    with Driver(home, language, output, executable) as app:
+        open_page(app)
+        app.element("ai-copy", False)
+        assert not saved.exists()
+        app.shot("ai-initial")
+        app.click("ai-all")
+        app.wait_visible("ai-copy")
+        baseline = reading("reputation")
+        assert all(s in baseline for s in ("28/100", "192.0.2.42", "Tokyo", "AS64512", "VPN", "Tor")), baseline
+        assert "IPv4 JP" in reading("dual-stack") and "IPv6 SG" in reading("dual-stack")
+        assert "HTTP 403" in reading("chatgpt-web") and "HTTP 200" in reading("claude-web")
+        for slug in ("chatgpt", "claude"):
+            assert "401" in reading(f"{slug}-api") and "302" in reading(f"{slug}-login")
+            assert "192.0.2.42" in reading(f"{slug}-region")
+        app.shot("ai-health")
+        app.click("ai-result-chatgpt-web")
+        app.shot("ai-http-detail")
+        app.close_modal()
+        app.click("ai-about")
+        app.shot("ai-profile-detail")
+        app.close_modal()
+        search("HTTP 403")
+        assert "HTTP 403" in reading("chatgpt-web")
+        app.element("ai-result-claude-web", False)
+        app.element("ai-result-reputation", False)
+        app.shot("ai-search")
+        app.click("clear-query")
+        search("api.anthropic.com")
+        app.wait_visible("ai-result-claude-api")
+        app.element("ai-result-chatgpt-api", False)
+        app.click("clear-query")
+        app.click("ai-copy")
+        report = app.wait_visible("driver-clipboard")["label"]
+        assert all(s in report for s in ("28/100", "Claude", "ChatGPT", "HTTP 401", "HTTP 403", "173 ms"))
+        assert not any(s in report for s in (*private, LOCAL, "Fixture Network", "DIRECT", "127.0.0.1:")), report
+        app.dismiss()
+        app.click("ai-run-chatgpt-web")
+        app.wait_visible("ai-busy-chatgpt-web")
+        assert "403" in reading("chatgpt-web")
+        app.element("ai-all", False)
+        app.element("ai-service-ChatGPT", False)
+        app.element("ai-service-Claude")
+        app.shot("ai-retest", 100)
+        app.wait_visible("ai-run-chatgpt-web")
+        updated = reading("chatgpt-web")
+        assert "HTTP 200" in updated and "HTTP 403" not in updated and baseline == reading("reputation")
+        app.click("path-choice-1")
+        app.element("ai-copy", False)
+        app.click("ai-service-ChatGPT")
+        app.wait_visible("ai-copy")
+        assert "403" in reading("chatgpt-web")
+        assert "HTTP 200" not in reading("claude-web") and "28/100" not in reading("reputation")
+        app.click("path-choice-0")
+        assert reading("chatgpt-web") == updated
+        app.click("test-ip-visibility")
+        app.run("wait 400")
+        assert app.preferences()["hide_public_ip"]
+        check_hidden()
+        app.shot("ai-hidden")
+        search("Tokyo")
+        app.element("ai-result-reputation", False)
+        app.click("clear-query")
+    snapshot = saved.read_bytes()
+    assert len(json.loads(snapshot)) == 21 and b"192.0.2.42" in snapshot
+    if os.name == "posix":
+        assert saved.stat().st_mode & 0o077 == 0
+    with Driver(home, language, output, executable) as app:
+        open_page(app)
+        check_hidden()
+        assert reading("chatgpt-web") == updated and saved.read_bytes() == snapshot
+        app.click("test-ip-visibility")
+        assert reading("reputation") == baseline
+        search("Tokyo")
+        assert reading("reputation") == baseline
+        app.click("clear-query")
+        app.click("ai-run-reputation")
+        app.wait_visible("ai-busy-reputation")
+        assert reading("reputation") == baseline
+        app.wait_visible("ai-run-reputation")
+        assert "0/100" in reading("reputation") and reading("chatgpt-web") == updated
+        app.click("ai-run-dual-stack")
+        app.wait_visible("ai-busy-dual-stack")
+        app.wait_visible("ai-run-dual-stack")
+        assert "IPv6 JP" in reading("dual-stack")
+        app.shot("ai-updated")
+        app.run("resize 820 560")
+        app.shot("ai-narrow")
+    with Driver(home, language, output, executable) as app:
+        open_page(app)
+        assert "0/100" in reading("reputation") and "IPv6 JP" in reading("dual-stack")
+        assert reading("chatgpt-web") == updated
+        app.click("test-tab-2")
+        assert "21/200" in app.wait_visible("test-summary")["label"]
+        for index in range(6):
+            line = app.wait_visible(f"history-entry-{index}")["label"]
+            assert len(line.splitlines()) == 1, line
+        assert "IPv6 JP" in app.element("history-entry-0")["label"]
+        assert "192.0.2.42" in app.element("history-entry-1")["label"]
+        app.shot("ai-history")
+        app.click("history-entry-1")
+        app.shot("ai-history-detail")
+        app.close_modal()
+        app.run("resize 820 560")
+        app.shot("ai-history-narrow")
+        app.run("resize 1192 770")
+        app.run("wait 300")
+        app.click("clear-tests")
+        app.click("confirm-clear-tests")
+        app.click("test-tab-3")
+        app.element("ai-copy", False)
+        assert not saved.exists()
+    with Driver(home, language, output, executable) as app:
+        open_page(app)
+        app.element("ai-copy", False)
+        assert "192.0.2." not in reading("reputation") and not saved.exists()
+    assert not server.paths, server.paths
+    print("Verified 15 AI checks, service scope, private report, rechecks, relaunches and clearing.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lang", choices="zh-CN en zh-TW ja ko de es ru id tr ar fa tt".split(), default="zh-CN")
@@ -1692,6 +2063,10 @@ def main():
                         help="Only exercise offline app updates and IP visibility across two launches")
     modes.add_argument("--traffic-only", action="store_true",
                        help="Only test the traffic page against named loopback destinations")
+    modes.add_argument("--diagnostics-only", action="store_true",
+                       help="Check route isolation, IP privacy, results, filters and a local site retry")
+    modes.add_argument("--ai-only", action="store_true",
+                       help="Check offline AI diagnostics, privacy and persistence across four launches")
     modes.add_argument("--forwarding-only", action="store_true",
                         help="Only test two loopback forwards, core stop/start and app relaunch")
     parser.add_argument("--extended", action="store_true",
@@ -1744,6 +2119,21 @@ def main():
             with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
                 if image.find(RULE_FIXTURE) < 0 or image.find(IP_FIXTURE) < 0:
                     parser.error("--extended requires a debug ui-driver build with the offline rule and IP fixtures")
+        if args.ai_only:
+            ai_lifecycle(home, args.lang, output, executable, server)
+            finish_screenshots(output)
+            return
+        if args.diagnostics_only:
+            starter = dict(id=str(uuid.uuid4()), name="Local · DIRECT", source=None,
+                           updated=0, yaml=server.profile.decode())
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                dashboard_loopback(Path(temp) / "cards", args.lang, output, executable, server,
+                                   starter, diagnostics=True)
+            finally:
+                server.shutdown()
+            finish_screenshots(output)
+            return
         if args.traffic_only:
             threading.Thread(target=sink.serve_forever, daemon=True).start()
             try:
@@ -1766,7 +2156,8 @@ def main():
                                updated=0, yaml=(ROOT / "assets/local.yaml").read_text())
                 seed = dict(format=1, profiles=[starter], active=starter["id"],
                             network=dict(mixed_port=occupied.getsockname()[1], allow_lan=False, tun=False),
-                            preferences=dict(design_theme="mouve", accent="8451C9"))
+                            preferences=dict(design_theme="mouve", accent="8451C9",
+                                             test_url=f"http://{LOCAL}:{server.server_port}/node-delay"))
                 (home / "state.json").write_text(json.dumps(seed))
                 with Driver(home, args.lang, output, executable) as app:
                     app.wait_visible("dismiss")
