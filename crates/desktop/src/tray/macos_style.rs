@@ -19,6 +19,10 @@ type Object = *const c_void;
 // All arguments are borrowed for the duration of a main-thread call.
 // AppKit retains the attributed title; only the clock copies a string.
 unsafe extern "C" {
+    fn jc_menu_watch(menu: Object);
+    fn jc_menu_watch_group(root: Object, menu: Object, identifier: usize);
+    fn jc_menu_tracking(root: Object) -> bool;
+    fn jc_menu_take_preview(root: Object) -> usize;
     fn jc_menu_header(item: Object, status: Object, running: bool, warning: bool, elapsed: f64);
     fn jc_menu_pair(item: Object, name: Object, value: Object, heading: bool);
     fn jc_menu_group(item: Object, name: Object, selection: Object, reading: Object);
@@ -26,6 +30,77 @@ unsafe extern "C" {
     fn jc_menu_switch(item: Object, name: Object, status: Object, checked: bool);
     fn jc_menu_test(item: Object, name: Object);
     fn jc_menu_note(item: Object, text: Object, footer: bool);
+}
+
+/// Keep native objects beside the routes of the menu they belong to. A queued
+/// rebuild must not receive previews or replace a menu during AppKit tracking.
+#[derive(Default)]
+pub(super) struct Tracking {
+    root: Option<Retained<NSMenu>>,
+    groups: Vec<(String, Retained<NSMenuItem>)>,
+}
+
+impl Tracking {
+    pub(super) fn attach(&mut self, root: *mut c_void) {
+        // SAFETY: the caller owns the main-thread muda Menu containing this
+        // NSMenu. Retaining it keeps the observer alive until we swap routes.
+        self.root = unsafe { Retained::retain(root.cast::<NSMenu>()) };
+        if let Some(menu) = self.root.as_deref() {
+            // SAFETY: the AppKit menu is live and confined to the main thread.
+            unsafe { jc_menu_watch(native(menu)) }
+        }
+    }
+
+    pub(super) fn group(&mut self, item: Retained<NSMenuItem>, children: &[Row]) {
+        let Some(name) = layout::group_name(children) else {
+            return;
+        };
+        if matches!(
+            children.first(),
+            Some(Row::Item(_, Action::TestGroup(..), ..))
+        ) && let (Some(root), Some(menu)) = (self.root.as_deref(), item.submenu())
+        {
+            // SAFETY: both menus are retained during installation. Only an
+            // opaque one-based index crosses the FFI boundary, never a Rust ref.
+            unsafe { jc_menu_watch_group(native(root), native(&*menu), self.groups.len() + 1) }
+        }
+        self.groups.push((name.to_owned(), item));
+    }
+
+    pub(super) fn active(&self) -> bool {
+        // SAFETY: root retains the menu holding this observer.
+        self.root
+            .as_deref()
+            .is_some_and(|root| unsafe { jc_menu_tracking(native(root)) })
+    }
+
+    pub(super) fn preview(&self, state: &State) -> Option<Action> {
+        if state.test_busy {
+            return None;
+        }
+        let root = self.root.as_deref()?;
+        // SAFETY: only the observer for this retained menu supplies indices.
+        let id = unsafe { jc_menu_take_preview(native(root)) };
+        let (group, _) = self.groups.get(id.checked_sub(1)?)?;
+        Some(Action::PreviewGroup(group.clone(), state.test_generation))
+    }
+
+    pub(super) fn refresh(&self, old: &State, state: &State) {
+        for (group, item) in &self.groups {
+            let before = layout::group_branch(old, group);
+            let after = layout::group_branch(state, group);
+            if before == after {
+                continue;
+            }
+            style_heading(item, after);
+            if let Some(menu) = item.submenu()
+                && menu.numberOfItems() > 0
+                && let Some(note) = menu.itemAtIndex(0)
+            {
+                layout::group_path(state, group).apply(&note);
+            }
+        }
+    }
 }
 
 fn native<T>(obj: &T) -> Object {
@@ -121,12 +196,18 @@ pub(super) fn style_command(item: &NSMenuItem, state: &State, action: &Action, t
 }
 
 pub(super) fn style_branch(item: &NSMenuItem, state: &State, children: &[Row]) {
-    match layout::branch(state, children) {
-        Some(Branch::Group {
+    if let Some(branch) = layout::branch(state, children) {
+        style_heading(item, branch);
+    }
+}
+
+fn style_heading(item: &NSMenuItem, branch: Branch<'_>) {
+    match branch {
+        Branch::Group {
             name,
             path,
             reading,
-        }) => unsafe {
+        } => unsafe {
             jc_menu_group(
                 native(item),
                 native(&*string(&name)),
@@ -134,7 +215,7 @@ pub(super) fn style_branch(item: &NSMenuItem, state: &State, children: &[Row]) {
                 native(&*string(reading)),
             );
         },
-        Some(Branch::Pair(title, value)) => unsafe {
+        Branch::Pair(title, value) => unsafe {
             jc_menu_pair(
                 native(item),
                 native(&*string(title)),
@@ -142,7 +223,6 @@ pub(super) fn style_branch(item: &NSMenuItem, state: &State, children: &[Row]) {
                 false,
             )
         },
-        None => (),
     }
 }
 

@@ -103,12 +103,17 @@ def local_signatures(cmd, source, root):
 
 
 def tun_native():
-    """Exercise package-only native code without installing or authorizing anything."""
+    """Exercise native helpers and menus without installing or authorizing anything."""
     source = ROOT / "crates/tun/native"
     with tempfile.TemporaryDirectory() as tmp:
         if sys.platform == "darwin":
             binary = Path(tmp) / "tun-tests"
             cmd = ["xcrun", "clang", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-fblocks"]
+            menu_tests = Path(tmp) / "menu-tests"
+            subprocess.run([*cmd, "-mmacosx-version-min=11.0", "menu-tests.m",
+                            "-framework", "AppKit", "-o", menu_tests],
+                           cwd=ROOT / "crates/desktop/native/macos", check=True)
+            subprocess.run([menu_tests], check=True, timeout=15)
             subprocess.run([*cmd, "-mmacosx-version-min=13.0", "-fsyntax-only",
                             ROOT / "packaging/window-observer.m"], check=True)
             subprocess.run([*cmd, "-mmacosx-version-min=13.0", "-fsyntax-only", "daemon.m"],

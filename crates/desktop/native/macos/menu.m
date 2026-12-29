@@ -72,8 +72,8 @@ void jc_menu_group(NSMenuItem *item, NSString *name, NSString *selection, NSStri
     CGFloat available = end - MIN(104, label.size.width) - 10;
     item.attributedTitle = columns(columns(label, fit(path, available), end), ms, mainWidth);
     item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %@", name, selection, reading];
-    if (item.attributedTitle.length < name.length + selection.length + reading.length + 2)
-        item.toolTip = item.accessibilityLabel;
+    item.toolTip = item.attributedTitle.length < name.length + selection.length + reading.length + 2
+        ? item.accessibilityLabel : nil;
 }
 
 void jc_menu_note(NSMenuItem *item, NSString *value, bool footer) {
@@ -92,7 +92,7 @@ void jc_menu_note(NSMenuItem *item, NSString *value, bool footer) {
     }
     item.attributedTitle = line;
     item.accessibilityLabel = value;
-    if (line != full && line.length <= full.length) item.toolTip = value;
+    item.toolTip = line != full && line.length <= full.length ? value : nil;
 }
 
 void jc_menu_test(NSMenuItem *item, NSString *name) {
@@ -114,73 +114,170 @@ void jc_menu_test(NSMenuItem *item, NSString *name) {
     }
 }
 
-// In a tracking menu the switch cannot take keyboard focus. Send its VoiceOver
-// action through the same target as a click without optimistic state changes.
-@interface JCMenuSwitch : NSSwitch
+// Only the root posts tracking notifications. Submenus report actual opens
+// through their delegate. No callback enters the GPUI view or changes AppKit's
+// item hierarchy while the menu is being opened.
+@interface JCMenuTracking : NSObject
+@property(nonatomic) BOOL active;
+@property(nonatomic) NSUInteger pending;
+@property(nonatomic) NSTimeInterval opened;
 @end
 
-@implementation JCMenuSwitch
-- (BOOL)accessibilityPerformPress {
-    return self.enabled && self.target && [self sendAction:self.action to:self.target];
+@implementation JCMenuTracking
+- (void)begin:(NSNotification *)notification {
+    self.active = YES;
+    self.pending = 0;
+}
+- (void)end:(NSNotification *)notification {
+    self.active = NO;
+    self.pending = 0;
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 @end
 
-// NSMenu provides the background and tracking. Give the switch the full row
-// width so its track can align with the submenu chevrons.
-@interface JCMenuSwitchRow : NSView
+@interface JCGroupMenu : NSObject <NSMenuDelegate>
+@property(nonatomic, weak) JCMenuTracking *tracking;
+@property(nonatomic) NSUInteger identifier;
+@end
+
+@implementation JCGroupMenu
+- (void)menuWillOpen:(NSMenu *)menu {
+    self.tracking.opened = NSProcessInfo.processInfo.systemUptime;
+    self.tracking.pending = self.identifier;
+}
+- (void)menuDidClose:(NSMenu *)menu {
+    if (self.tracking.pending == self.identifier) self.tracking.pending = 0;
+}
+@end
+
+static char trackingKey, groupKey;
+void jc_menu_watch(NSMenu *root) {
+    JCMenuTracking *tracking = [JCMenuTracking new];
+    objc_setAssociatedObject(root, &trackingKey, tracking, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:tracking selector:@selector(begin:) name:NSMenuDidBeginTrackingNotification object:root];
+    [center addObserver:tracking selector:@selector(end:) name:NSMenuDidEndTrackingNotification object:root];
+}
+
+void jc_menu_watch_group(NSMenu *root, NSMenu *menu, NSUInteger identifier) {
+    // This is a proxy submenu only. The root retains its original delegate.
+    JCGroupMenu *observer = [JCGroupMenu new];
+    observer.tracking = objc_getAssociatedObject(root, &trackingKey);
+    observer.identifier = identifier;
+    objc_setAssociatedObject(menu, &groupKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    menu.delegate = observer;
+}
+
+bool jc_menu_tracking(NSMenu *root) {
+    JCMenuTracking *tracking = objc_getAssociatedObject(root, &trackingKey);
+    return tracking.active;
+}
+
+NSUInteger jc_menu_take_preview(NSMenu *root) {
+    JCMenuTracking *tracking = objc_getAssociatedObject(root, &trackingKey);
+    // Ignore brief flyovers. A close cancels the request, including while
+    // another measurement is still in flight.
+    if (!tracking.active || !tracking.pending ||
+        NSProcessInfo.processInfo.systemUptime - tracking.opened < 0.12) return 0;
+    NSUInteger pending = tracking.pending;
+    tracking.pending = 0;
+    return pending;
+}
+
+// One tracking view owns the label, switch and accessibility action. A
+// native NSSwitch paints its own inactive/selected layers over a custom
+// background, which can make the thumb and track indistinguishable.
+@interface JCMenuSwitchRow : NSView <NSAccessibilitySwitch>
 @property(nonatomic, weak) NSMenuItem *item;
-@property(nonatomic, strong) NSSwitch *toggle;
-@property(nonatomic) NSControlStateValue confirmed;
+@property(nonatomic) BOOL confirmed;
 @property(nonatomic, copy) NSString *status;
+@property(nonatomic, strong) NSTrackingArea *hoverArea;
+@property(nonatomic) BOOL hovered;
 @end
 
 @implementation JCMenuSwitchRow
-- (void)layout {
-    [super layout];
-    NSRect alignment = [self.toggle alignmentRectForFrame:self.toggle.frame];
-    // A small NSSwitch includes horizontal padding around the track.
-    alignment.origin.x = NSMaxX(self.bounds) - 15.5 - alignment.size.width;
-    alignment.origin.y = NSMidY(self.bounds) - alignment.size.height / 2;
-    self.toggle.frame = [self.toggle frameForAlignmentRect:alignment];
+- (NSString *)accessibilityLabel { return self.item.title; }
+- (NSString *)accessibilityValue { return self.status; }
+- (BOOL)isAccessibilityEnabled { return self.item.enabled; }
+- (BOOL)accessibilityPerformPress { return [self activate]; }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
+    self.hoverArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+                NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil];
+    [self addTrackingArea:self.hoverArea];
+}
+- (void)setHovered:(BOOL)value {
+    if (_hovered == value) return;
+    _hovered = value;
+    self.needsDisplay = YES;
+}
+- (void)mouseEntered:(NSEvent *)event { self.hovered = YES; }
+- (void)mouseMoved:(NSEvent *)event { self.hovered = YES; }
+- (void)mouseExited:(NSEvent *)event { self.hovered = NO; }
+- (void)trackingEnded:(NSNotification *)notification { self.hovered = NO; }
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    self.hovered = NO;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center removeObserver:self name:NSMenuDidEndTrackingNotification object:nil];
+    if (self.window && self.item.menu) {
+        [center addObserver:self selector:@selector(trackingEnded:)
+            name:NSMenuDidEndTrackingNotification object:self.item.menu];
+    }
+}
+- (NSRect)trackRect {
+    return NSMakeRect(NSMaxX(self.bounds) - 42, round(NSMidY(self.bounds) - 7.5), 26, 15);
 }
 - (void)drawRect:(NSRect)dirty {
     NSMenuItem *item = self.item;
     if (!item) return;
     NSRect area = self.bounds;
-    BOOL selected = item.highlighted && item.enabled;
+    NSMenuItem *highlight = item.menu.highlightedItem;
+    BOOL selected = item.enabled && (item.highlighted || (self.hovered && !highlight));
     if (selected) {
-        NSMenuItemCell *cell = [[NSMenuItemCell alloc] initTextCell:@""];
-        cell.menuItem = item;
-        cell.bordered = YES;
-        cell.highlighted = YES;
-        [cell drawBorderAndBackgroundWithFrame:NSInsetRect(area, 5, 0) inView:self];
+        [NSColor.controlAccentColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(area, 5, 1) xRadius:5 yRadius:5] fill];
     }
     NSColor *ink = selected ? NSColor.selectedMenuItemTextColor : NSColor.labelColor;
     if (!item.enabled) ink = NSColor.disabledControlTextColor;
-    // A menu can belong to a background app. AppKit then uses neutral tracks
-    // for both states. Keep the native switch and provide a readable value.
     NSColor *valueColor = selected || !item.enabled ? ink :
-        self.confirmed == NSControlStateValueOn ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
+        self.confirmed ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
     NSAttributedString *status = fit(text(self.status, [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], valueColor), 105);
-    CGFloat x = NSMinX(self.toggle.frame) - 6 - status.size.width;
+    NSRect track = self.trackRect;
+    CGFloat x = NSMinX(track) - 9 - status.size.width;
     [status drawAtPoint:NSMakePoint(x, round(NSMidY(area) - status.size.height / 2))];
     NSAttributedString *label = fit(text(item.title, [NSFont menuFontOfSize:0], ink), x - 28);
     [label drawAtPoint:NSMakePoint(18, round(NSMidY(area) - label.size.height / 2))];
+
+    NSColor *fill = self.confirmed ? NSColor.systemGreenColor : NSColor.systemGrayColor;
+    [[fill colorWithAlphaComponent:item.enabled ? 1 : .3] setFill];
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:track xRadius:7.5 yRadius:7.5];
+    [pill fill];
+    [[NSColor.whiteColor colorWithAlphaComponent:selected ? .58 : .22] setStroke];
+    pill.lineWidth = .5;
+    [pill stroke];
+    NSRect thumb = NSMakeRect(NSMinX(track) + (self.confirmed ? 12 : 1), NSMinY(track) + 1, 13, 13);
+    [[NSColor.whiteColor colorWithAlphaComponent:item.enabled ? 1 : .65] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:thumb] fill];
 }
-- (void)activate:(NSSwitch *)sender {
-    // Restore the last host-confirmed value until the action actually succeeds.
-    sender.state = self.confirmed;
+- (BOOL)activate {
+    // Only the host can confirm a changed value.
     NSMenuItem *item = self.item;
     NSMenu *menu = item.menu;
-    if (!menu || !item.enabled) return;
+    if (!menu || !item.enabled) return NO;
     NSInteger index = [menu indexOfItem:item];
-    if (index < 0) return;
+    if (index < 0) return NO;
     [menu performActionForItemAtIndex:index];
     [menu cancelTracking];
+    return YES;
 }
 - (void)mouseUp:(NSEvent *)event {
     if (NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds))
-        [self activate:self.toggle];
+        [self activate];
 }
 - (BOOL)acceptsFirstResponder {
     return self.item.enabled;
@@ -190,7 +287,7 @@ void jc_menu_test(NSMenuItem *item, NSString *name) {
     NSEventModifierFlags shortcuts = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
     BOOL activate = [key isEqualToString:@"\r"] || [key isEqualToString:@" "] || [key isEqualToString:@"\x03"];
     if (self.item.highlighted && activate && !(event.modifierFlags & shortcuts)) {
-        if (!event.isARepeat) [self activate:self.toggle];
+        if (!event.isARepeat) [self activate];
         return;
     }
     [super keyDown:event];
@@ -207,19 +304,15 @@ void jc_menu_switch(NSMenuItem *item, NSString *name, NSString *status, bool che
         row = [[JCMenuSwitchRow alloc] initWithFrame:NSMakeRect(0, 0, mainWidth, 24)];
         row.item = item;
         row.autoresizingMask = NSViewWidthSizable;
-        row.toggle = [JCMenuSwitch new];
-        row.toggle.controlSize = NSControlSizeSmall;
-        [row.toggle sizeToFit];
-        row.toggle.accessibilityLabel = name;
-        row.toggle.target = row;
-        row.toggle.action = @selector(activate:);
-        [row addSubview:row.toggle];
+        row.accessibilityElement = YES;
+        row.accessibilityRole = NSAccessibilityCheckBoxRole;
+        row.accessibilitySubrole = NSAccessibilitySwitchSubrole;
         item.view = row;
     }
+    BOOL changed = row.status && row.confirmed != checked;
     row.status = status;
-    row.confirmed = checked ? NSControlStateValueOn : NSControlStateValueOff;
-    row.toggle.enabled = item.enabled;
-    row.toggle.state = row.confirmed;
+    row.confirmed = checked;
+    if (changed) NSAccessibilityPostNotification(row, NSAccessibilityValueChangedNotification);
     row.needsDisplay = YES;
 }
 

@@ -141,22 +141,74 @@ pub(super) fn retain_route_delays(cache: &mut proxies::DelayCache, old: &[Group]
     });
 }
 
-fn tray_delay(
-    cache: &proxies::DelayCache,
-    state: &State,
-    group: &Group,
-    node: &Node,
-    nested: bool,
-) -> Delay {
-    // Generic controller history has no indication of which exit was tested.
-    if nested
-        && !cache
-            .get(group.name.as_str())
-            .is_some_and(|rows| rows.contains_key(&node.name))
-    {
-        return Delay::Untested;
+/// Index the existing group caches by effective probe URL without copying
+/// subscription data. The main window retains its per-group test semantics.
+struct TraySource<'a> {
+    index: usize,
+    rows: Vec<&'a HashMap<String, proxies::Reading>>,
+}
+
+impl<'a> TraySource<'a> {
+    fn collect(
+        cache: &'a proxies::DelayCache,
+        state: &'a State,
+        groups: &'a [Group],
+    ) -> HashMap<&'a str, Self> {
+        let mut sources = HashMap::new();
+        for group in groups {
+            let index = sources.len();
+            let source = sources
+                .entry(group.latency_url(state))
+                .or_insert_with(|| Self {
+                    index,
+                    rows: Vec::new(),
+                });
+            if let Some(rows) = cache.get(group.name.as_str()) {
+                source.rows.push(rows);
+            }
+        }
+        sources
     }
-    proxies::lookup_delay(cache, state, group, node)
+
+    fn latest(&self, name: &str) -> Option<&proxies::Reading> {
+        self.rows
+            .iter()
+            .filter_map(|rows| rows.get(name))
+            .max_by_key(|r| r.at)
+    }
+
+    fn delay(&self, state: &State, group: &Group, node: &Node, nested: bool) -> Delay {
+        if node.kind.is_empty() {
+            return Delay::Untested;
+        }
+        if let Some(reading) = self.latest(&node.name) {
+            return reading.delay;
+        }
+        // Generic controller history cannot attest to a group's current exit.
+        if nested {
+            Delay::Untested
+        } else {
+            proxies::history(state, group, node)
+        }
+    }
+
+    fn preview(
+        &self,
+        group: &Group,
+        hidden: &HashSet<&str>,
+        shown: &[String],
+        now: Instant,
+    ) -> Vec<String> {
+        let mut remaining: HashSet<_> = shown.iter().map(String::as_str).collect();
+        test_nodes(group, hidden)
+            .filter(|node| remaining.remove(node.name.as_str()))
+            .filter(|node| {
+                self.latest(&node.name)
+                    .is_none_or(|r| now.saturating_duration_since(r.at) >= Duration::from_secs(30))
+            })
+            .map(|node| node.name.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -186,7 +238,7 @@ fn tray_route_change_drops_only_measurements_through_changed_descendants() {
             cache
                 .entry(g.name.as_str().into())
                 .or_default()
-                .insert(node.name.clone(), Delay::Measured(630));
+                .insert(node.name.clone(), Delay::Measured(630).into());
         }
     }
     let mut new = old.clone();
@@ -194,22 +246,24 @@ fn tray_route_change_drops_only_measurements_through_changed_descendants() {
     retain_route_delays(&mut cache, &old, &new);
     assert!(!cache["G"].contains_key("H"));
     assert!(!cache.contains_key("Root"));
-    assert_eq!(cache["G"]["C"], Delay::Measured(630));
-    assert_eq!(cache["H"]["B"], Delay::Measured(630));
+    assert_eq!(cache["G"]["C"].delay, Delay::Measured(630));
+    assert_eq!(cache["H"]["B"].delay, Delay::Measured(630));
     let state = State::default();
     let parent = &new[1];
     let child = &parent.nodes[0];
     assert_eq!(
-        tray_delay(&cache, &state, parent, child, true),
+        TraySource::collect(&cache, &state, &new)[parent.latency_url(&state)]
+            .delay(&state, parent, child, true),
         Delay::Untested
     );
     cache
         .get_mut("G")
         .unwrap()
-        .insert("H".into(), Delay::Measured(42));
+        .insert("H".into(), Delay::Measured(42).into());
     retain_route_delays(&mut cache, &new, &new);
     assert_eq!(
-        tray_delay(&cache, &state, parent, child, true),
+        TraySource::collect(&cache, &state, &new)[parent.latency_url(&state)]
+            .delay(&state, parent, child, true),
         Delay::Measured(42)
     );
 }
@@ -276,6 +330,74 @@ fn tray_test_excludes_hidden_missing_and_url_members() {
             .map(|n| n.name.as_str())
             .collect::<Vec<_>>(),
         ["A"]
+    );
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn tray_preview_tests_only_stale_visible_nodes_on_the_same_endpoint() {
+    let state = State::default();
+    let group = |name: &str, url: Option<&str>| Group {
+        name: name.into(),
+        test_url: url.map(str::to_string),
+        nodes: [
+            "Nested",
+            "Timeout",
+            "Fresh",
+            "Other",
+            "Hidden",
+            "Other",
+            "Offscreen",
+        ]
+        .map(|name| Node {
+            name: name.into(),
+            kind: "Proxy".into(),
+            ..Default::default()
+        })
+        .to_vec(),
+        ..Default::default()
+    };
+    let groups = [
+        group("Menu", None),
+        group("Sibling", None),
+        group("Private", Some("https://different.test/")),
+    ];
+    let now = Instant::now();
+    let mut cache = proxies::DelayCache::new();
+    for (group, name, delay, at) in [
+        ("Menu", "Fresh", Delay::Measured(90), now),
+        (
+            "Menu",
+            "Nested",
+            Delay::Measured(500),
+            now - Duration::from_secs(31),
+        ),
+        ("Sibling", "Nested", Delay::Measured(14), now),
+        ("Sibling", "Timeout", Delay::Timeout, now),
+        ("Private", "Other", Delay::Measured(3), now),
+    ] {
+        cache
+            .entry(group.into())
+            .or_default()
+            .insert(name.into(), proxies::Reading { delay, at });
+    }
+    let menu = &groups[0];
+    let sources = TraySource::collect(&cache, &state, &groups);
+    let source = &sources[menu.latency_url(&state)];
+    assert_eq!(
+        source.delay(&state, menu, &menu.nodes[0], true),
+        Delay::Measured(14)
+    );
+    assert_eq!(
+        source.delay(&state, menu, &menu.nodes[3], false),
+        Delay::Untested
+    );
+    let shown = ["Nested", "Timeout", "Fresh", "Other", "Hidden"].map(str::to_string);
+    let hidden = HashSet::from(["Hidden"]);
+    assert_eq!(source.preview(menu, &hidden, &shown, now), ["Other"]);
+    assert_eq!(
+        source.preview(menu, &hidden, &shown, now + Duration::from_secs(30)),
+        ["Nested", "Timeout", "Fresh", "Other"]
     );
 }
 
@@ -515,7 +637,7 @@ fn switch_failures_are_independent_across_groups_and_profile() {
 #[derive(Default)]
 pub(super) struct Integration {
     pub(super) test_generation: u64,
-    pub(super) test_ticket: Option<u64>,
+    test_ticket: Option<TrayTest>,
     switches: Switches,
     handle: Option<Desktop>,
     state: TrayState,
@@ -527,7 +649,22 @@ pub(super) struct Integration {
     observed_hotkeys_enabled: bool,
 }
 
+struct TrayTest {
+    ticket: u64,
+    preview: bool,
+}
+
 impl Integration {
+    pub(super) fn testing(&self) -> bool {
+        self.test_ticket.is_some()
+    }
+
+    pub(super) fn finish_test(&mut self, ticket: u64) -> bool {
+        self.test_ticket
+            .take_if(|test| test.ticket == ticket)
+            .is_some_and(|test| test.preview)
+    }
+
     pub(super) fn core_changed(&mut self, old: &CoreStatus, new: &CoreStatus) {
         if new.running != old.running
             || new.instance != old.instance
@@ -584,9 +721,21 @@ fn tray_tests_reject_stale_stopped_and_duplicate_requests() {
     assert!(!tray.can_test("G", 0));
     tray.state.running = true;
     assert!(tray.can_test("G", 0));
-    tray.test_ticket = Some(1);
+    tray.test_ticket = Some(TrayTest {
+        ticket: 1,
+        preview: true,
+    });
     assert!(!tray.can_test("G", 0));
-    tray.test_ticket = None;
+    assert!(!tray.finish_test(2));
+    assert!(!tray.can_test("G", 0));
+    assert!(tray.finish_test(1));
+    assert!(tray.can_test("G", 0));
+    tray.test_ticket = Some(TrayTest {
+        ticket: 3,
+        preview: false,
+    });
+    assert!(!tray.finish_test(3));
+    assert!(tray.can_test("G", 0));
     let before = Group {
         name: "G".into(),
         ..Default::default()
@@ -716,7 +865,7 @@ impl JetClash {
         self.testing || self.desktop.test_ticket.is_some() || !self.pending.is_empty()
     }
 
-    fn sync_tray_flags(&mut self) {
+    pub(super) fn sync_tray_flags(&mut self) {
         let warning = self.desktop.switches.warning();
         let busy = self.tray_test_busy();
         let state = &mut self.desktop.state;
@@ -926,6 +1075,8 @@ impl JetClash {
         let mut testable_groups = Vec::new();
         let hidden = hidden_groups(&self.groups, p.show_hidden_groups);
         let show_groups = p.tray_shows_proxy_groups();
+        let sources = TraySource::collect(&self.delays, &self.state, &self.groups);
+        let mut group_sources = BTreeMap::new();
         let group_names: HashSet<_> = self.groups.iter().map(|g| g.name.as_str()).collect();
         let mut menu_groups = self
             .groups
@@ -941,12 +1092,12 @@ impl JetClash {
                 break;
             };
             let (choices, truncated) = tray_choices(g, &hidden, &mut remaining);
+            let source = &sources[g.latency_url(&self.state)];
             let mut nodes = Vec::with_capacity(choices.len());
             let mut values = BTreeMap::new();
             for node in choices {
                 if self.core.running
-                    && let Some(text) = tray_latency(tray_delay(
-                        &self.delays,
+                    && let Some(text) = tray_latency(source.delay(
                         &self.state,
                         g,
                         node,
@@ -960,6 +1111,7 @@ impl JetClash {
             if nodes.is_empty() {
                 continue;
             }
+            group_sources.insert(g.name.clone(), source.index);
             if self.core.running
                 && !self.core.control_unavailable
                 && test_nodes(g, &hidden).next().is_some()
@@ -1006,6 +1158,7 @@ impl JetClash {
                 .map(|p| (p.id.to_string(), profiles::display_name(p)))
                 .collect(),
             groups,
+            group_sources,
             testable_groups,
             test_generation: self.desktop.test_generation,
             test_busy: self.tray_test_busy(),
@@ -1224,7 +1377,10 @@ impl JetClash {
         }
     }
     fn desktop_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        self.desktop.tun_prompt = None;
+        let preview = matches!(action, Action::PreviewGroup(..));
+        if !preview {
+            self.desktop.tun_prompt = None;
+        }
         match action {
             Action::Quit => {
                 self.desktop.restart = Restart::Idle;
@@ -1250,10 +1406,12 @@ impl JetClash {
             }
             Action::OpenData => cx.reveal_path(&self.root),
             Action::OpenLogs => cx.reveal_path(&self.root.join("logs")),
-            Action::TestGroup(name, generation) => {
+            Action::TestGroup(name, generation) | Action::PreviewGroup(name, generation) => {
                 if !self.desktop.can_test(&name, generation)
                     || self.tray_test_busy()
                     || self.core.control_unavailable
+                    || self.app_transfer.stopping()
+                    || (preview && self.modal())
                 {
                     return;
                 }
@@ -1261,10 +1419,32 @@ impl JetClash {
                     return;
                 };
                 let hidden = hidden_groups(&self.groups, self.state.preferences.show_hidden_groups);
-                let names: Vec<_> = test_nodes(group, &hidden).map(|n| n.name.clone()).collect();
+                let names = if preview {
+                    let Some((_, _, shown)) =
+                        self.desktop.state.groups.iter().find(|g| g.0 == name)
+                    else {
+                        return;
+                    };
+                    let sources = TraySource::collect(&self.delays, &self.state, &self.groups);
+                    sources[group.latency_url(&self.state)].preview(
+                        group,
+                        &hidden,
+                        shown,
+                        Instant::now(),
+                    )
+                } else {
+                    test_nodes(group, &hidden).map(|n| n.name.clone()).collect()
+                };
                 if !names.is_empty() {
                     let target = jetclash::worker::DelayTarget::new(&self.state, group);
-                    self.desktop.test_ticket = self.dispatch(Command::Delay(target, names), cx);
+                    let command = Command::Delay(target, names);
+                    let ticket = if preview {
+                        self.client.send(command).ok()
+                    } else {
+                        self.dispatch(command, cx)
+                    };
+                    self.desktop.test_ticket = ticket.map(|ticket| TrayTest { ticket, preview });
+                    self.sync_tray_flags();
                 }
             }
             Action::MoreProxies(group) => {

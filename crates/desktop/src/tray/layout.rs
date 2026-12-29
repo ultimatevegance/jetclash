@@ -52,13 +52,14 @@ impl Note {
     }
 }
 
-fn group_name(rows: &[Row]) -> Option<&str> {
+pub(super) fn group_name(rows: &[Row]) -> Option<&str> {
     match rows.first()? {
         Row::Item(_, Action::Select(name, _) | Action::TestGroup(name, _), ..) => Some(name),
         _ => None,
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) enum Branch<'a> {
     Group {
         name: String,
@@ -68,23 +69,27 @@ pub(super) enum Branch<'a> {
     Pair(&'static str, &'a str),
 }
 
+pub(super) fn group_branch<'a>(state: &'a State, group: &str) -> Branch<'a> {
+    let selected = state
+        .groups
+        .iter()
+        .take(MAX_GROUPS)
+        .find(|g| g.0 == group)
+        .and_then(|(_, now, choices)| selection(state, group, now, choices));
+    let reading = selected
+        .as_ref()
+        .and_then(|s| s.reading)
+        .map_or("—", |l| l.text.as_str());
+    Branch::Group {
+        name: display_name(group, 48),
+        path: selected.map_or_else(|| "—".into(), |s| s.path),
+        reading,
+    }
+}
+
 pub(super) fn branch<'a>(state: &'a State, children: &'a [Row]) -> Option<Branch<'a>> {
     if let Some(group) = group_name(children) {
-        let selected = state
-            .groups
-            .iter()
-            .take(MAX_GROUPS)
-            .find(|g| g.0 == group)
-            .and_then(|(_, now, choices)| selection(state, group, now, choices));
-        let reading = selected
-            .as_ref()
-            .and_then(|s| s.reading)
-            .map_or("—", |l| l.text.as_str());
-        return Some(Branch::Group {
-            name: display_name(group, 48),
-            path: selected.map_or_else(|| "—".into(), |s| s.path),
-            reading,
-        });
+        return Some(group_branch(state, group));
     }
     let lang = language(state);
     let title = match children.first() {
@@ -153,17 +158,26 @@ pub(super) mod plain {
     }
 }
 
-fn node_menu(rows: Vec<Row>, name: &str, state: &State) -> Vec<Row> {
-    let testable = matches!(rows.first(), Some(Row::Item(_, Action::TestGroup(..), ..)));
+pub(super) fn group_path(state: &State, name: &str) -> Note {
     let mut path = display_name(name, 48);
-    if let Some(Row::Item(_, Action::Select(_, current), ..)) = rows
-        .iter()
-        .find(|row| matches!(row, Row::Item(_, Action::Select(..), Some(true), _)))
+    if let Some((_, current, choices)) = state.groups.iter().take(MAX_GROUPS).find(|g| g.0 == name)
+        && !current.is_empty()
+        && choices.contains(current)
     {
         path.push_str("  ›  ");
         path.push_str(&display_name(current, 72));
+        #[cfg(target_os = "macos")]
+        if let Some(value) = selection(state, name, current, choices).and_then(|s| s.reading) {
+            path.push_str("  ·  ");
+            path.push_str(&value.text);
+        }
     }
-    let mut result = vec![Row::Note(Note::Path(path)), Row::Separator];
+    Note::Path(path)
+}
+
+fn node_menu(rows: Vec<Row>, name: &str, state: &State) -> Vec<Row> {
+    let testable = matches!(rows.first(), Some(Row::Item(_, Action::TestGroup(..), ..)));
+    let mut result = vec![Row::Note(group_path(state, name)), Row::Separator];
     result.extend(rows);
     if testable {
         result.push(Row::Separator);
@@ -525,7 +539,11 @@ mod tests {
                     ),
                 );
             }
-            let styled = arrange(menu, &State::default());
+            let state = State {
+                groups: vec![(group.into(), node.into(), vec![node.into()])],
+                ..Default::default()
+            };
+            let styled = arrange(menu, &state);
             assert!(matches!(&styled[0], Row::Note(Note::Path(path)) if path == "G · H  ›  N › A"));
             let actions = commands(&styled);
             assert_eq!(

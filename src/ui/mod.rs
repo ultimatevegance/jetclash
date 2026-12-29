@@ -628,6 +628,10 @@ impl JetClash {
             }
             Event::Core(status) => {
                 self.desktop.core_changed(&self.core, &status);
+                if status.instance != self.core.instance || status.running != self.core.running {
+                    self.delays.clear();
+                    self.proxies.measurements_finished();
+                }
                 if tun::unknown(&status) != tun::unknown(&self.core)
                     || status.instance != self.core.instance
                 {
@@ -750,11 +754,16 @@ impl JetClash {
                 }
             }
             Event::Delays(rows) => {
+                let at = Instant::now();
                 for (group, name, delay) in rows {
-                    self.delays.entry(group).or_default().insert(name, delay);
+                    self.delays
+                        .entry(group)
+                        .or_default()
+                        .insert(name, proxies::Reading { delay, at });
                 }
-                // Commit a full sweep to native menus once, at Testing(false).
-                tray = !self.testing;
+                // Repaint an open menu as batches arrive. Background sweeps
+                // still commit the entire set just once at Testing(false).
+                tray = !self.testing || (cfg!(target_os = "macos") && self.desktop.testing());
             }
             Event::Testing(busy) => {
                 if self.testing && !busy {
@@ -763,7 +772,7 @@ impl JetClash {
                 self.testing = busy;
                 if !busy {
                     self.delays.retain(|_, rows| {
-                        rows.retain(|_, d| *d != Delay::Testing);
+                        rows.retain(|_, d| d.delay != Delay::Testing);
                         !rows.is_empty()
                     });
                     tray = true;
@@ -834,8 +843,11 @@ impl JetClash {
             Event::Error(value) => self.notify(value, true, cx),
             Event::Done(ticket, outcome) => {
                 self.tun_service.finish_switch(ticket);
-                if self.desktop.test_ticket == Some(ticket) {
-                    self.desktop.test_ticket = None;
+                let preview = self.desktop.finish_test(ticket);
+                self.sync_tray_flags();
+                if preview {
+                    // A passive preview never raises a window or error toast.
+                    return false;
                 }
                 if self.finish_tun_service(ticket, outcome.is_ok(), w, cx) {
                     self.revision = self.revision.wrapping_add(1);

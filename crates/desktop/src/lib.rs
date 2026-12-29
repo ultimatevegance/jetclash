@@ -35,6 +35,8 @@ pub enum Action {
     Select(String, String),
     /// Group name and host snapshot generation, never an endpoint.
     TestGroup(String, u64),
+    /// A testable proxy submenu remained open. Does not select a node.
+    PreviewGroup(String, u64),
     /// Open the searchable proxy list. Empty means all groups.
     MoreProxies(String),
     CloseConnections,
@@ -92,6 +94,9 @@ pub struct State {
     pub active: String,
     /// (group, selected proxy, choices), in menu order.
     pub groups: Vec<(String, String, Vec<String>)>,
+    /// Equal indices within a snapshot mean equal test URLs. Keep the
+    /// (potentially private) URLs out of native menu state.
+    pub group_sources: BTreeMap<String, usize>,
     pub testable_groups: Vec<String>,
     pub test_generation: u64,
     pub test_busy: bool,

@@ -243,7 +243,9 @@ fn selection<'a>(
                 path.push_str(" → ");
                 path.push_str(&display_name(node, 24));
             }
-            result = result.or_else(|| latency(s, source, node));
+            if s.group_sources.get(group) == s.group_sources.get(source) {
+                result = result.or_else(|| latency(s, source, node));
+            }
             break;
         };
         if next.is_empty() || !members.contains(next) {
@@ -313,9 +315,10 @@ fn same_layout(a: &State, b: &State) -> bool {
         && (!visible(b, "profiles") || a.profiles == b.profiles)
         && (!visible(b, "proxies")
             || (a.more_groups == b.more_groups
+                && a.group_sources == b.group_sources
                 && a.testable_groups == b.testable_groups
                 && (b.testable_groups.is_empty()
-                    || (a.test_generation == b.test_generation && a.test_busy == b.test_busy))
+                    || (a.test_generation == b.test_generation && (cfg!(target_os = "macos") || a.test_busy == b.test_busy)))
                 && a.truncated_groups == b.truncated_groups
                 && a.groups.len() == b.groups.len()
                 && a.groups
@@ -332,7 +335,8 @@ fn same_values(a: &State, b: &State) -> bool {
         && a.tray_event == b.tray_event
         && (!visible(b, "profiles") || a.active == b.active)
         && (!visible(b, "proxies")
-            || (a.latencies == b.latencies
+            || ((b.testable_groups.is_empty() || a.test_busy == b.test_busy)
+                && a.latencies == b.latencies
                 && a.groups
                     .iter()
                     .zip(&b.groups)
@@ -600,7 +604,12 @@ mod native {
     }
 
     // Opaque, library-generated IDs keep subscription text out of the event protocol.
-    type Routes = HashMap<MenuId, Route>;
+    #[derive(Default)]
+    struct Routes {
+        items: HashMap<MenuId, Route>,
+        #[cfg(target_os = "macos")]
+        tracking: macos_style::Tracking,
+    }
 
     // Menu events carry only an opaque ID. Keep the live menu installed until
     // its clicks are drained on the UI thread. Intermediate snapshots never
@@ -613,7 +622,7 @@ mod native {
     impl<M> Menus<M> {
         fn new() -> Self {
             Self {
-                live: Routes::new(),
+                live: Routes::default(),
                 pending: None,
             }
         }
@@ -635,7 +644,7 @@ mod native {
             actions: &mut Vec<Action>,
         ) -> Option<M> {
             for id in ids {
-                if let Some(route) = self.live.get(&id) {
+                if let Some(route) = self.live.items.get(&id) {
                     // Native check items toggle eagerly. The host may reject the action.
                     if let Some((item, value)) = &route.check {
                         item.set_checked(*value);
@@ -650,6 +659,10 @@ mod native {
         }
 
         fn install(&mut self) -> Option<M> {
+            #[cfg(target_os = "macos")]
+            if self.live.tracking.active() {
+                return None;
+            }
             let (menu, routes) = self.pending.take()?;
             self.live = routes;
             Some(menu)
@@ -659,8 +672,8 @@ mod native {
     #[test]
     fn queued_retry_uses_live_routes_across_repeated_rebuilds() {
         let mut menus = Menus::new();
-        let routes = |id: &str, action| {
-            Routes::from([(
+        let routes = |id: &str, action| Routes {
+            items: HashMap::from([(
                 MenuId::new(id),
                 Route {
                     action,
@@ -668,7 +681,9 @@ mod native {
                     #[cfg(target_os = "macos")]
                     ns_item: None,
                 },
-            )])
+            )]),
+            #[cfg(target_os = "macos")]
+            tracking: Default::default(),
         };
         let retry = Action::Select("group".into(), "retry".into());
         assert_eq!(
@@ -689,7 +704,7 @@ mod native {
                 .rebuild(100, routes("latest", Action::Show), !queued.is_empty())
                 .is_none()
         );
-        assert!(menus.latest().contains_key(&MenuId::new("latest")));
+        assert!(menus.latest().items.contains_key(&MenuId::new("latest")));
         let mut actions = Vec::new();
         assert_eq!(menus.drain(queued.into_iter(), &mut actions), Some(100));
         assert_eq!(actions, [retry.clone(), retry]);
@@ -701,8 +716,8 @@ mod native {
         assert_eq!(actions, [Action::Show]);
     }
 
-    // Check updates cannot rename a parent submenu. Rebuild for changed
-    // selections or their measurements, never for unrelated latency ticks.
+    // AppKit can refresh a branch and its header in place. Windows still
+    // needs to rebuild when the selected route's reading changes.
     pub(super) fn can_recheck(a: &State, b: &State) -> bool {
         if (visible(b, "profiles") && a.active != b.active)
             || (visible(b, "outbound_modes") && !b.tray_inline_outbound_modes && a.mode != b.mode)
@@ -719,7 +734,8 @@ mod native {
             .take(MAX_GROUPS)
             .all(|(old, new)| {
                 old.1 == new.1
-                    && (readings_unchanged
+                    && (cfg!(target_os = "macos")
+                        || readings_unchanged
                         || selection(a, &old.0, &old.1, &old.2)
                             == selection(b, &new.0, &new.1, &new.2))
             })
@@ -787,17 +803,21 @@ mod native {
                     };
                     append(&item)?;
                     #[cfg(target_os = "macos")]
-                    if let Some(ns) = macos_style::last_menu_item(parent_ns) {
-                        macos_style::style_command(&ns, state, &action, &text);
-                    }
-                    if enabled {
-                        routes.insert(
+                    let ns_item = macos_style::last_menu_item(parent_ns).filter(|ns| {
+                        macos_style::style_command(ns, state, &action, &text);
+                        matches!(action, Action::TestGroup(..))
+                    });
+                    // Even a disabled test can become available in the open menu.
+                    if enabled
+                        || (cfg!(target_os = "macos") && matches!(action, Action::TestGroup(..)))
+                    {
+                        routes.items.insert(
                             item.id().clone(),
                             Route {
                                 action,
                                 check: None,
                                 #[cfg(target_os = "macos")]
-                                ns_item: None,
+                                ns_item,
                             },
                         );
                     }
@@ -813,7 +833,7 @@ mod native {
                     let ns_item = macos_style::last_menu_item(parent_ns)
                         .filter(|ns| macos_style::style_check(ns, state, &action, value));
                     // Keep disabled checks in sync too (e.g. saved mode while stopped).
-                    routes.insert(
+                    routes.items.insert(
                         item.id().clone(),
                         Route {
                             action,
@@ -837,7 +857,9 @@ mod native {
                         append(&menu)?;
                         macos_style::last_menu_item(parent_ns).and_then(|item| {
                             macos_style::style_branch(&item, state, &children);
-                            item.submenu()
+                            let submenu = item.submenu();
+                            routes.tracking.group(item, &children);
+                            submenu
                         })
                     };
                     append_rows(
@@ -940,7 +962,19 @@ mod native {
                 }
                 if stable && can_recheck(last, state) {
                     let relabel = visible(state, "proxies") && last.latencies != state.latencies;
-                    for route in self.menus.latest().values_mut() {
+                    let routes = self.menus.latest();
+                    #[cfg(target_os = "macos")]
+                    if relabel {
+                        routes.tracking.refresh(last, state);
+                    }
+                    for route in routes.items.values_mut() {
+                        #[cfg(target_os = "macos")]
+                        if last.test_busy != state.test_busy
+                            && matches!(route.action, Action::TestGroup(..))
+                            && let Some(item) = &route.ns_item
+                        {
+                            item.setEnabled(!state.test_busy);
+                        }
                         if relabel
                             && let Action::Select(group, name) = &route.action
                             && let Some((item, _)) = &route.check
@@ -974,6 +1008,7 @@ mod native {
                             .set_show_menu_on_left_click(opens_menu(&state.tray_event));
                         last.tray_event.clone_from(&state.tray_event);
                     }
+                    last.test_busy = state.test_busy;
                     last.system = state.system;
                     last.tun = state.tun;
                     last.tray_speed = state.tray_speed;
@@ -993,9 +1028,11 @@ mod native {
                 }
             }
             let menu = Menu::new();
-            let mut routes = Routes::new();
+            let mut routes = Routes::default();
             #[cfg(target_os = "macos")]
             let root_ns = menu.ns_menu();
+            #[cfg(target_os = "macos")]
+            routes.tracking.attach(root_ns);
             #[cfg(windows)]
             let mut header = None;
             append_rows(
@@ -1028,6 +1065,13 @@ mod native {
             let ids = MenuEvent::receiver().try_iter().map(|event| event.id);
             if let Some(menu) = self.menus.drain(ids, actions) {
                 self.icon.set_menu(Some(Box::new(menu)));
+            }
+            #[cfg(target_os = "macos")]
+            if self.menus.pending.is_none()
+                && let Some(state) = self.last.as_ref()
+                && let Some(action) = self.menus.live.tracking.preview(state)
+            {
+                actions.push(action);
             }
             #[cfg(windows)]
             if let (Some((item, last)), Some(state)) = (&mut self.header, &self.last) {
@@ -1511,13 +1555,19 @@ mod tests {
         #[cfg(any(target_os = "macos", windows))]
         let missing = s.clone();
         assert_eq!(title(&s), "G · H → A · 21 ms");
+        s.group_sources.insert("G".into(), 0);
+        s.group_sources.insert("H".into(), 1);
+        assert_eq!(title(&s), "G · H → A");
+        s.group_sources.insert("H".into(), 0);
+        assert_eq!(title(&s), "G · H → A · 21 ms");
+        s.group_sources.clear();
         s.latencies
             .entry("G".into())
             .or_default()
             .insert("H".into(), result("Timeout", false));
         assert_eq!(title(&s), "G · H → A");
         #[cfg(any(target_os = "macos", windows))]
-        assert!(!native::can_recheck(&missing, &s));
+        assert_eq!(native::can_recheck(&missing, &s), cfg!(target_os = "macos"));
         s.latencies
             .get_mut("G")
             .unwrap()
@@ -1549,7 +1599,8 @@ mod tests {
                 Row::Item(_, Action::Select(..), Some(true), true)
             ]))
         );
-        assert!(!same_layout(&idle, &s));
+        assert_eq!(same_layout(&idle, &s), cfg!(target_os = "macos"));
+        assert!(!same_values(&idle, &s) || !same_layout(&idle, &s));
         s.testable_groups.clear();
         let mut idle = s.clone();
         idle.test_busy = false;
@@ -1841,7 +1892,7 @@ mod tests {
                 tone: crate::LatencyTone::Fast,
             },
         );
-        assert!(!native::can_recheck(&old, &tick));
+        assert_eq!(native::can_recheck(&old, &tick), cfg!(target_os = "macos"));
         for action in [
             Action::ToggleSystem,
             Action::ToggleTun,

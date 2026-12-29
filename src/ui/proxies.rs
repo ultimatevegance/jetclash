@@ -12,18 +12,37 @@ mod hover;
 mod query;
 use query::NodeQuery;
 
-pub(super) type DelayCache = HashMap<Arc<str>, HashMap<String, Delay>>;
+#[derive(Clone, Copy)]
+pub(super) struct Reading {
+    pub delay: Delay,
+    pub at: Instant,
+}
+
+impl From<Delay> for Reading {
+    fn from(delay: Delay) -> Self {
+        Self {
+            delay,
+            at: Instant::now(),
+        }
+    }
+}
+
+pub(super) type DelayCache = HashMap<Arc<str>, HashMap<String, Reading>>;
 
 pub(super) fn lookup_delay(cache: &DelayCache, state: &State, group: &Group, node: &Node) -> Delay {
     if node.kind.is_empty() {
         return Delay::Untested;
     }
-    if let Some(delay) = cache
+    if let Some(reading) = cache
         .get(group.name.as_str())
         .and_then(|rows| rows.get(&node.name))
     {
-        return *delay;
+        return reading.delay;
     }
+    history(state, group, node)
+}
+
+pub(super) fn history(state: &State, group: &Group, node: &Node) -> Delay {
     // The controller already excludes shared nodes from generic history.
     // Even a unique node's history cannot attest to a custom endpoint.
     if group.test_url.is_some()
@@ -1943,9 +1962,9 @@ mod tests {
         cache
             .entry("Other".into())
             .or_default()
-            .insert("Seattle".into(), Delay::Timeout);
+            .insert("Seattle".into(), Delay::Timeout.into());
         let rows = cache.entry("Route".into()).or_default();
-        rows.insert(g.nodes[0].name.clone(), Delay::Timeout);
+        rows.insert(g.nodes[0].name.clone(), Delay::Timeout.into());
         g.nodes.push(g.nodes[0].clone());
         for (name, delay) in [
             ("fast", Delay::Measured(20)),
@@ -1955,7 +1974,7 @@ mod tests {
             ("", Delay::Timeout),
             ("hidden", Delay::Timeout),
         ] {
-            rows.insert(name.into(), delay);
+            rows.insert(name.into(), delay.into());
             g.nodes.push(Node {
                 name: name.into(),
                 kind: if name == "missing" { "" } else { "VMess" }.into(),
@@ -2009,7 +2028,7 @@ mod tests {
         cache
             .entry("A".into())
             .or_default()
-            .insert("Seattle".into(), Delay::Measured(30));
+            .insert("Seattle".into(), Delay::Measured(30).into());
         assert_eq!(
             super::lookup_delay(&cache, &state, &b, &b.nodes[1]),
             Delay::Untested
@@ -2017,7 +2036,7 @@ mod tests {
         cache
             .entry("B".into())
             .or_default()
-            .insert("Seattle".into(), Delay::Measured(250));
+            .insert("Seattle".into(), Delay::Measured(250).into());
         let groups = Arc::new(vec![a, b]);
         let filters = Filters {
             query: "delay<50".into(),
