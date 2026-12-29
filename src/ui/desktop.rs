@@ -65,6 +65,24 @@ fn test_nodes<'a>(group: &'a Group, hidden: &'a HashSet<&str>) -> impl Iterator<
         .filter(|n| !n.kind.is_empty() && visible_node(n, hidden))
 }
 
+fn tray_groups(groups: &[Group], mode: Mode, show_hidden: bool) -> impl Iterator<Item = &Group> {
+    // A global route can itself point at another selector. Expose its next
+    // hops alongside GLOBAL on macOS, preserving subscription order below it.
+    let global = cfg!(target_os = "macos") && mode == Mode::Global;
+    groups
+        .iter()
+        .filter(move |g| global && g.name == "GLOBAL")
+        .chain(groups.iter().filter(move |g| {
+            if global {
+                g.name != "GLOBAL"
+            } else {
+                proxies::in_mode(&g.name, mode, true)
+            }
+        }))
+        .filter(move |g| g.selectable && (!g.hidden || show_hidden))
+        .filter(|g| !g.name.is_empty() && !g.name.contains("://") && !g.nodes.is_empty())
+}
+
 fn tray_choices<'a>(
     group: &'a Group,
     hidden: &HashSet<&str>,
@@ -299,6 +317,37 @@ fn tray_latency(delay: Delay) -> Option<jetclash_desktop::TrayLatency> {
         },
         Delay::Untested => return None,
     })
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn global_menu_exposes_selectors_without_revealing_hidden_or_remote_names() {
+    let groups = [
+        "Route",
+        "Private",
+        "GLOBAL",
+        "https://example.invalid",
+        "SG",
+    ]
+    .map(|name| Group {
+        name: name.into(),
+        selectable: true,
+        hidden: name == "Private",
+        nodes: vec![Node::default()],
+        ..Default::default()
+    });
+    let names = |mode, hidden| {
+        tray_groups(&groups, mode, hidden)
+            .map(|g| g.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(Mode::Rule, false), ["Route", "SG"]);
+    assert_eq!(names(Mode::Direct, true), ["Route", "Private", "SG"]);
+    if cfg!(target_os = "macos") {
+        assert_eq!(names(Mode::Global, false), ["GLOBAL", "Route", "SG"]);
+    } else {
+        assert_eq!(names(Mode::Global, false), ["GLOBAL"]);
+    }
 }
 
 #[cfg(test)]
@@ -916,13 +965,15 @@ impl JetClash {
     }
 
     pub(super) fn tray_group(&self, name: &str) -> Option<&Group> {
-        self.groups.iter().find(|g| {
-            self.core.running
-                && g.name == name
-                && g.selectable
-                && (!g.hidden || self.state.preferences.show_hidden_groups)
-                && proxies::in_mode(name, self.state.network.mode, true)
-        })
+        if !self.core.running {
+            return None;
+        }
+        tray_groups(
+            &self.groups,
+            self.state.network.mode,
+            self.state.preferences.show_hidden_groups,
+        )
+        .find(|g| g.name == name)
     }
 
     pub(super) fn init_desktop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1078,14 +1129,11 @@ impl JetClash {
         let sources = TraySource::collect(&self.delays, &self.state, &self.groups);
         let mut group_sources = BTreeMap::new();
         let group_names: HashSet<_> = self.groups.iter().map(|g| g.name.as_str()).collect();
-        let mut menu_groups = self
-            .groups
-            .iter()
-            .take(if show_groups { self.groups.len() } else { 0 })
-            .filter(|g| proxies::in_mode(&g.name, self.state.network.mode, true))
-            .filter(|g| g.selectable && (!g.hidden || p.show_hidden_groups))
-            .filter(|g| !g.name.is_empty() && !g.name.contains("://"))
-            .filter(|g| !g.nodes.is_empty());
+        let mut menu_groups = tray_groups(
+            if show_groups { &self.groups } else { &[] },
+            self.state.network.mode,
+            p.show_hidden_groups,
+        );
         let mut groups = Vec::new();
         while remaining > 0 && groups.len() < 50 {
             let Some(g) = menu_groups.next() else {
@@ -1164,7 +1212,9 @@ impl JetClash {
             test_busy: self.tray_test_busy(),
             latencies,
             truncated_groups,
-            more_groups: menu_groups.any(|g| g.nodes.iter().any(|n| visible_node(n, &hidden))),
+            more_groups: menu_groups
+                .flat_map(|g| &g.nodes)
+                .any(|n| visible_node(n, &hidden)),
             tray_menu: p.tray_menu.clone(),
             tray_event: p.tray_event.clone(),
             tray_inline_outbound_modes: p.tray_inline_outbound_modes,

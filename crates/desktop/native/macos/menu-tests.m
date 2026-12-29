@@ -47,56 +47,56 @@ static void tracking(NSMenu *root) {
     [center postNotificationName:NSMenuDidEndTrackingNotification object:root];
 }
 
-static NSData *render(NSView *row) {
-    NSBitmapImageRep *pixels = [row bitmapImageRepForCachingDisplayInRect:row.bounds];
-    [row cacheDisplayInRect:row.bounds toBitmapImageRep:pixels];
-    return [pixels representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-}
-
-static void switches(NSMenu *root) {
+static void compactMenu(NSMenu *root) {
+    NSMenuItem *header = [root addItemWithTitle:@"Show JetClash" action:nil keyEquivalent:@""];
+    jc_menu_header(header, @"Core running", false, 90);
+    [root addItem:NSMenuItem.separatorItem];
+    [root addItemWithTitle:@"Stop core" action:nil keyEquivalent:@""];
+    NSMenuItem *mode = [root addItemWithTitle:@"Proxy mode" action:nil keyEquivalent:@""];
+    mode.submenu = [NSMenu new];
+    jc_menu_pair(mode, mode.title, @"Global");
+    NSMenuItem *group = [root addItemWithTitle:@"Cloudflare" action:nil keyEquivalent:@""];
+    jc_menu_group(group, @"Cloudflare", @"Proxies", @"45 ms");
+    NSMenu *nodes = [NSMenu new];
+    nodes.autoenablesItems = NO;
+    group.submenu = nodes;
+    NSArray *names = @[@"Proxies", @"DIRECT", @"HK", @"JP", @"SG", @"TW", @"US"];
+    for (NSString *name in names) jc_menu_reserve_node(nodes, name);
+    NSMenuItem *test = [nodes addItemWithTitle:@"Test latency" action:nil keyEquivalent:@""];
+    jc_menu_test(test, test.title);
+    [nodes addItem:NSMenuItem.separatorItem];
+    for (NSString *name in names) {
+        NSMenuItem *item = [nodes addItemWithTitle:name action:nil keyEquivalent:@""];
+        item.state = item == [nodes itemAtIndex:2] ? NSControlStateValueOn : NSControlStateValueOff;
+        jc_menu_node(item, name, @"107 ms", 1);
+        assert(item.view == nil && [item.accessibilityLabel containsString:@"107 ms"]);
+    }
     TestTarget *target = [TestTarget new];
-    NSMenuItem *item = [root addItemWithTitle:@"System Proxy" action:@selector(toggle:) keyEquivalent:@""];
-    item.target = target;
-    jc_menu_switch(item, item.title, @"On", true);
-    JCMenuSwitchRow *row = (JCMenuSwitchRow *)item.view;
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:row.frame styleMask:NSWindowStyleMaskBorderless
-                                                     backing:NSBackingStoreBuffered defer:NO];
-    [window.contentView addSubview:row];
-    [window.contentView layoutSubtreeIfNeeded];
-    [row updateTrackingAreas];
-    assert(row.hoverArea && row.hoverArea.owner == row);
-    NSPoint toggle = NSMakePoint(NSMidX(row.trackRect), NSMidY(row.trackRect));
-    assert(toggle.x > 225 && NSPointInRect(toggle, row.bounds));
-    assert([row hitTest:NSMakePoint(20, 12)] == row);
-    assert([row hitTest:NSMakePoint(140, 12)] == row);
-    assert([row hitTest:toggle] == row);
-    assert([row hitTest:NSMakePoint(300, 12)] == nil);
-    NSEvent *move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:toggle modifierFlags:0
-        timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
-    NSData *idle = render(row);
-    [row mouseEntered:move];
-    NSData *hover = render(row);
-    assert(row.hovered && idle.length > 0 && ![idle isEqual:hover]);
-    [row mouseExited:move];
-    assert(!row.hovered && [idle isEqual:render(row)]);
-    [row mouseMoved:move];
-    assert(row.hovered);
+    [root addItem:NSMenuItem.separatorItem];
+    NSMenuItem *proxy = [root addItemWithTitle:@"System proxy" action:@selector(toggle:) keyEquivalent:@""];
+    proxy.target = target;
+    proxy.state = NSControlStateValueOn;
+    assert(!proxy.view && proxy.state == NSControlStateValueOn);
+    [root performActionForItemAtIndex:[root indexOfItem:proxy]];
+    assert(target.count == 1);
+    assert(!group.view && !test.view && !header.view);
+    [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidBeginTrackingNotification object:root];
+    assert([header.toolTip containsString:@"00:01:"]);
     [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidEndTrackingNotification object:root];
-    assert(!row.hovered);
-    NSEvent *click = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:toggle modifierFlags:0
-        timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
-    [row mouseUp:click];
-    assert(target.count == 1 && row.confirmed);
-    assert([row.accessibilityLabel isEqual:item.title] && [row.accessibilityValue isEqual:@"On"]);
-    assert([row accessibilityPerformPress]);
-    assert(target.count == 2 && row.confirmed);
-    jc_menu_switch(item, item.title, @"Off", false);
-    assert(row == item.view && !row.confirmed && [row.accessibilityValue isEqual:@"Off"]);
-    assert(![idle isEqual:render(row)]);
-    item.enabled = NO;
-    jc_menu_switch(item, item.title, @"Off", false);
-    [row mouseUp:click];
-    assert(![row accessibilityPerformPress] && target.count == 2);
+    CGFloat main = root.size.width, sub = nodes.size.width;
+    printf("AppKit menu widths: %.1f pt, %.1f pt\n", main, sub);
+    assert(main <= 300 && sub <= 180);
+    jc_menu_group(group, @"Cloudflare", @"Proxies", @"1234 ms");
+    assert([group.accessibilityLabel hasSuffix:@"1234 ms"]);
+    assert(root.size.width <= main + 1);
+    NSMenuItem *selected = [nodes itemAtIndex:2];
+    jc_menu_node(selected, selected.title, @"999 ms", 3);
+    assert(selected.state == NSControlStateValueOn && nodes.size.width <= sub + 1);
+    NSString *longName = @"🇭🇰 香港 · Very long proxy with a unique suffix";
+    jc_menu_reserve_node(nodes, longName);
+    jc_menu_node(selected, longName, @"99 ms", 1);
+    assert([selected.toolTip containsString:longName]);
+    assert(nodes.size.width <= 250);
 }
 
 int main(void) {
@@ -105,8 +105,8 @@ int main(void) {
         NSMenu *root = [[NSMenu alloc] initWithTitle:@"JetClash"];
         root.autoenablesItems = NO;
         tracking(root);
-        switches(root);
-        puts("PASS: menu tracking, preview cancellation, switch hit testing, hover, click and accessibility");
+        compactMenu(root);
+        puts("PASS: native checks, compact widths, preview cancellation and in-place readings");
     }
     return 0;
 }

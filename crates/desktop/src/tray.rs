@@ -394,7 +394,12 @@ fn rows(s: &State) -> Vec<Row> {
                 options.insert(
                     0,
                     Row::Item(
-                        t(jetclash_i18n::msgid!("tray", "Test group latency")).into(),
+                        if cfg!(target_os = "macos") {
+                            t("Test latency")
+                        } else {
+                            t(jetclash_i18n::msgid!("tray", "Test group latency"))
+                        }
+                        .into(),
                         TestGroup(group.clone(), s.test_generation),
                         None,
                         !s.test_busy,
@@ -468,7 +473,15 @@ fn rows(s: &State) -> Vec<Row> {
         ("tun_mode", checked(t("TUN mode"), ToggleTun, s.tun)),
         (
             "tray_speed",
-            checked(t("Show speed in tray"), ToggleTraySpeed, s.tray_speed),
+            checked(
+                if cfg!(target_os = "macos") {
+                    t(jetclash_i18n::msgid!("tray", "Show speed in menu bar"))
+                } else {
+                    t("Show speed in tray")
+                },
+                ToggleTraySpeed,
+                s.tray_speed,
+            ),
         ),
         (
             "copy_env",
@@ -783,10 +796,6 @@ mod native {
                 Row::Note(note) => {
                     let item = MenuItem::new(note.label(), false, None);
                     append(&item)?;
-                    #[cfg(target_os = "macos")]
-                    if let Some(ns) = macos_style::last_menu_item(parent_ns) {
-                        note.apply(&ns);
-                    }
                 }
                 Row::Item(text, action, None, enabled) => {
                     #[cfg(target_os = "macos")]
@@ -831,7 +840,7 @@ mod native {
                     append(&item)?;
                     #[cfg(target_os = "macos")]
                     let ns_item = macos_style::last_menu_item(parent_ns)
-                        .filter(|ns| macos_style::style_check(ns, state, &action, value));
+                        .filter(|ns| macos_style::style_check(ns, state, &action));
                     // Keep disabled checks in sync too (e.g. saved mode while stopped).
                     routes.items.insert(
                         item.id().clone(),
@@ -996,10 +1005,6 @@ mod native {
                             && next != *value
                         {
                             item.set_checked(next);
-                            #[cfg(target_os = "macos")]
-                            if let Some(ns) = &route.ns_item {
-                                macos_style::style_check(ns, state, &route.action, next);
-                            }
                             *value = next;
                         }
                     }

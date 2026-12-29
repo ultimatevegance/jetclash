@@ -4,7 +4,20 @@
 
 // Keep AppKit's own menu cells, highlight tracking, check states and key events.
 // Only the attributed titles occupy these widths; AppKit adds the gutters.
-static const CGFloat mainWidth = 280, nodeWidth = 220;
+static const CGFloat mainWidth = 211, minNodeWidth = 122, maxNodeWidth = 192;
+
+static char widthKey;
+static CGFloat nodeWidth(NSMenu *menu) {
+    return MAX(minNodeWidth, [objc_getAssociatedObject(menu, &widthKey) doubleValue]);
+}
+
+void jc_menu_reserve_node(NSMenu *menu, NSString *name) {
+    CGFloat current = nodeWidth(menu);
+    if (current >= maxNodeWidth) return;
+    CGFloat width = ceil([name sizeWithAttributes:@{NSFontAttributeName:[NSFont menuFontOfSize:0]}].width) + 65;
+    if (width > current)
+        objc_setAssociatedObject(menu, &widthKey, @(MIN(maxNodeWidth, width)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 static NSAttributedString *text(NSString *value, NSFont *font, NSColor *color) {
     NSDictionary *attrs = color ? @{NSFontAttributeName: font, NSForegroundColorAttributeName: color}
@@ -51,48 +64,29 @@ static NSAttributedString *attachment(NSImage *image) {
     return [NSAttributedString attributedStringWithAttachment:part];
 }
 
-void jc_menu_pair(NSMenuItem *item, NSString *name, NSString *value, bool heading) {
-    NSFont *caption = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
-    NSAttributedString *left = text(name, heading ? caption : [NSFont menuFontOfSize:0],
-                                    heading ? NSColor.labelColor : nil);
-    NSAttributedString *right = text(value, heading ? caption : [NSFont systemFontOfSize:12.5],
-                                    heading ? NSColor.labelColor : NSColor.secondaryLabelColor);
+void jc_menu_pair(NSMenuItem *item, NSString *name, NSString *value) {
+    NSAttributedString *left = text(name, [NSFont menuFontOfSize:0], nil);
+    NSAttributedString *right = text(value, [NSFont systemFontOfSize:11.5], NSColor.secondaryLabelColor);
     item.attributedTitle = columns(left, fit(right, mainWidth * .63), mainWidth);
     item.accessibilityLabel = value.length ? [NSString stringWithFormat:@"%@, %@", name, value] : name;
-    if (item.attributedTitle.length < name.length + value.length + 1 && value.length)
-        item.toolTip = item.accessibilityLabel;
+    item.toolTip = value.length && item.attributedTitle.length < name.length + value.length + 1
+        ? item.accessibilityLabel : nil;
 }
 
 void jc_menu_group(NSMenuItem *item, NSString *name, NSString *selection, NSString *reading) {
     NSAttributedString *label = text(name, [NSFont menuFontOfSize:0], nil);
-    NSAttributedString *path = text(selection, [NSFont systemFontOfSize:12.5], NSColor.secondaryLabelColor);
-    NSFont *digits = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
-    NSAttributedString *ms = fit(text(reading, digits, NSColor.secondaryLabelColor), 75);
-    CGFloat end = mainWidth - MAX(62, ms.size.width + 10);
-    CGFloat available = end - MIN(104, label.size.width) - 10;
-    item.attributedTitle = columns(columns(label, fit(path, available), end), ms, mainWidth);
+    NSAttributedString *path = text(selection, [NSFont systemFontOfSize:11.5], NSColor.secondaryLabelColor);
+    NSFont *digits = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    BOOL measured = ![reading isEqual:@"—"];
+    NSAttributedString *ms = fit(text(measured ? [@"  " stringByAppendingString:reading] : @"",
+                                      digits, NSColor.secondaryLabelColor), 66);
+    CGFloat available = mainWidth - MIN(86, label.size.width) - ms.size.width - 10;
+    NSMutableAttributedString *right = [fit(path, available) mutableCopy];
+    [right appendAttributedString:ms];
+    item.attributedTitle = columns(label, right, mainWidth);
     item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %@", name, selection, reading];
-    item.toolTip = item.attributedTitle.length < name.length + selection.length + reading.length + 2
+    item.toolTip = item.attributedTitle.length < name.length + selection.length + ms.length + 1
         ? item.accessibilityLabel : nil;
-}
-
-void jc_menu_note(NSMenuItem *item, NSString *value, bool footer) {
-    NSFont *font = [NSFont systemFontOfSize:footer ? 11.5 : 12 weight:footer ? NSFontWeightRegular : NSFontWeightSemibold];
-    NSAttributedString *full = text(value, font, NSColor.labelColor);
-    NSAttributedString *line = fit(full, nodeWidth);
-    // Keep paths on one line. A translated hint can wrap at a word boundary
-    // instead of stretching the whole submenu.
-    if (footer && line != full) {
-        NSUInteger split = [full lineBreakBeforeIndex:line.length withinRange:NSMakeRange(0, full.length)];
-        if (split > 0 && split < full.length) {
-            NSMutableAttributedString *wrapped = [full mutableCopy];
-            [wrapped insertAttributedString:text(@"\n", font, nil) atIndex:split];
-            line = wrapped;
-        }
-    }
-    item.attributedTitle = line;
-    item.accessibilityLabel = value;
-    item.toolTip = line != full && line.length <= full.length ? value : nil;
 }
 
 void jc_menu_test(NSMenuItem *item, NSString *name) {
@@ -110,7 +104,7 @@ void jc_menu_test(NSMenuItem *item, NSString *name) {
         }];
         image.cacheMode = NSImageCacheNever;
         item.attributedTitle = columns(text(name, [NSFont systemFontOfSize:13 weight:NSFontWeightMedium], nil),
-                                       attachment(image), nodeWidth);
+                                       attachment(image), nodeWidth(item.menu));
     }
 }
 
@@ -121,11 +115,19 @@ void jc_menu_test(NSMenuItem *item, NSString *name) {
 @property(nonatomic) BOOL active;
 @property(nonatomic) NSUInteger pending;
 @property(nonatomic) NSTimeInterval opened;
+@property(nonatomic, weak) NSMenuItem *header;
+@property(nonatomic, copy) NSString *status;
+@property(nonatomic) NSTimeInterval epoch;
 @end
 
 @implementation JCMenuTracking
 - (void)begin:(NSNotification *)notification {
     self.active = YES;
+    if (self.header) {
+        unsigned long long seconds = MAX(0, NSProcessInfo.processInfo.systemUptime - self.epoch);
+        self.header.toolTip = [NSString stringWithFormat:@"%@  %02llu:%02llu:%02llu",
+                               self.status, seconds / 3600, seconds / 60 % 60, seconds % 60];
+    }
     self.pending = 0;
 }
 - (void)end:(NSNotification *)notification {
@@ -186,225 +188,45 @@ NSUInteger jc_menu_take_preview(NSMenu *root) {
     return pending;
 }
 
-// One tracking view owns the label, switch and accessibility action. A
-// native NSSwitch paints its own inactive/selected layers over a custom
-// background, which can make the thumb and track indistinguishable.
-@interface JCMenuSwitchRow : NSView <NSAccessibilitySwitch>
-@property(nonatomic, weak) NSMenuItem *item;
-@property(nonatomic) BOOL confirmed;
-@property(nonatomic, copy) NSString *status;
-@property(nonatomic, strong) NSTrackingArea *hoverArea;
-@property(nonatomic) BOOL hovered;
-@end
-
-@implementation JCMenuSwitchRow
-- (NSString *)accessibilityLabel { return self.item.title; }
-- (NSString *)accessibilityValue { return self.status; }
-- (BOOL)isAccessibilityEnabled { return self.item.enabled; }
-- (BOOL)accessibilityPerformPress { return [self activate]; }
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
-    self.hoverArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
-                NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil];
-    [self addTrackingArea:self.hoverArea];
-}
-- (void)setHovered:(BOOL)value {
-    if (_hovered == value) return;
-    _hovered = value;
-    self.needsDisplay = YES;
-}
-- (void)mouseEntered:(NSEvent *)event { self.hovered = YES; }
-- (void)mouseMoved:(NSEvent *)event { self.hovered = YES; }
-- (void)mouseExited:(NSEvent *)event { self.hovered = NO; }
-- (void)trackingEnded:(NSNotification *)notification { self.hovered = NO; }
-- (void)viewDidMoveToWindow {
-    [super viewDidMoveToWindow];
-    self.hovered = NO;
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center removeObserver:self name:NSMenuDidEndTrackingNotification object:nil];
-    if (self.window && self.item.menu) {
-        [center addObserver:self selector:@selector(trackingEnded:)
-            name:NSMenuDidEndTrackingNotification object:self.item.menu];
-    }
-}
-- (NSRect)trackRect {
-    return NSMakeRect(NSMaxX(self.bounds) - 42, round(NSMidY(self.bounds) - 7.5), 26, 15);
-}
-- (void)drawRect:(NSRect)dirty {
-    NSMenuItem *item = self.item;
-    if (!item) return;
-    NSRect area = self.bounds;
-    NSMenuItem *highlight = item.menu.highlightedItem;
-    BOOL selected = item.enabled && (item.highlighted || (self.hovered && !highlight));
-    if (selected) {
-        [NSColor.controlAccentColor setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(area, 5, 1) xRadius:5 yRadius:5] fill];
-    }
-    NSColor *ink = selected ? NSColor.selectedMenuItemTextColor : NSColor.labelColor;
-    if (!item.enabled) ink = NSColor.disabledControlTextColor;
-    NSColor *valueColor = selected || !item.enabled ? ink :
-        self.confirmed ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
-    NSAttributedString *status = fit(text(self.status, [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], valueColor), 105);
-    NSRect track = self.trackRect;
-    CGFloat x = NSMinX(track) - 9 - status.size.width;
-    [status drawAtPoint:NSMakePoint(x, round(NSMidY(area) - status.size.height / 2))];
-    NSAttributedString *label = fit(text(item.title, [NSFont menuFontOfSize:0], ink), x - 28);
-    [label drawAtPoint:NSMakePoint(18, round(NSMidY(area) - label.size.height / 2))];
-
-    NSColor *fill = self.confirmed ? NSColor.systemGreenColor : NSColor.systemGrayColor;
-    [[fill colorWithAlphaComponent:item.enabled ? 1 : .3] setFill];
-    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:track xRadius:7.5 yRadius:7.5];
-    [pill fill];
-    [[NSColor.whiteColor colorWithAlphaComponent:selected ? .58 : .22] setStroke];
-    pill.lineWidth = .5;
-    [pill stroke];
-    NSRect thumb = NSMakeRect(NSMinX(track) + (self.confirmed ? 12 : 1), NSMinY(track) + 1, 13, 13);
-    [[NSColor.whiteColor colorWithAlphaComponent:item.enabled ? 1 : .65] setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:thumb] fill];
-}
-- (BOOL)activate {
-    // Only the host can confirm a changed value.
-    NSMenuItem *item = self.item;
-    NSMenu *menu = item.menu;
-    if (!menu || !item.enabled) return NO;
-    NSInteger index = [menu indexOfItem:item];
-    if (index < 0) return NO;
-    [menu performActionForItemAtIndex:index];
-    [menu cancelTracking];
-    return YES;
-}
-- (void)mouseUp:(NSEvent *)event {
-    if (NSPointInRect([self convertPoint:event.locationInWindow fromView:nil], self.bounds))
-        [self activate];
-}
-- (BOOL)acceptsFirstResponder {
-    return self.item.enabled;
-}
-- (void)keyDown:(NSEvent *)event {
-    NSString *key = event.charactersIgnoringModifiers;
-    NSEventModifierFlags shortcuts = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
-    BOOL activate = [key isEqualToString:@"\r"] || [key isEqualToString:@" "] || [key isEqualToString:@"\x03"];
-    if (self.item.highlighted && activate && !(event.modifierFlags & shortcuts)) {
-        if (!event.isARepeat) [self activate];
-        return;
-    }
-    [super keyDown:event];
-}
-@end
-
-void jc_menu_switch(NSMenuItem *item, NSString *name, NSString *status, bool checked) {
-    JCMenuSwitchRow *row = (JCMenuSwitchRow *)item.view;
-    if (!row) {
-        item.title = name;
-        // The switch shows the state. Do not add a checkmark gutter to the
-        // ordinary menu items on either side of these rows.
-        item.onStateImage = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
-        row = [[JCMenuSwitchRow alloc] initWithFrame:NSMakeRect(0, 0, mainWidth, 24)];
-        row.item = item;
-        row.autoresizingMask = NSViewWidthSizable;
-        row.accessibilityElement = YES;
-        row.accessibilityRole = NSAccessibilityCheckBoxRole;
-        row.accessibilitySubrole = NSAccessibilitySwitchSubrole;
-        item.view = row;
-    }
-    BOOL changed = row.status && row.confirmed != checked;
-    row.status = status;
-    row.confirmed = checked;
-    if (changed) NSAccessibilityPostNotification(row, NSAccessibilityValueChangedNotification);
-    row.needsDisplay = YES;
-}
-
 void jc_menu_node(NSMenuItem *item, NSString *name, NSString *reading, int tone) {
     NSAttributedString *node = text(name, [NSFont menuFontOfSize:0], nil);
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightSemibold];
-    // VoiceOver cannot infer a measurement from a drawn attachment.
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightSemibold];
+    CGFloat width = nodeWidth(item.menu);
     item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, reading];
-    item.toolTip = node.size.width > nodeWidth - 129 ? item.accessibilityLabel : nil;
+    item.toolTip = node.size.width + 65 > width ? item.accessibilityLabel : nil;
     NSColor *color;
     switch (tone) {
         case 1: color = NSColor.systemGreenColor; break;
         case 2: color = NSColor.systemOrangeColor; break;
         case 3: color = NSColor.systemRedColor; break;
-        case 4: color = NSColor.systemBlueColor; break;
         default:
-            item.attributedTitle = columns(node, fit(text(reading, font, NSColor.secondaryLabelColor), 115), nodeWidth);
+            item.attributedTitle = columns(node, text(tone == 4 ? @"…" : @"—", font,
+                                                       NSColor.secondaryLabelColor), width);
             return;
     }
-    NSAttributedString *label = fit(text(reading, font, color), 105);
-    NSSize size = NSMakeSize(MAX(56, ceil(label.size.width) + 14), 17);
+    NSAttributedString *label = fit(text(reading, font, color), 48);
+    if (label.length < reading.length) item.toolTip = item.accessibilityLabel;
+    NSSize size = NSMakeSize(MAX(43, ceil(label.size.width) + 10), 15);
     NSImage *badge = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        [[color colorWithAlphaComponent:.16] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:5 yRadius:5] fill];
-        NSColor *ink = [color blendedColorWithFraction:.36 ofColor:NSColor.labelColor] ?: color;
+        [[color colorWithAlphaComponent:.18] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:7.5 yRadius:7.5] fill];
+        NSColor *ink = [color blendedColorWithFraction:.22 ofColor:NSColor.labelColor] ?: color;
         NSPoint p = NSMakePoint(round(NSMidX(rect) - label.size.width / 2),
                                 round(NSMidY(rect) - label.size.height / 2));
         [text(label.string, font, ink) drawAtPoint:p];
         return YES;
     }];
-    item.attributedTitle = columns(node, attachment(badge), nodeWidth);
+    item.attributedTitle = columns(node, attachment(badge), width);
 }
 
-// A single clock per attached header. Opening a submenu must not restart it,
-// replace the menu delegate or disturb AppKit's highlighted item.
-@interface JCMenuClock : NSObject
-@property(nonatomic, weak) NSMenuItem *item;
-@property(nonatomic, copy) NSString *status;
-@property(nonatomic, strong) NSColor *color;
-@property(nonatomic) NSTimeInterval epoch;
-@property(nonatomic, strong) NSTimer *timer;
-@end
-
-@implementation JCMenuClock
-- (void)refresh {
-    NSFont *title = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
-    NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-    NSString *dot = @"●  ";
-    NSMutableAttributedString *value = [text(dot, [NSFont systemFontOfSize:9], self.color) mutableCopy];
-    [value appendAttributedString:text(self.status, font, NSColor.secondaryLabelColor)];
-    if (self.epoch >= 0) {
-        unsigned long long seconds = MAX(0, NSProcessInfo.processInfo.systemUptime - self.epoch);
-        NSString *time = [NSString stringWithFormat:@"   %02llu:%02llu:%02llu",
-                          seconds / 3600, seconds / 60 % 60, seconds % 60];
-        NSFont *digits = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
-        [value appendAttributedString:text(time, digits, NSColor.secondaryLabelColor)];
-    }
-    NSAttributedString *line = fit(value, mainWidth - 82);
-    self.item.attributedTitle = columns(text(@"JetClash", title, nil), line, mainWidth);
-    self.item.accessibilityLabel = [@"JetClash, " stringByAppendingString:[value.string substringFromIndex:dot.length]];
-    self.item.toolTip = line == value ? nil : self.item.accessibilityLabel;
-}
-- (void)start:(NSNotification *)notification {
-    if (self.timer || notification.object != self.item.menu) return;
-    [self refresh];
-    __weak JCMenuClock *weakClock = self;
-    self.timer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
-        [weakClock refresh];
-    }];
-    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSEventTrackingRunLoopMode];
-}
-- (void)stop:(NSNotification *)notification {
-    [self.timer invalidate];
-    self.timer = nil;
-}
-- (void)dealloc {
-    [_timer invalidate];
-    [NSNotificationCenter.defaultCenter removeObserver:self];
-}
-@end
-
-void jc_menu_header(NSMenuItem *item, NSString *status, bool running, bool warning, double elapsed) {
-    JCMenuClock *clock = [JCMenuClock new];
-    clock.item = item;
-    clock.status = status;
-    clock.color = warning ? NSColor.systemOrangeColor : running ? NSColor.systemGreenColor : NSColor.systemGrayColor;
-    clock.epoch = elapsed < 0 ? -1 : NSProcessInfo.processInfo.systemUptime - elapsed;
-    [clock refresh];
+// Keep the dashboard command native. Expose health and uptime on hover,
+// and show a recovery warning directly on the row whenever one is present.
+void jc_menu_header(NSMenuItem *item, NSString *status, bool warning, double elapsed) {
+    if (warning) jc_menu_pair(item, item.title, status);
+    item.toolTip = status;
     if (elapsed < 0 || !item.menu) return;
-    static char key;
-    objc_setAssociatedObject(item, &key, clock, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:clock selector:@selector(start:) name:NSMenuDidBeginTrackingNotification object:item.menu];
-    [center addObserver:clock selector:@selector(stop:) name:NSMenuDidEndTrackingNotification object:item.menu];
+    JCMenuTracking *tracking = objc_getAssociatedObject(item.menu, &trackingKey);
+    tracking.epoch = NSProcessInfo.processInfo.systemUptime - elapsed;
+    tracking.header = item;
+    tracking.status = status;
 }

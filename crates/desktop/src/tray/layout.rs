@@ -75,7 +75,15 @@ pub(super) fn group_branch<'a>(state: &'a State, group: &str) -> Branch<'a> {
         .iter()
         .take(MAX_GROUPS)
         .find(|g| g.0 == group)
-        .and_then(|(_, now, choices)| selection(state, group, now, choices));
+        .and_then(|(_, now, choices)| {
+            let mut selected = selection(state, group, now, choices)?;
+            if cfg!(target_os = "macos") {
+                // The right column shows the immediate choice, even when
+                // its reading comes from a deeper selection on the same URL.
+                selected.path = display_name(now, 96);
+            }
+            Some(selected)
+        });
     let reading = selected
         .as_ref()
         .and_then(|s| s.reading)
@@ -158,7 +166,7 @@ pub(super) mod plain {
     }
 }
 
-pub(super) fn group_path(state: &State, name: &str) -> Note {
+fn group_path(state: &State, name: &str) -> Note {
     let mut path = display_name(name, 48);
     if let Some((_, current, choices)) = state.groups.iter().take(MAX_GROUPS).find(|g| g.0 == name)
         && !current.is_empty()
@@ -166,11 +174,6 @@ pub(super) fn group_path(state: &State, name: &str) -> Note {
     {
         path.push_str("  ›  ");
         path.push_str(&display_name(current, 72));
-        #[cfg(target_os = "macos")]
-        if let Some(value) = selection(state, name, current, choices).and_then(|s| s.reading) {
-            path.push_str("  ·  ");
-            path.push_str(&value.text);
-        }
     }
     Note::Path(path)
 }
@@ -264,12 +267,16 @@ fn sections(rows: Vec<Row>, state: &State) -> Vec<Row> {
     result
 }
 
-fn compact_default(rows: Vec<Row>, state: &State) -> Vec<Row> {
+fn compact_default(rows: Vec<Row>, state: &State, mac: bool) -> Vec<Row> {
     use Action::*;
     let mut root = Vec::new();
     let mut more = Vec::new();
+    let mut core = None;
+    let mut copy = None;
     for row in rows {
         match row {
+            Row::Item(_, ToggleCore, ..) if mac => core = Some(row),
+            Row::Item(_, CopyEnv, ..) if mac => copy = Some(row),
             Row::Item(
                 _,
                 CopyEnv | CloseConnections | Restart | RestartApp | Lightweight | ExitLightweight
@@ -289,6 +296,25 @@ fn compact_default(rows: Vec<Row>, state: &State) -> Vec<Row> {
             _ => root.push(row),
         }
     }
+    if let Some(toggle) = core {
+        let after_header = root
+            .iter()
+            .position(
+                |row| matches!(row, Row::Item(text, action, ..) if is_header(state, action, text)),
+            )
+            .map_or(0, |pos| (pos + 2).min(root.len()));
+        root.insert(after_header, toggle);
+    }
+    if let Some(copy) = copy {
+        let pos = root
+            .iter()
+            .position(|row| matches!(row, Row::Item(_, ToggleSystem, ..)))
+            .unwrap_or(root.len());
+        root.splice(pos..pos, [copy, Row::Separator]);
+    }
+    if matches!(more.last(), Some(Row::Separator)) {
+        more.pop();
+    }
     if let Some(pos) = root
         .iter()
         .position(|row| matches!(row, Row::Item(_, Settings, ..)))
@@ -302,7 +328,11 @@ fn compact_default(rows: Vec<Row>, state: &State) -> Vec<Row> {
 }
 
 pub(super) fn arrange(rows: Vec<Row>, state: &State) -> Vec<Row> {
-    if let Some(name) = group_name(&rows).map(str::to_owned) {
+    arrange_for(rows, state, cfg!(target_os = "macos"))
+}
+
+fn arrange_for(rows: Vec<Row>, state: &State, mac: bool) -> Vec<Row> {
+    if !mac && let Some(name) = group_name(&rows).map(str::to_owned) {
         return node_menu(rows, &name, state);
     }
     let root = state.tray_menu.is_empty()
@@ -310,11 +340,13 @@ pub(super) fn arrange(rows: Vec<Row>, state: &State) -> Vec<Row> {
             .iter()
             .any(|row| matches!(row, Row::Item(_, Action::Settings, ..)));
     let rows = if root {
-        compact_default(rows, state)
+        compact_default(rows, state, mac)
     } else {
         rows
     };
-    sections(rows, state)
+    // macOS already shows the route and latency on the parent row. Keep
+    // subscription order and let AppKit draw just the commands and checkmarks.
+    if mac { rows } else { sections(rows, state) }
 }
 
 #[cfg(test)]
@@ -450,7 +482,10 @@ mod tests {
                 };
                 assert!(top_level(Action::Settings) && top_level(Action::Quit));
                 assert_eq!(top_level(Action::CheckUpdates), alert);
-                assert_eq!(top_level(Action::ToggleCore), !running && !alert);
+                assert_eq!(
+                    top_level(Action::ToggleCore),
+                    (cfg!(target_os = "macos") && running) || (!running && !alert)
+                );
                 if alert {
                     assert!(matches!(
                         menu.first(),
@@ -460,6 +495,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compact_group_menu_starts_with_the_latency_command_and_has_no_notes() {
+        let state = State {
+            running: true,
+            testable_groups: vec!["Cloudflare".into()],
+            groups: vec![
+                (
+                    "Cloudflare".into(),
+                    "Proxies".into(),
+                    vec!["Proxies".into(), "DIRECT".into()],
+                ),
+                ("Proxies".into(), "HK".into(), vec!["HK".into()]),
+            ],
+            tray_proxy_groups_display_mode: "inline".into(),
+            ..Default::default()
+        };
+        let mut menu = arrange_for(rows(&state), &state, true);
+        assert!(matches!(
+            &menu[..],
+            [
+                Row::Item(_, Action::Show, ..),
+                Row::Separator,
+                Row::Item(_, Action::ToggleCore, ..),
+                ..
+            ]
+        ));
+        assert_eq!(
+            menu.iter()
+                .filter(|row| matches!(
+                    row,
+                    Row::Item(
+                        _,
+                        Action::ToggleSystem | Action::ToggleTun | Action::ToggleTraySpeed,
+                        Some(_),
+                        true
+                    )
+                ))
+                .count(),
+            3
+        );
+        let i = menu
+            .iter()
+            .position(|row| branch_name(row) == Some("Cloudflare"))
+            .unwrap();
+        let Row::Branch(_, true, children) = menu.remove(i) else {
+            panic!()
+        };
+        assert!(matches!(
+            arrange_for(children, &state, true).as_slice(),
+            [
+                Row::Item(_, Action::TestGroup(..), None, true),
+                Row::Separator,
+                Row::Item(_, Action::Select(..), Some(true), true),
+                Row::Item(_, Action::Select(..), Some(false), true),
+            ]
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(
+            matches!(group_branch(&state, "Cloudflare"), Branch::Group {path, ..} if path == "Proxies")
+        );
     }
 
     #[test]
@@ -485,7 +582,20 @@ mod tests {
                 .groups
                 .push((name.into(), "A".into(), vec!["A".into()]));
         }
-        let menu = arrange(rows(&state), &state);
+        let mac = arrange_for(rows(&state), &state, true);
+        assert_eq!(
+            mac.iter().filter_map(branch_name).collect::<Vec<_>>(),
+            [
+                "香港",
+                "Video · US",
+                "🇯🇵 东京",
+                "Japan news",
+                "🇺",
+                "singapore"
+            ]
+        );
+        assert!(!mac.iter().any(|row| matches!(row, Row::Note(_))));
+        let menu = arrange_for(rows(&state), &state, false);
         assert_eq!(
             menu.iter().filter_map(branch_name).collect::<Vec<_>>(),
             [
@@ -543,7 +653,7 @@ mod tests {
                 groups: vec![(group.into(), node.into(), vec![node.into()])],
                 ..Default::default()
             };
-            let styled = arrange(menu, &state);
+            let styled = arrange_for(menu, &state, false);
             assert!(matches!(&styled[0], Row::Note(Note::Path(path)) if path == "G · H  ›  N › A"));
             let actions = commands(&styled);
             assert_eq!(

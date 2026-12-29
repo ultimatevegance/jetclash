@@ -4,7 +4,7 @@
 
 use super::{Row, display_name, latency, layout};
 use crate::{Action, LatencyTone, State, TrayLatency};
-use layout::{Branch, Note, language};
+use layout::{Branch, language};
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName,
@@ -23,13 +23,12 @@ unsafe extern "C" {
     fn jc_menu_watch_group(root: Object, menu: Object, identifier: usize);
     fn jc_menu_tracking(root: Object) -> bool;
     fn jc_menu_take_preview(root: Object) -> usize;
-    fn jc_menu_header(item: Object, status: Object, running: bool, warning: bool, elapsed: f64);
-    fn jc_menu_pair(item: Object, name: Object, value: Object, heading: bool);
+    fn jc_menu_header(item: Object, status: Object, warning: bool, elapsed: f64);
+    fn jc_menu_pair(item: Object, name: Object, value: Object);
     fn jc_menu_group(item: Object, name: Object, selection: Object, reading: Object);
     fn jc_menu_node(item: Object, name: Object, reading: Object, tone: i32);
-    fn jc_menu_switch(item: Object, name: Object, status: Object, checked: bool);
+    fn jc_menu_reserve_node(menu: Object, name: Object);
     fn jc_menu_test(item: Object, name: Object);
-    fn jc_menu_note(item: Object, text: Object, footer: bool);
 }
 
 /// Keep native objects beside the routes of the menu they belong to. A queued
@@ -55,6 +54,17 @@ impl Tracking {
         let Some(name) = layout::group_name(children) else {
             return;
         };
+        if let Some(menu) = item.submenu() {
+            // Measure the names once, before appending any rows. Readings
+            // can then refresh without resizing the menu under the pointer.
+            for row in children {
+                if let Row::Item(_, Action::Select(_, name), ..) = row {
+                    let name = string(&display_name(name, 96));
+                    // SAFETY: the attached NSMenu and NSString outlive the call.
+                    unsafe { jc_menu_reserve_node(native(&*menu), native(&*name)) }
+                }
+            }
+        }
         if matches!(
             children.first(),
             Some(Row::Item(_, Action::TestGroup(..), ..))
@@ -93,12 +103,6 @@ impl Tracking {
                 continue;
             }
             style_heading(item, after);
-            if let Some(menu) = item.submenu()
-                && menu.numberOfItems() > 0
-                && let Some(note) = menu.itemAtIndex(0)
-            {
-                layout::group_path(state, group).apply(&note);
-            }
         }
     }
 }
@@ -151,27 +155,6 @@ fn style_update_item(item: &NSMenuItem, name: &str) {
     item.setAttributedTitle(Some(&combined));
 }
 
-impl Note {
-    pub(super) fn apply(&self, item: &NSMenuItem) {
-        match self {
-            Self::Section(title, value) => unsafe {
-                jc_menu_pair(
-                    native(item),
-                    native(&*string(title)),
-                    native(&*string(value)),
-                    true,
-                )
-            },
-            Self::Path(path) => unsafe {
-                jc_menu_note(native(item), native(&*string(path)), false)
-            },
-            Self::Footer(text) => unsafe {
-                jc_menu_note(native(item), native(&*string(text)), true)
-            },
-        }
-    }
-}
-
 pub(super) fn style_command(item: &NSMenuItem, state: &State, action: &Action, text: &str) {
     let lang = language(state);
     match action {
@@ -181,7 +164,6 @@ pub(super) fn style_command(item: &NSMenuItem, state: &State, action: &Action, t
                 jc_menu_header(
                     native(item),
                     native(&*string(status)),
-                    state.running,
                     state.core_warning.is_some(),
                     layout::elapsed(state).map_or(-1.0, |d| d.as_secs_f64()),
                 )
@@ -220,7 +202,6 @@ fn style_heading(item: &NSMenuItem, branch: Branch<'_>) {
                 native(item),
                 native(&*string(title)),
                 native(&*string(value)),
-                false,
             )
         },
     }
@@ -254,31 +235,14 @@ pub(super) fn style_node(
     }
 }
 
-/// Retain only items whose presentation can be refreshed in place.
-pub(super) fn style_check(item: &NSMenuItem, state: &State, action: &Action, value: bool) -> bool {
-    let key = match action {
-        Action::Select(group, name) => {
-            style_node(item, state, name, latency(state, group, name));
-            return true;
-        }
-        Action::ToggleSystem => "System proxy",
-        Action::ToggleTun => "TUN mode",
-        Action::ToggleTraySpeed => jetclash_i18n::msgid!("tray", "Show speed in menu bar"),
-        _ => return false,
-    };
-    unsafe {
-        jc_menu_switch(
-            native(item),
-            native(&*string(language(state).tr(key))),
-            native(&*string(language(state).tr(if value {
-                "On"
-            } else {
-                "Off"
-            }))),
-            value,
-        );
+/// Native checkmarks and highlights belong to AppKit. Only proxy nodes
+/// need an attributed title for their right-aligned latency.
+pub(super) fn style_check(item: &NSMenuItem, state: &State, action: &Action) -> bool {
+    if let Action::Select(group, name) = action {
+        style_node(item, state, name, latency(state, group, name));
+        return true;
     }
-    true
+    false
 }
 
 /// Grab the last item of the live root menu or an attached submenu.
