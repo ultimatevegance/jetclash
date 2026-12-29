@@ -88,6 +88,7 @@ class NativeTests(unittest.TestCase):
             "runtime::mihomo::dns::tests::listener_changes_replace_the_child_and_failed_saves_restore_both_sockets",
         ]
         tun_names = [
+            "runtime::mihomo::tunnel::tests::occupied_mixed_port_after_tun_keeps_a_live_core_and_dashboard_route",
             "runtime::mihomo::tunnel::tests::failed_tun_preparation_and_handoff_preserve_proxy_and_live_route",
             "runtime::mihomo::tunnel::tests::missing_cleanup_receipts_survive_process_exit_and_rollback",
             "runtime::mihomo::tunnel::tests::unknown_and_unapproved_tun_can_always_be_revoked",
