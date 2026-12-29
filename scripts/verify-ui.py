@@ -5,7 +5,7 @@ Run `cargo build --locked --features ui-driver` first. No system proxy, TUN,
 external servers, credentials or clipboard are needed. The desktop compositor
 and native titlebar buttons are outside GPUI's captured surface.
 JETCLASH_UI_BINARY can pin a previously built debug driver. --extended needs
-the driver with the offline GitHub rule preview fixture.
+the driver with the offline GitHub rule preview and IP lookup fixtures.
 --traffic-only uses reserved names mapped to one loopback echo server and
 exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
@@ -42,6 +42,7 @@ LOCAL = "127.0.0.1"
 TRAFFIC_HOSTS = ("media.invalid", "updates.invalid", "sync.invalid", "chat.invalid", "mail.invalid")
 # Must match the debug-only, network-free branch of rules::fetch.
 RULE_FIXTURE = b"+.example.invalid\napi.example.invalid\n"
+IP_FIXTURE = b"https://geo.jetclash.invalid/ip-ui-fixture"
 THEMES = ("default", "sky", "lavender", "mint", "netflix", "uber", "brutalism", "glass", "mouve")
 PAGES = ("proxies", "profiles", "connections", "traffic", "rules", "logs", "tests", "settings", "home")
 
@@ -779,6 +780,9 @@ def dashboard_cards(app, server):
 
 def dashboard_loopback(home, language, output, executable, server, profile):
     """Test the cards through a fresh local core. Never probe default sites or a public IP."""
+    with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        if image.find(IP_FIXTURE) < 0:
+            raise RuntimeError("Dashboard IP checks require the offline IP lookup fixture")
     home.mkdir(mode=0o700)
     names = ("Apple", "Baidu", "Cloudflare", "GitHub", "Google", "YouTube")
     paths = [f"/diagnostics/{i}" for i in range(len(names))]
@@ -796,9 +800,37 @@ def dashboard_loopback(home, language, output, executable, server, profile):
     (home / "state.json").write_text(json.dumps(seed))
     with Driver(home, language, output, executable) as app:
         app.wait_visible("copy-port")
+        app.click("home-ip")
+        deadline = time.monotonic() + 6
+        while True:
+            app.run("wait 100")
+            location = app.element("home-ip")["label"]
+            if "192.0.2.42" in location:
+                break
+            assert time.monotonic() < deadline, location
+        assert location.count("🇯🇵") == 1 and "Kanto · Tokyo" in location, location
+        if sys.platform == "darwin" and language == "zh-CN":
+            assert "🇯🇵 日本 · Kanto · Tokyo" in location, location
+        app.click("tests")
+        app.wait_visible("ip-info")
+        app.shot("diagnostics-ip-location")
+        app.click("home")
+        app.run("wait 250")
         app.click("home-ip-visibility")
         app.run("wait 400")
         assert app.preferences()["hide_public_ip"]
+        hidden = app.element("home-ip")["label"]
+        for secret in ("192.0.2.42", "🇯🇵", "Japan", "日本", "Tokyo", "Kanto", "64512", "Example Network"):
+            assert secret not in hidden, hidden
+        app.click("tests")
+        app.run("wait 250")
+        app.element("copy-ip", False)
+        app.element("ip-info", False)
+        app.click("home")
+        app.run("wait 250")
+        app.click("home-ip-visibility")
+        app.run("wait 400")
+        assert app.element("home-ip")["label"] == location
         assert app.preferences()["test_sites"] == sites
         system = app.element("home-system")["label"]
         assert "Mihomo" in system and system.count(f"{LOCAL}:{port}") == 1, system
@@ -1710,8 +1742,8 @@ def main():
             # Reject stale drivers before any UI launch: their download button
             # could still reach the upstream catalog.
             with executable.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
-                if image.find(RULE_FIXTURE) < 0:
-                    parser.error("--extended requires a debug ui-driver build with the offline rule fixture")
+                if image.find(RULE_FIXTURE) < 0 or image.find(IP_FIXTURE) < 0:
+                    parser.error("--extended requires a debug ui-driver build with the offline rule and IP fixtures")
         if args.traffic_only:
             threading.Thread(target=sink.serve_forever, daemon=True).start()
             try:

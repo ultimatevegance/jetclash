@@ -442,6 +442,23 @@ impl Worker {
             };
             let result=match probe{
                 Probe::Via(..) => unreachable!("resolved above"),
+                // Exercise the same route checks, result and privacy UI in
+                // automation without querying a public address provider.
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                Probe::Ip if std::env::var_os("GPUI_KIT_DRIVER").is_some() => {
+                    Event::Ip(checks::IpInfo {
+                        ip: "192.0.2.42".into(),
+                        provider: "https://geo.jetclash.invalid/ip-ui-fixture".into(),
+                        country_code: "JP".into(),
+                        country: "Japan".into(),
+                        region: "Japan Kanto".into(),
+                        city: "Tokyo".into(),
+                        asn: Some(64512),
+                        asn_organization: "Example Network".into(),
+                        timezone: "Asia/Tokyo".into(),
+                        ..Default::default()
+                    })
+                }
                 Probe::Ip=>Event::Ip(checks::ip(route)?),
                 Probe::Media(None)=>Event::Media(checks::media(route)?),
                 Probe::Media(Some(name))=>Event::Media(vec![checks::media_one(&name,route)?]),

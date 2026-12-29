@@ -62,17 +62,6 @@ pub(in crate::ui) fn preview_sites(
     (first, second, lines)
 }
 
-fn country_flag(code: &str) -> String {
-    let bytes = code.trim().as_bytes();
-    if bytes.len() != 2 || !bytes.iter().all(u8::is_ascii_alphabetic) {
-        return String::new();
-    }
-    bytes
-        .iter()
-        .filter_map(|b| char::from_u32(0x1F1E6 + u32::from(b.to_ascii_uppercase() - b'A')))
-        .collect()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) struct DashboardReading {
     pub value: Option<(String, Rgba)>,
@@ -146,12 +135,7 @@ impl Diagnostics {
         };
         let route_compact = last.compact_path();
         let route_full = last.path();
-        let flag = country_flag(&info.country_code);
-        let value = if flag.is_empty() {
-            info.ip.clone()
-        } else {
-            format!("{flag} {}", info.ip)
-        };
+        let value = info.ip.clone();
         let location = address_location(info);
         let network = address_network(info);
         let (detail_primary, detail_secondary) = match (location.is_empty(), network.is_empty()) {
@@ -429,12 +413,13 @@ mod tests {
                 );
             }
             let visible = state.dashboard_reading(&Probe::Ip, path, &[], false, p, &|_| true);
-            assert_eq!(visible.detail_primary, "Kanto · JP · Tokyo");
+            assert_eq!(visible.detail_primary, "🇯🇵 Japan · Kanto · Tokyo");
             assert_eq!(
                 visible.detail_secondary,
                 "AS64512 · Carrier Corp · Example Org · Example ISP"
             );
-            assert!(visible.value.as_ref().unwrap().0.ends_with(ip));
+            assert_eq!(visible.value.as_ref().unwrap().0, ip);
+            assert_eq!(visible.tooltip_lines[0], visible.detail_primary);
             assert!(
                 visible
                     .tooltip_lines
@@ -478,7 +463,10 @@ mod tests {
         }));
         loc_only.finish(1, path, &Diagnostic::Ip, None);
         let reading = loc_only.dashboard_reading(&Probe::Ip, path, &[], false, p, &|_| true);
-        assert_eq!(reading.detail_primary, "California · US · Los Angeles");
+        assert_eq!(
+            reading.detail_primary,
+            "🇺🇸 United States · California · Los Angeles"
+        );
         assert!(reading.detail_secondary.contains("Mihomo 127.0.0.1:7897"));
 
         let mut net_only = Diagnostics::default();

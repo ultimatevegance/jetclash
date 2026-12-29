@@ -110,15 +110,48 @@ impl Outcome {
     }
 }
 
+fn country_label(code: &str, fallback: &str) -> String {
+    let code = code.trim().to_ascii_uppercase();
+    if code.len() != 2
+        || !code.bytes().all(|c| c.is_ascii_uppercase())
+        || matches!(code.as_str(), "XX" | "ZZ")
+    {
+        return fallback.into();
+    }
+    let flag: String = code
+        .bytes()
+        .filter_map(|c| char::from_u32(0x1F1E6 + u32::from(c - b'A')))
+        .collect();
+    #[cfg(target_os = "macos")]
+    if let Some(name) = jetclash_desktop::localized_country_name(&code, i18n::language()) {
+        return format!("{flag} {name}");
+    }
+    format!("{flag} {fallback}")
+}
+
 fn address_location(ip: &IpInfo) -> String {
-    let mut parts = vec![ip.region.as_str()];
-    if !ip.country_code.is_empty() && ip.country != ip.country_code && !ip.country.is_empty() {
-        parts.push(&ip.country_code);
+    let country = ip.country.trim();
+    let code = ip.country_code.trim();
+    let source = if country.is_empty() { code } else { country };
+    // Some providers supply only an alpha-2 country field. Never infer the
+    // flag from a city, subdivision, proxy name or a different lookup.
+    let label = country_label(if code.is_empty() { country } else { code }, source);
+    // IpInfo::region can already contain the provider's country prefix.
+    let region = ip.region.trim();
+    let subdivision = if region == source {
+        ""
+    } else {
+        region
+            .strip_prefix(source)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .unwrap_or(region)
+    };
+    let mut parts = vec![label.as_str(), subdivision];
+    let city = ip.city.trim();
+    if city != region && city != subdivision && city != source {
+        parts.push(city);
     }
-    if !ip.city.is_empty() && ip.city != ip.region {
-        parts.push(&ip.city);
-    }
-    parts.retain(|s| !s.is_empty());
+    parts.retain(|part| !part.is_empty());
     parts.join(" · ")
 }
 
@@ -883,6 +916,45 @@ mod diagnostic_path_tests {
     };
 
     #[test]
+    fn location_uses_the_country_code_once_and_deduplicates_the_city() {
+        let info = IpInfo {
+            country: "Japan".into(),
+            country_code: "jp".into(),
+            region: "Japan Tokyo".into(),
+            city: "Tokyo".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::address_location(&info), "🇯🇵 Japan · Tokyo");
+        for (country, code) in [("JP", "JP"), ("JP", ""), ("", "JP")] {
+            let label = super::address_location(&IpInfo {
+                country: country.into(),
+                country_code: code.into(),
+                region: "JP Kanto".into(),
+                city: "Tokyo".into(),
+                ..Default::default()
+            });
+            #[cfg(target_os = "macos")]
+            assert_eq!(label, "🇯🇵 Japan · Kanto · Tokyo");
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(label, "🇯🇵 JP · Kanto · Tokyo");
+        }
+    }
+
+    #[test]
+    fn location_never_infers_a_flag_from_an_ip_or_subdivision() {
+        let region_only = IpInfo {
+            ip: "192.0.2.42".into(),
+            region: "CA".into(),
+            city: "San Francisco".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::address_location(&region_only), "CA · San Francisco");
+        for code in ["", "XX", "ZZ", "A1", "JPN", "日本"] {
+            assert_eq!(super::country_label(code, "Unknown"), "Unknown");
+        }
+    }
+
+    #[test]
     fn address_summary_and_history_keep_distinct_details() {
         let info = IpInfo {
             ip: "2001:db8::1".into(),
@@ -902,7 +974,7 @@ mod diagnostic_path_tests {
         assert_eq!(super::address_network(&info), "AS64512 · Carrier · Example");
         let detail = Outcome::Address(info).detail();
         for value in [
-            "Japan Kanto · JP · Tokyo",
+            "🇯🇵 Japan · Kanto · Tokyo",
             "AS64512 · Carrier",
             "Example",
             "Asia/Tokyo",

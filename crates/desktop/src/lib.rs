@@ -13,6 +13,18 @@ mod artwork;
 mod tray;
 pub use artwork::{TrayColor, TrayStyle};
 
+/// Localize a provider's region code using the app language, independently
+/// of the user's system language. The operating system supplies the names.
+#[cfg(target_os = "macos")]
+pub fn localized_country_name(code: &str, language: &str) -> Option<String> {
+    use objc2_foundation::{NSLocale, NSString};
+    let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(language));
+    locale
+        .localizedStringForCountryCode(&NSString::from_str(code))
+        .map(|name| name.to_string())
+        .filter(|name| !name.is_empty() && name != code)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Show,
