@@ -92,10 +92,14 @@ static void compactMenu(NSMenu *root) {
     NSMenuItem *selected = [nodes itemAtIndex:2];
     jc_menu_node(selected, selected.title, @"999 ms", 3);
     assert(selected.state == NSControlStateValueOn && nodes.size.width <= sub + 1);
-    NSString *longName = @"🇭🇰 香港 · Very long proxy with a unique suffix";
+    NSString *longName = @"🇭🇰 香港 · Very long proxy with a unique suffix 02";
     jc_menu_reserve_node(nodes, longName);
     jc_menu_node(selected, longName, @"99 ms", 1);
     assert([selected.toolTip containsString:longName]);
+    assert([selected.attributedTitle.string containsString:@"02"]);
+    jc_menu_group(group, @"GLOBAL", longName, @"149 ms");
+    assert([group.attributedTitle.string containsString:@"02"]);
+    assert([group.toolTip containsString:longName]);
     assert(nodes.size.width <= 250);
 }
 

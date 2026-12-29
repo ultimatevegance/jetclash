@@ -45,6 +45,21 @@ static NSAttributedString *fit(NSAttributedString *value, CGFloat limit) {
     return out;
 }
 
+// Keep the trailing server number visible when multiple choices have
+// identical prefixes. Trim only at composed character boundaries.
+static NSAttributedString *fitNode(NSAttributedString *name, CGFloat limit) {
+    if (name.size.width <= limit) return name;
+    NSUInteger start = name.length;
+    for (int i = 0; i < 4 && start; ++i) {
+        start = [name.string rangeOfComposedCharacterSequenceAtIndex:start - 1].location;
+    }
+    NSAttributedString *tail = [name attributedSubstringFromRange:NSMakeRange(start, name.length - start)];
+    if (start == 0 || tail.size.width > limit * .55) return fit(name, limit);
+    NSMutableAttributedString *line = [fit(name, limit - tail.size.width) mutableCopy];
+    [line appendAttributedString:tail];
+    return line;
+}
+
 static NSAttributedString *columns(NSAttributedString *left, NSAttributedString *right, CGFloat width) {
     CGFloat space = width - right.size.width;
     NSMutableAttributedString *line = [fit(left, space - 10) mutableCopy];
@@ -75,17 +90,17 @@ void jc_menu_pair(NSMenuItem *item, NSString *name, NSString *value) {
 
 void jc_menu_group(NSMenuItem *item, NSString *name, NSString *selection, NSString *reading) {
     NSAttributedString *label = text(name, [NSFont menuFontOfSize:0], nil);
-    NSAttributedString *path = text(selection, [NSFont systemFontOfSize:11.5], NSColor.secondaryLabelColor);
+    NSAttributedString *path = text(selection, [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
     NSFont *digits = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
     BOOL measured = ![reading isEqual:@"—"];
     NSAttributedString *ms = fit(text(measured ? [@"  " stringByAppendingString:reading] : @"",
                                       digits, NSColor.secondaryLabelColor), 66);
     CGFloat available = mainWidth - MIN(86, label.size.width) - ms.size.width - 10;
-    NSMutableAttributedString *right = [fit(path, available) mutableCopy];
+    NSMutableAttributedString *right = [fitNode(path, available) mutableCopy];
     [right appendAttributedString:ms];
     item.attributedTitle = columns(label, right, mainWidth);
     item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %@", name, selection, reading];
-    item.toolTip = item.attributedTitle.length < name.length + selection.length + ms.length + 1
+    item.toolTip = path.size.width > available || label.size.width + right.size.width + 10 > mainWidth
         ? item.accessibilityLabel : nil;
 }
 
@@ -193,20 +208,22 @@ void jc_menu_node(NSMenuItem *item, NSString *name, NSString *reading, int tone)
     NSFont *font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightSemibold];
     CGFloat width = nodeWidth(item.menu);
     item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, reading];
-    item.toolTip = node.size.width + 65 > width ? item.accessibilityLabel : nil;
     NSColor *color;
     switch (tone) {
         case 1: color = NSColor.systemGreenColor; break;
         case 2: color = NSColor.systemOrangeColor; break;
         case 3: color = NSColor.systemRedColor; break;
         default:
-            item.attributedTitle = columns(node, text(tone == 4 ? @"…" : @"—", font,
-                                                       NSColor.secondaryLabelColor), width);
+            item.toolTip = item.accessibilityLabel;
+            item.attributedTitle = columns(fitNode(node, width - 25), text(tone == 4 ? @"…" : @"—", font,
+                                                          NSColor.secondaryLabelColor), width);
             return;
     }
     NSAttributedString *label = fit(text(reading, font, color), 48);
-    if (label.length < reading.length) item.toolTip = item.accessibilityLabel;
     NSSize size = NSMakeSize(MAX(43, ceil(label.size.width) + 10), 15);
+    CGFloat available = width - size.width - 10;
+    item.toolTip = node.size.width > available || label.size.width < [reading sizeWithAttributes:
+        @{NSFontAttributeName:font}].width ? item.accessibilityLabel : nil;
     NSImage *badge = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
         [[color colorWithAlphaComponent:.18] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:7.5 yRadius:7.5] fill];
@@ -216,7 +233,7 @@ void jc_menu_node(NSMenuItem *item, NSString *name, NSString *reading, int tone)
         [text(label.string, font, ink) drawAtPoint:p];
         return YES;
     }];
-    item.attributedTitle = columns(node, attachment(badge), width);
+    item.attributedTitle = columns(fitNode(node, available), attachment(badge), width);
 }
 
 // Keep the dashboard command native. Expose health and uptime on hover,
