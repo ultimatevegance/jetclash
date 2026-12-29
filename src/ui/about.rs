@@ -81,6 +81,9 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
+        "v1.0.5" => Some(t(
+            "Check Claude and ChatGPT in Diagnostics, review the last test after restarting and retest individual services or proxies.",
+        )),
         "v1.0.4" if cfg!(windows) => Some(app_transfer::manual_update_note()),
         "v1.0.4" => Some(t(
             "Download app updates in the background and choose when to restart. See the selected proxy in the tray, check core uptime and hide your public IP on the dashboard.",

@@ -35,6 +35,8 @@ Developers can also [build from source](#build-from-source) with the pinned stab
 
 Screenshots show the native app with synthetic data.
 
+**Share a subscription by QR code** — In **Profiles**, click **…** on a remote subscription, then choose **Share subscription → Show QR code** in the bottom panel. The code is generated locally and contains the entire subscription URL. Only show it to people you trust. Local YAML profiles and individual proxy nodes have no sharing action.
+
 ### Routing, UI, and diagnostics
 
 - **Proxies:** Browse groups in collapsible accordion cards or split view, sort by default/name/latency, favorite nodes, filter by search, and run concurrent delay tests with automatic single retry on transient timeout. In Rule mode, **Switch parent** can also align the manual parent group when selecting a node.
@@ -45,6 +47,11 @@ Screenshots show the native app with synthetic data.
 - **[Connections](docs/network-debugging.md):** Inspect active flows, freeze anonymous summaries, or create/edit a local rule for the **active profile** directly from a row. Connections, Rules, and Logs each preserve their own search filters across page switches.
 - **Overview cards** — Use the layout button in **Overview** to show **Public IP**, **Sites** or **System information**. The IP card shows the country flag beside the location, followed by the network and ASN. Sites shows the success count, average latency and individual readings. Hover for the full results. System information includes the active route, core and listening port. Open **Diagnostics** for more tests.
 - **Overview privacy and uptime** — The clock shows how long the current core has been running. The eye button hides the IP, location and network details across Overview, Diagnostics and history. JetClash remembers this choice across restarts.
+- **Diagnostics** — Media unlock distinguishes service access from region-only checks. Sites shows the reachable count, average and range over successful measurements. Select **Issues only** to see restrictions and failures. Click a result for its route and time.
+- **[AI environment](docs/releases/v1.0.5.md)** — Open **Diagnostics → AI environment**. Choose a test route and run all checks, a single service or one row. Compare Claude and ChatGPT across the web, sign-in and anonymous API endpoints. Click a reading to see the destination, time and troubleshooting guidance. The API can return 401 over a working connection. JetClash does not sign in, supply keys or test model access.
+- **Exit IP** — [IPQuery](https://ipquery.io/developers/fields) reports a 0–100 network risk score and flags for hosting, VPN, proxy, Tor and mobile networks. Higher scores indicate greater network risk. It cannot predict account restrictions. [GeoJS](https://www.geojs.io/docs/general/) reports regions over IPv4 and IPv6. Results apply to each destination, so split routes can produce different exits. **Copy redacted report** keeps the score, flags and response timings while omitting addresses, locations, network owners and node names.
+- **Last test** — JetClash restores the last completed IP, AI service, media, site and proxy node results for matching configurations and targets. A retest keeps the previous reading visible until the new result arrives. A clock beside a delay or an asterisk in the tray marks a restored value. Hover over the reading in Overview or Proxies for the time. Restoring results neither starts a probe nor suppresses scheduled checks.
+- **Local storage** — `diagnostics-v1.json` and `latency-v1.json` live in the app data directory, outside configuration backups. The eye button controls visibility. The public IP, location and network details remain in plain text on this device. History shows up to 200 entries and restores only the latest results on restart. To delete saved diagnostics and node delays together, choose **Diagnostics → History → Clear test results** and confirm.
 - **Overview charts:** Use the line and bar buttons at the top of Overview to switch all four charts. Lines are the default. In the live traffic bar chart, downloads extend above the center line and uploads below it. Hover over a column to see both rates at the same time. JetClash saves this choice separately from Traffic statistics.
 - **Traffic statistics:** Choose 5 minutes, 1 hour, 6 hours or 24 hours. Follow transfer rates on a line chart, hover over a bar to inspect one interval, or compare shares in the ring chart. Group traffic by app, destination, proxy chain or protocol. Search the breakdown, sort by total, download or upload, and select a result to see related connections. Percentages refer to all observed bytes in the selected range, even during a search. Short connections, missing labels and entries outside the top ten can contribute to **Other or unidentified**.
 - **Sampling and privacy:** Charts keep updating while the window is visible, even when another app has focus. Averages use only observed intervals. Usage and labels, including destination hosts, stay in memory for up to 24 hours. Clear them from Traffic statistics, clear connection history or quit the app.
@@ -89,6 +96,15 @@ python3 scripts/verify-package.py
 ```
 
 Preparation downloads pinned files. Packaging writes to `dist/`. On macOS, run `python3 scripts/package-dmg.py` after verification to create a DMG. See [engine preparation](engines/README.md) and [packaging](packaging/README.md).
+
+Check restoration, retesting and clearing in temporary profiles. The public IP, AI and media checks use offline fixtures. Site and proxy delays use loopback servers.
+
+```sh
+cargo build --locked --features ui-driver
+python3 scripts/verify-ui.py --diagnostics-only --lang en
+python3 scripts/verify-ui.py --ai-only --lang en
+python3 scripts/verify-latency.py
+```
 
 ## License and data
 

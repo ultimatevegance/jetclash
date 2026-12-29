@@ -552,7 +552,7 @@ pub(super) fn preview_release() -> std::result::Result<app::Release, app::CheckE
     app::check_metadata(
         env!("CARGO_PKG_VERSION"),
         br#"{"id":1503425207,"full_name":"ultimatevegance/jetclash","private":false,"owner":{"id":9568495}}"#,
-        br#"{"tag_name":"v1.0.5","html_url":"https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.5","draft":false,"prerelease":false}"#,
+        br#"{"tag_name":"v1.0.6","html_url":"https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.6","draft":false,"prerelease":false}"#,
     )
 }
 
