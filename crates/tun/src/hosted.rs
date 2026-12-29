@@ -58,8 +58,8 @@ impl std::fmt::Display for UnknownLaunch {
 }
 impl std::error::Error for UnknownLaunch {}
 
-/// The service confirmed a clean stop but the desktop has not yet seen
-/// the original DNS resolver return. The recovery record is still required.
+/// The service confirmed a clean stop but the desktop could not verify
+/// removal of tunnel DNS. The recovery record is still required.
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 pub struct DnsNotRestored;
@@ -500,7 +500,6 @@ impl Approval for Broker {
     fn before(&self) -> bool {
         self.before_commit()
     }
-    #[cfg(windows)]
     fn before_recovery(&self) -> bool {
         self.can_reconcile()
     }
@@ -513,7 +512,7 @@ impl Approval for Broker {
 }
 
 // The service can attest process exit even if its network audit failed.
-// A clean service receipt still needs the desktop's original DNS baseline.
+// A clean service receipt still needs the desktop's independent DNS audit.
 fn confirm_cleanup(clean: bool, attempted: bool, guard: &impl Approval) -> Cleanup {
     if !clean {
         return Err(UNCLEAN);

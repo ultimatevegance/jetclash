@@ -43,7 +43,6 @@ fn read(id: libc::clockid_t) -> Option<Duration> {
 pub(super) struct WakeWindow {
     previous: Option<Clocks>,
     until: Option<Duration>,
-    pub(super) waiting_for_uplink: bool,
 }
 
 impl WakeWindow {
@@ -51,35 +50,35 @@ impl WakeWindow {
         Self {
             previous,
             until: None,
-            waiting_for_uplink: false,
         }
     }
 
-    pub(super) fn advance(&mut self, current: Option<Clocks>) {
-        self.until = current.and_then(|now| self.deadline(now));
-        self.previous = current;
-    }
-
-    fn deadline(&self, now: Clocks) -> Option<Duration> {
-        let old = self.previous?;
+    pub(super) fn advance(&mut self, current: Option<Clocks>) -> Option<()> {
+        let old = std::mem::replace(&mut self.previous, current)?;
+        let now = current?;
         let awake = now.uptime.checked_sub(old.uptime)?;
         let elapsed = now.before.checked_sub(old.after)?;
-        let until = if !self.waiting_for_uplink && elapsed.saturating_sub(awake) >= MIN_SLEEP {
+        if self.until.is_none() && elapsed.saturating_sub(awake) >= MIN_SLEEP {
             // Charge all awake time since the last heartbeat. Sleeping again
             // during a single outage cannot postpone its deadline.
-            now.before.checked_add(MAX_RECOVERY.checked_sub(awake)?)?
-        } else {
-            self.until?
-        };
-        (now.after < until).then_some(until)
+            self.until = Some((now.before - awake).checked_add(MAX_RECOVERY)?);
+        }
+        Some(())
     }
 
-    // A second sleep can occur inside scutil. Check the continuous clock
-    // against the original deadline again before accepting its observation.
-    pub(super) fn covers_sample(&self, end: Option<Clocks>) -> bool {
-        let (Some(start), Some(end), Some(until)) = (self.previous, end, self.until) else {
+    pub(super) fn recovered(&mut self) {
+        self.until = None;
+    }
+
+    // An awake outage starts at the first tunnel-only probe. Include the
+    // entire scutil read, even if the machine sleeps while it is running.
+    pub(super) fn covers_sample(&mut self, end: Option<Clocks>) -> bool {
+        let (Some(start), Some(end)) = (self.previous, end) else {
             return false;
         };
+        let until = *self
+            .until
+            .get_or_insert_with(|| start.before.saturating_add(MAX_RECOVERY));
         end.before >= start.after && end.uptime >= start.uptime && end.after < until
     }
 }

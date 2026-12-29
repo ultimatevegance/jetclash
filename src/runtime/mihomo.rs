@@ -128,6 +128,8 @@ fn stop_result(restored: Result<()>, stopped: Result<()>, released: Result<()>) 
 }
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
+const PORT_SETTLE: Duration = Duration::from_millis(1500);
+const PORT_POLL: Duration = Duration::from_millis(40);
 const DNS_UNAVAILABLE: &str =
     msgid!("DNS listener unavailable. Check the address and both TCP and UDP ports.");
 const GEO: &[&str] = &["Country.mmdb", "geoip.dat", "geosite.dat"];
@@ -294,6 +296,17 @@ fn terminate(child: &mut Child) -> Result<()> {
 fn available(port: u16, udp: bool) -> bool {
     TcpListener::bind((LOCAL, port)).is_ok() && (!udp || UdpSocket::bind((LOCAL, port)).is_ok())
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct PortInUse(u16);
+
+impl std::fmt::Display for PortInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Port already in use: {}", self.0)
+    }
+}
+
+impl std::error::Error for PortInUse {}
 
 fn unused(n: &Network, avoid: &[u16]) -> Result<u16> {
     let free = |port: u16| {
@@ -693,6 +706,23 @@ impl Plan {
     }
 
     fn preflight(&self, old: Option<&Plan>) -> Result<()> {
+        // Pre-stop checks must leave the old core alone. At launch, allow
+        // one shared deadline for all of its sockets to finish closing.
+        if old.is_some() {
+            return self.probe_ports(old);
+        }
+        let deadline = Instant::now() + PORT_SETTLE;
+        loop {
+            let result = self.probe_ports(None);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if result.is_ok() || left.is_zero() {
+                return result;
+            }
+            thread::sleep(PORT_POLL.min(left));
+        }
+    }
+
+    fn probe_ports(&self, old: Option<&Plan>) -> Result<()> {
         let held = |p| old.is_some_and(|o| o.ports().any(|a| a == p));
         for port in self.ports() {
             ensure!(
@@ -701,7 +731,7 @@ impl Plan {
                         port,
                         port == self.endpoints.mixed || Some(port) == self.net.socks_port
                     ),
-                "Port already in use: {port}"
+                PortInUse(port)
             );
         }
         self.preflight_dns(old)?;
@@ -2526,6 +2556,49 @@ mod tests {
         next.endpoints.mixed = old.endpoints.mixed;
         next.net.pac_script.push_str("// changed");
         assert!(!same_proxy(&old, &next));
+    }
+
+    #[test]
+    fn preflight_waits_for_both_transports_of_an_inherited_listener() -> Result<()> {
+        let mut ports = crate::fixture_ports::FixturePorts::default();
+        let (tcp, udp, mixed) = ports.pair(LOCAL)?;
+        let mut next = plan();
+        next.endpoints.mixed = mixed;
+        next.endpoints.controller = ports.pair(LOCAL)?.2;
+        next.preflight(Some(&next))?;
+        assert!(next.probe_ports(None).is_err());
+        drop(tcp);
+        assert!(next.probe_ports(None).is_err());
+        let closing = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(85));
+            drop(udp);
+        });
+        next.preflight(None)?;
+        closing.join().unwrap();
+        assert_eq!(next.endpoints.mixed, mixed);
+        Ok(())
+    }
+
+    #[test]
+    fn persistent_mixed_conflict_uses_a_temporary_cold_endpoint() -> Result<()> {
+        let mut ports = crate::fixture_ports::FixturePorts::default();
+        let (_tcp, _udp, mixed) = ports.pair(LOCAL)?;
+        let mut previous = plan();
+        previous.net.mixed_port = mixed;
+        previous.endpoints.mixed = mixed;
+        previous.endpoints.controller = ports.pair(LOCAL)?.2;
+        let mut next = previous.clone();
+        next.endpoints = Plan::endpoints(&next.net, Some(&previous), None)?;
+        assert_eq!(next.endpoints.mixed, mixed);
+        let start = Instant::now();
+        let error = next.preflight(None).unwrap_err();
+        assert!(start.elapsed() >= PORT_SETTLE);
+        assert_eq!(error.downcast_ref::<PortInUse>(), Some(&PortInUse(mixed)));
+        let fallback = Plan::endpoints(&next.net, None, None)?;
+        assert_ne!(fallback.mixed, mixed);
+        assert_eq!(next.net.mixed_port, mixed);
+        assert!(available(fallback.mixed, true));
+        Ok(())
     }
 
     #[test]

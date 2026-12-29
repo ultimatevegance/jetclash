@@ -1,6 +1,7 @@
 use super::*;
 use jetclash_tun::{Action, Status};
 use shell::NoticeKind;
+use std::borrow::Cow;
 
 pub(super) const MANAGED: bool = cfg!(any(target_os = "macos", target_os = "linux", windows));
 
@@ -192,38 +193,35 @@ fn message(status: Status) -> &'static str {
     }
 }
 
-pub(super) fn consent(action: Action) -> (&'static str, &'static str, &'static str) {
+pub(super) fn consent(action: Action) -> (&'static str, Cow<'static, str>, &'static str) {
+    // Install and repair can complete an explicit enable request. Explain
+    // routing here instead of promising another prompt or that TUN stays off.
+    let routing = || {
+        t(
+            "TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.",
+        )
+    };
     match action {
         Action::Install => (
             t("Install the JetClash TUN service?"),
-            if cfg!(any(target_os = "macos", windows)) {
-                t(
-                    "Installation requires administrator approval. After you confirm TUN separately, the service runs the bundled Mihomo with system privileges to manage the adapter, routes and DNS. It stays installed when TUN is off.",
-                )
-            } else {
-                t(
-                    "Administrator approval lets the service manage the virtual adapter, routes and DNS. It stays installed so you can toggle TUN and switch proxies without authorizing again. Enabling TUN requires separate confirmation.",
-                )
-            },
+            format!("{}\n\n{}", message(Status::NotInstalled), routing()).into(),
             t("Install service"),
         ),
         Action::OpenSettings => (
             t("Allow JetClash in the background"),
-            message(Status::ApprovalRequired),
+            message(Status::ApprovalRequired).into(),
             t("Open Login Items"),
         ),
         Action::Repair => (
             t("Repair the JetClash TUN service?"),
-            t(
-                "Reconfigure the service for this version of JetClash. Administrator approval may be required. TUN will stay off.",
-            ),
+            routing().into(),
             t("Repair service"),
         ),
         Action::Uninstall => (
             t("Uninstall the JetClash TUN service?"),
             t(
                 "Remove the system service. Administrator approval may be required. To use TUN again, reinstall and authorize the service.",
-            ),
+            ).into(),
             t("Uninstall service"),
         ),
     }
@@ -232,7 +230,7 @@ pub(super) fn consent(action: Action) -> (&'static str, &'static str, &'static s
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Offer(Action),
-    ConfirmEnable,
+    Enable,
     Report,
 }
 
@@ -241,7 +239,7 @@ fn next(intent: Intent, action: Option<Action>, status: Status, current: bool) -
         return Next::Report;
     }
     match status {
-        Status::Ready => Next::ConfirmEnable,
+        Status::Ready => Next::Enable,
         Status::NotInstalled if action.is_none() => Next::Offer(Action::Install),
         Status::NeedsRepair if action.is_none() => Next::Offer(Action::Repair),
         Status::ApprovalRequired
@@ -416,19 +414,13 @@ impl JetClash {
             .unwrap_or(Status::Failed);
         let unchanged = Arc::ptr_eq(&request.state, &self.state) && request.core == self.core;
         self.tun_service.status = unchanged.then_some(status);
-        if self.modal() || self.suspended || (!w.is_visible() && !driven()) {
+        if self.modal() {
             return true;
         }
         let current = success && unchanged && request.followup && self.can_manage_tun();
         match next(request.intent, request.action, status, current) {
             Next::Offer(action) => self.confirm_tun_service(action, request.intent, w, cx),
-            Next::ConfirmEnable => self.confirm(
-                t("Enable TUN?").into(),
-                t("TUN uses only the bundled stable core. By default it manages system DNS and routes, and removes temporary settings when turned off. Switching may briefly interrupt connections.\n\nAfter quitting or stopping the core, turn TUN on again manually. Service authorization is retained.").into(),
-                self.tun_request(true),
-                w,
-                cx,
-            ),
+            Next::Enable => self.send(self.tun_request(true), cx),
             Next::Report => {
                 let text = if !unchanged {
                     t("State changed. Check the TUN service again.")
@@ -563,14 +555,38 @@ mod tests {
     }
 
     #[test]
-    fn first_use_requires_separate_consent_and_never_repeats_a_failed_step() {
+    fn ready_enables_directly_only_for_a_current_enable_request() {
+        for action in [
+            None,
+            Some(Action::Install),
+            Some(Action::Repair),
+            Some(Action::OpenSettings),
+        ] {
+            assert_eq!(
+                next(Intent::Enable, action, Status::Ready, true),
+                Next::Enable
+            );
+        }
+        assert_eq!(
+            next(Intent::Enable, Some(Action::Uninstall), Status::Ready, true),
+            Next::Report
+        );
+    }
+
+    #[test]
+    fn service_changes_require_consent_and_never_repeat_a_failed_step() {
         assert_eq!(
             next(Intent::Enable, None, Status::NotInstalled, true),
             Next::Offer(Action::Install)
         );
         assert_eq!(
-            next(Intent::Enable, Some(Action::Install), Status::Ready, true),
-            Next::ConfirmEnable
+            next(Intent::Enable, None, Status::NeedsRepair, true),
+            Next::Offer(Action::Repair)
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            next(Intent::Enable, None, Status::ApprovalRequired, true),
+            Next::Offer(Action::OpenSettings)
         );
         assert_eq!(
             next(

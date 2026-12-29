@@ -64,7 +64,13 @@ enum Peer {
 
 pub(crate) struct Broker {
     peer: Peer,
-    dns: Mutex<Option<dns::Audit>>,
+    dns: Dns,
+}
+
+enum Dns {
+    Disabled,
+    Session(Mutex<dns::Audit>),
+    Recovery,
 }
 
 // SAFETY: the pin is an immutable NSString or an owned hash. Each connection has
@@ -74,11 +80,24 @@ unsafe impl Sync for Broker {}
 
 impl Broker {
     pub(crate) fn new(policy: &Policy) -> Result<Self> {
-        let dns = policy
-            .adapter
-            .registers_dns()
-            .then(|| dns::Audit::prepare(policy.ipv6))
-            .transpose()?;
+        Self::with_dns(if policy.adapter.registers_dns() {
+            Dns::Session(Mutex::new(dns::Audit::prepare(policy.ipv6)?))
+        } else {
+            Dns::Disabled
+        })
+    }
+
+    // A new desktop recovering a marker has no live uplink baseline. Check
+    // for absence on both sides of Reconcile, even if Wi-Fi is still down.
+    pub(crate) fn for_recovery(policy: &Policy) -> Result<Self> {
+        Self::with_dns(if policy.adapter.registers_dns() {
+            Dns::Recovery
+        } else {
+            Dns::Disabled
+        })
+    }
+
+    fn with_dns(dns: Dns) -> Result<Self> {
         let peer = if crate::mac_install::local_build() {
             Peer::Local(local::peer()?)
         } else {
@@ -87,10 +106,7 @@ impl Broker {
                 NonNull::new(unsafe { jc_service_peer() }).context("TUN service unavailable")?,
             )
         };
-        Ok(Self {
-            peer,
-            dns: Mutex::new(dns),
-        })
+        Ok(Self { peer, dns })
     }
 
     pub(crate) fn connect(&self) -> Result<UnixStream> {
@@ -113,13 +129,25 @@ impl Broker {
     }
 
     fn audit(&self, check: impl FnOnce(&mut dns::Audit) -> Result<()>) -> bool {
-        self.dns
-            .lock()
-            .is_ok_and(|mut audit| audit.as_mut().is_none_or(|a| check(a).is_ok()))
+        match &self.dns {
+            Dns::Disabled => true,
+            Dns::Recovery => false,
+            Dns::Session(audit) => audit
+                .lock()
+                .is_ok_and(|mut audit| check(&mut audit).is_ok()),
+        }
     }
 
     pub(crate) fn before_commit(&self) -> bool {
         self.audit(dns::Audit::before_commit)
+    }
+
+    pub(crate) fn can_reconcile(&self) -> bool {
+        match self.dns {
+            Dns::Disabled => true,
+            Dns::Recovery => dns::verify_removal().is_ok(),
+            Dns::Session(_) => false,
+        }
     }
 
     pub(crate) fn verify_dns(&self, first: bool) -> bool {
@@ -127,7 +155,10 @@ impl Broker {
     }
 
     pub(crate) fn dns_removed(&self) -> bool {
-        self.audit(dns::Audit::removed)
+        match self.dns {
+            Dns::Recovery => self.can_reconcile(),
+            _ => self.audit(dns::Audit::removed),
+        }
     }
 }
 

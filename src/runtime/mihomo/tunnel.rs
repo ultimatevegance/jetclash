@@ -458,6 +458,13 @@ fn switch_failure(error: anyhow::Error, cleanup: anyhow::Error) -> anyhow::Error
         .context(UnconfirmedTun::General)
 }
 
+// Never retry a launch or validation failure just because its message
+// mentions this port. Only the pre-spawn bind probe returns PortInUse.
+fn can_reassign_mixed(error: &anyhow::Error, network: &Network, mixed: u16) -> bool {
+    error.downcast_ref::<PortInUse>() == Some(&PortInUse(mixed))
+        && !network.active_forwards().any(|f| f.local_port == mixed)
+}
+
 impl Mihomo {
     /// Called only by the confirmed, snapshot-checked TUN command. Neither an
     /// automatic restart nor a profile switch can enter this path.
@@ -623,8 +630,37 @@ impl Mihomo {
         next.inherit_route(&previous);
         next.validate()?;
         self.finish_stop(Ok(()), Process::stop)?;
-        self.launch(next)?;
+        self.launch_after_tun(&ordinary, &previous, next)
+    }
+
+    fn launch_after_tun(&mut self, ordinary: &State, previous: &Plan, next: Plan) -> Result<()> {
+        let mixed = next.endpoints.mixed;
+        let mut rebind = false;
+        if let Err(error) = self.launch(next) {
+            if !can_reassign_mixed(&error, &ordinary.network, mixed) {
+                return Err(error);
+            }
+            // A published manual proxy or PAC must not keep pointing at a
+            // port now owned by another process. Rebind only after readback.
+            rebind = self.proxy.active();
+            self.restore_lease()?;
+            let mut fallback = Plan::build(
+                &self.root,
+                ordinary,
+                ordinary.active(),
+                None,
+                Target::Local,
+                None,
+                None,
+            )?;
+            fallback.inherit_route(previous);
+            fallback.validate()?;
+            self.launch(fallback)?;
+        }
         previous.verify_route(self.api()?)?;
+        if rebind {
+            self.set_proxy(true)?;
+        }
         self.live.as_mut().context(UNVERIFIED)?.activate();
         Ok(())
     }
@@ -926,6 +962,62 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_an_unpinned_mixed_listener_can_move_after_stop() {
+        use crate::data::{ForwardProtocol, PortForward};
+        let mut net = Network::default();
+        let mixed = net.mixed_port;
+        let busy = anyhow::Error::new(PortInUse(mixed));
+        assert!(can_reassign_mixed(&busy, &net, mixed));
+        assert!(!can_reassign_mixed(&busy, &net, mixed + 1));
+        let unrelated = anyhow::Error::msg(busy.to_string());
+        assert!(!can_reassign_mixed(&unrelated, &net, mixed));
+        net.forwards.push(PortForward {
+            enabled: true,
+            protocol: ForwardProtocol::Udp,
+            local_port: mixed,
+            target_host: "example.invalid".into(),
+            target_port: 443,
+            proxy: "DIRECT".into(),
+        });
+        assert!(!can_reassign_mixed(&busy, &net, mixed));
+        net.forwards[0].enabled = false;
+        assert!(can_reassign_mixed(&busy, &net, mixed));
+    }
+
+    #[test]
+    #[ignore = "verified ordinary Mihomo, simulated handoff and loopback listeners only"]
+    fn occupied_mixed_port_after_tun_keeps_a_live_core_and_dashboard_route() -> Result<()> {
+        crate::watchdog::libtest_entry()?;
+        let temp = tempfile::tempdir()?;
+        let mut core = Mihomo::new(&temp.path().canonicalize()?);
+        let mut ports = crate::fixture_ports::FixturePorts::default();
+        let mut state = State::default();
+        let mixed = ports.pair(LOCAL)?.2;
+        state.network.mixed_port = mixed;
+        state.profiles[0].yaml = "proxy-groups: [{name: Select, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,Select']".into();
+        core.start(&state)?;
+        core.api()?.choose("Select", Some("REJECT"))?;
+        core.api()?.set_mode("direct")?;
+        let mut previous = core.live.as_ref().unwrap().plan.clone();
+        previous.capture_route(core.api()?)?;
+        let next = previous.clone();
+        core.stop()?;
+
+        // Claim the inherited listener after Stop without opening a real
+        // service session, changing the host proxy or requesting a device.
+        let _other = UdpSocket::bind((LOCAL, mixed))?;
+        core.launch_after_tun(&state, &previous, next)?;
+        let status = core.status();
+        assert!(status.running && !status.tun && !status.tun_unknown);
+        assert_ne!(status.mixed, mixed);
+        assert_eq!(state.network.mixed_port, mixed);
+        assert_eq!(core.api()?.config()?.mixed_port, status.mixed);
+        assert_eq!(core.api()?.mode()?, "direct");
+        assert_eq!(core.api()?.selection("Select")?.as_deref(), Some("REJECT"));
+        core.stop()
     }
 
     #[test]

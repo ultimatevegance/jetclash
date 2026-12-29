@@ -17,7 +17,7 @@ use wake::{Clocks, WakeWindow};
 const SCUTIL: &str = "/usr/sbin/scutil";
 const TUN_DNS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(198, 18, 0, 2));
 // configd's dnsinfo.h: a second catch-all makes this otherwise implicit
-// priority visible. An explicitly configured priority must never change.
+// priority visible. Preserve any explicit priority during publication.
 const DEFAULT_SEARCH_ORDER: u32 = 200_000;
 const READ_LIMIT: Duration = Duration::from_millis(750);
 const SETTLE: Duration = Duration::from_secs(2);
@@ -90,7 +90,7 @@ impl<'a> Resolver<'a> {
     }
 }
 
-// Retain the original default resolver only in memory. Never log it or write
+// Retain the verified uplink resolver only in memory. Never log it or write
 // it back over another owner's settings, including after a network change.
 #[derive(PartialEq, Eq)]
 struct DefaultResolver {
@@ -104,18 +104,27 @@ struct Snapshot {
     managed: Option<bool>,
 }
 
-// A live tunnel can briefly be the only unicast resolver after system sleep.
-// This is never a baseline, evidence of initial publication, or proof of removal.
+// Only a complete snapshot can establish a baseline or prove publication.
 enum Observation {
     Complete(Snapshot),
     TunnelOnly { ipv6: bool, search: Vec<String> },
+    Offline,
 }
 
 fn parse(text: &str) -> Option<Snapshot> {
     match observation(text)? {
         Observation::Complete(snapshot) => Some(snapshot),
-        Observation::TunnelOnly { .. } => None,
+        Observation::TunnelOnly { .. } | Observation::Offline => None,
     }
+}
+
+// The service separately attests the adapter, routes and DNS registration.
+// Never require configd to resurrect an uplink that may no longer exist.
+fn clean(text: &str) -> bool {
+    matches!(
+        observation(text),
+        Some(Observation::Offline | Observation::Complete(Snapshot { managed: None, .. }))
+    )
 }
 
 impl Snapshot {
@@ -148,6 +157,7 @@ fn observation(text: &str) -> Option<Observation> {
     let mut managed_aaaa = false;
     let mut implicit = false;
     let mut other_resolver = false;
+    let mut mdns = std::collections::HashSet::new();
     let mut ordinary = None;
     let mut search = None;
     while let Some(line) = lines.next() {
@@ -238,7 +248,9 @@ fn observation(text: &str) -> Option<Observation> {
                 flags == "Request A records, Request AAAA records",
             ));
         } else if group != 0
-            || !r.domain.is_some_and(|d| MDNS_ZONES.contains(&d))
+            || !r
+                .domain
+                .is_some_and(|d| MDNS_ZONES.contains(&d) && mdns.insert(d))
             || r.options != Some("mdns")
             || r.count != 0
             || r.special
@@ -261,9 +273,12 @@ fn observation(text: &str) -> Option<Observation> {
         .map(str::to_owned)
         .collect();
     let Some((order, fields, ordinary_aaaa)) = ordinary else {
-        return (!other_resolver).then_some(Observation::TunnelOnly {
-            ipv6: managed?,
-            search,
+        if other_resolver {
+            return None;
+        }
+        return Some(match managed {
+            Some(ipv6) => Observation::TunnelOnly { ipv6, search },
+            None => Observation::Offline,
         });
     };
     // scutil omits order when it is zero. configd can omit it on a lone
@@ -293,6 +308,16 @@ fn sample(timeout: Duration) -> Result<String> {
 
 fn read(timeout: Duration) -> Option<Snapshot> {
     parse(&sample(timeout).ok()?)
+}
+
+pub(super) fn verify_removal() -> Result<()> {
+    verify_removal_with(sample)
+}
+
+fn verify_removal_with(mut observe: impl FnMut(Duration) -> Result<String>) -> Result<()> {
+    settle(SETTLE, |timeout| {
+        observe(timeout).is_ok_and(|text| clean(&text))
+    })
 }
 
 fn settle(budget: Duration, mut probe: impl FnMut(Duration) -> bool) -> Result<()> {
@@ -367,9 +392,10 @@ impl Audit {
         mut clocks: impl FnMut() -> Option<Clocks>,
         mut observe: impl FnMut(Duration) -> Result<String>,
     ) -> Result<()> {
-        if let Some(window) = &mut self.wake {
-            window.advance(clocks());
-        }
+        let clock_ok = self
+            .wake
+            .as_mut()
+            .is_some_and(|window| window.advance(clocks()).is_some());
         if self.next.is_some_and(|time| now >= time) {
             // Retry a failed read once, within this heartbeat. Never retry a
             // parsed mismatch or an ambiguous/unsafe resolver configuration.
@@ -393,40 +419,53 @@ impl Audit {
             })?;
             let observed = observation(&text).context(UNCONFIRMED)?;
             ensure!(Instant::now() < deadline, UNCONFIRMED);
-            let waiting = matches!(observed, Observation::TunnelOnly { .. });
             self.next = Some(match observed {
                 Observation::Complete(snapshot) => {
-                    ensure!(snapshot.active(&self.original, self.ipv6), UNCONFIRMED);
+                    // The parser has checked reachability, family coverage and
+                    // strict precedence. DHCP may have replaced the uplink.
+                    ensure!(snapshot.managed == Some(self.ipv6), UNCONFIRMED);
+                    if !snapshot.active(&self.original, self.ipv6) {
+                        self.original = snapshot.default;
+                        // configd hides this priority again on a lone default.
+                        if self.original.order == Some(DEFAULT_SEARCH_ORDER) {
+                            self.original.order = None;
+                        }
+                    }
+                    if let Some(window) = &mut self.wake {
+                        window.recovered();
+                    }
                     now + INTERVAL
                 }
                 Observation::TunnelOnly { ipv6, search } => {
                     // Each check follows a fresh service attestation of the
                     // interface, routes and exact reserved DNS registration.
-                    // Keep the original baseline; recheck every heartbeat
-                    // without blocking Stop or extending the wake deadline.
+                    // Keep the last verified baseline and recheck every
+                    // heartbeat without blocking Stop or extending the gap.
                     ensure!(
-                        self.wake
-                            .as_ref()
-                            .is_some_and(|window| window.covers_sample(clocks()))
+                        clock_ok
+                            && self
+                                .wake
+                                .as_mut()
+                                .is_some_and(|window| window.covers_sample(clocks()))
                             && ipv6 == self.ipv6
                             && (search.is_empty() || search == self.original.search),
                         UNCONFIRMED
                     );
                     now
                 }
+                Observation::Offline => anyhow::bail!(UNCONFIRMED),
             });
-            if let Some(window) = &mut self.wake {
-                window.waiting_for_uplink = waiting;
-            }
         }
         Ok(())
     }
 
     pub(super) fn removed(&mut self) -> Result<()> {
+        self.removed_with(sample)
+    }
+
+    fn removed_with(&mut self, observe: impl FnMut(Duration) -> Result<String>) -> Result<()> {
         if self.next.is_some() {
-            settle(SETTLE, |timeout| {
-                read(timeout).is_some_and(|snapshot| snapshot.restored(&self.original))
-            })?;
+            verify_removal_with(observe)?;
             self.next = None;
             self.wake = None;
         }
@@ -475,19 +514,10 @@ mod tests {
 
     // Without a primary service, configd can omit the first resolver's order
     // and query flags while retaining all six Bonjour zones. No scoped group.
-    fn sleeping_uplink() -> String {
-        let mut text = tunnel_only()
-            .replace("  order    : 1\n", "")
-            .replace(", Request A records, Request AAAA records", "");
-        for (number, zone) in [
-            (2, "local"),
-            (3, "254.169.in-addr.arpa"),
-            (4, "8.e.f.ip6.arpa"),
-            (5, "9.e.f.ip6.arpa"),
-            (6, "a.e.f.ip6.arpa"),
-            (7, "b.e.f.ip6.arpa"),
-        ] {
-            let order = 300_000 + (number - 2) * 200;
+    fn with_mdns(mut text: String, first: usize) -> String {
+        for (index, zone) in MDNS_ZONES.iter().enumerate() {
+            let number = first + index;
+            let order = 300_000 + index * 200;
             text.push_str(&format!(
                 "\nresolver #{number}\n  domain   : {zone}\n  options  : mdns\n  timeout  : 5\n  flags    : \n  reach    : 0x00000000 (Not Reachable)\n  order    : {order}\n"
             ));
@@ -495,12 +525,27 @@ mod tests {
         text
     }
 
+    fn sleeping_uplink() -> String {
+        let text = tunnel_only()
+            .replace("  order    : 1\n", "")
+            .replace(", Request A records, Request AAAA records", "");
+        with_mdns(text, 2)
+    }
+
+    fn offline() -> String {
+        with_mdns("DNS configuration\n".into(), 1)
+    }
+
     #[test]
-    fn wake_keeps_the_verified_tunnel_while_the_same_uplink_returns() {
+    fn awake_and_sleep_gaps_keep_the_verified_tunnel_while_the_uplink_returns() {
         let active = format!("{BASE}{ORDER}{}{SCOPED}", OURS.replace(SEARCH, ""));
         let gap = sleeping_uplink();
         assert!(parse(&gap).is_none());
-        for (sleep, lost, back) in [(181_000, 8_450, 77_050), (4_000, 8_662, 76_889)] {
+        for (sleep, lost, back) in [
+            (0, 8_450, 77_050),
+            (181_000, 8_450, 77_050),
+            (4_000, 8_662, 76_889),
+        ] {
             let now = Instant::now();
             let mut audit = running(now);
             let mut gap_checks = 0;
@@ -522,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn wake_keeps_the_original_search_list_for_recovery() {
+    fn tunnel_only_preserves_the_search_list_until_a_verified_handoff() {
         let now = Instant::now();
         let mut audit = running(now);
         let before = format!("{BASE}{SEARCH}");
@@ -541,11 +586,81 @@ mod tests {
         assert!(parse(&before).unwrap().restored(&audit.original));
         assert!(!parse(BASE).unwrap().restored(&audit.original));
         let changed = format!("{BASE}{ORDER}{}", OURS.replace("lab.test", "other.test"));
+        audit
+            .check_with(now + INTERVAL, clock(8_000, 4_000), |_| Ok(changed.clone()))
+            .unwrap();
+        assert_eq!(audit.original.search, ["other.test"]);
+    }
+
+    #[test]
+    fn roaming_refreshes_the_uplink_baseline_and_accepts_removal() -> Result<()> {
+        let now = Instant::now();
+        for (active_order, restored_order) in
+            [(ORDER, ""), ("  order    : 700\n", "  order    : 700\n")]
+        {
+            let mut audit = running(now);
+            let router = BASE.replace("192.0.2.1", "192.0.2.99");
+            let search = SEARCH.replace("lab.test", "hotspot.test");
+            let managed = OURS.replace(SEARCH, &search);
+            let active = format!("{router}{active_order}{managed}{SCOPED}");
+            let restored = format!("{router}{restored_order}{search}{SCOPED}");
+            audit.check_with(now, clock(1_000, 0), |_| Ok(active.clone()))?;
+            assert!(parse(&restored).unwrap().restored(&audit.original));
+            assert!(!parse(BASE).unwrap().restored(&audit.original));
+            audit.check_with(now + INTERVAL, clock(6_000, 0), |_| {
+                Ok(format!(
+                    "DNS configuration\n\n{}",
+                    managed.replace("#2", "#1")
+                ))
+            })?;
+            audit.removed_with(|_| Ok(restored.clone()))?;
+            assert!(audit.next.is_none() && audit.wake.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stop_and_recovery_require_no_tunnel_dns_even_without_an_uplink() -> Result<()> {
+        let now = Instant::now();
+        let offline = offline();
+        assert!(parse(&offline).is_none());
+        assert!(running(now).before_with(|_| parse(&offline)).is_err());
         assert!(
-            audit
-                .check_with(now + INTERVAL, clock(8_000, 4_000), |_| Ok(changed.clone()))
+            running(now)
+                .check_with(now, clock(1_000, 0), |_| Ok(offline.clone()))
                 .is_err()
         );
+        for removed in [
+            offline.clone(),
+            BASE.to_owned(),
+            BASE.replace("192.0.2.1", "192.0.2.9"),
+        ] {
+            let mut audit = running(now);
+            audit.check_with(now, clock(1_000, 0), |_| Ok(sleeping_uplink()))?;
+            let mut samples = [sleeping_uplink(), removed.clone()].into_iter();
+            audit.removed_with(|_| Ok(samples.next().unwrap()))?;
+            assert!(samples.next().is_none() && audit.next.is_none() && audit.wake.is_none());
+            // A later desktop performs the same check around Reconcile.
+            verify_removal_with(|_| Ok(removed.clone()))?;
+        }
+        for invalid in [
+            String::new(),
+            "DNS configuration\n".into(),
+            offline.trim_end().into(),
+            offline.replace("local", "private.test"),
+            offline.replace("254.169.in-addr.arpa", "local"),
+            format!("{offline}{SCOPED}"),
+            sleeping_uplink(),
+            format!("{BASE}{ORDER}{OURS}"),
+            BASE.replace("192.0.2.1", "198.18.0.2"),
+            BASE.replace("192.0.2.1", "fdfe:dcba:9876::2"),
+            BASE.replace("192.0.2.1", "::ffff:198.18.0.2"),
+            format!("{BASE}{}", SCOPED.replace("fe80::1", "fdfe:dcba:9876::2")),
+            format!("{BASE}{}", SCOPED.replace("fe80::1", "198.18.0.2")),
+        ] {
+            assert!(!clean(&invalid), "unsafe cleanup: {invalid}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -595,7 +710,8 @@ mod tests {
             format!("{gap}{}", OURS.replace(SEARCH, "")),
             format!("{gap}  if_index : 4 (en0)\n"),
             format!("{gap}  port     : 5353\n"),
-            active.replace("192.0.2.1", "192.0.2.2"),
+            active.replace("192.0.2.1", "198.18.0.2"),
+            active.replace("  nameserver[1] : fdfe:dcba:9876::2\n", ""),
             active.replace("  order    : 1\n", ""),
             active.replace(
                 "Supplemental, Request A records, Request AAAA records",
@@ -617,10 +733,15 @@ mod tests {
     }
 
     #[test]
-    fn a_second_sleep_during_the_dns_read_cannot_outlive_the_deadline() {
+    fn sleep_during_the_dns_read_cannot_outlive_the_deadline() {
         let now = Instant::now();
-        for end in [None, clocks(9_001, 85_000), clocks(8_999, 4_000)] {
-            let mut times = [clocks(9_000, 4_000), end].into_iter();
+        for (sleep, end) in [
+            (0, clocks(9_001, 90_000)),
+            (4_000, None),
+            (4_000, clocks(9_001, 85_000)),
+            (4_000, clocks(8_999, 4_000)),
+        ] {
+            let mut times = [clocks(9_000, sleep), end].into_iter();
             let result =
                 running(now).check_with(now, || times.next().unwrap(), |_| Ok(tunnel_only()));
             assert!(result.is_err(), "accepted a stale tunnel-only observation");
@@ -628,17 +749,25 @@ mod tests {
     }
 
     #[test]
-    fn missing_uplink_requires_a_recent_wake_and_cannot_extend_its_own_deadline() {
+    fn a_missing_uplink_cannot_extend_its_own_deadline() {
         let now = Instant::now();
-        for clock in [
-            None,
-            clocks(9_000, 0),
-            clocks(9_000, 499),
-            clocks(90_000, 4_000),
-        ] {
+        for clock in [None, clocks(90_000, 4_000)] {
             assert!(
                 running(now)
                     .check_with(now, || clock, |_| Ok(tunnel_only()))
+                    .is_err()
+            );
+        }
+        for asleep in [0, 499] {
+            let mut audit = running(now);
+            for ms in [9_000, 60_000, 98_999] {
+                audit
+                    .check_with(now, clock(ms, asleep), |_| Ok(tunnel_only()))
+                    .unwrap();
+            }
+            assert!(
+                audit
+                    .check_with(now, clock(99_000, asleep), |_| Ok(tunnel_only()))
                     .is_err()
             );
         }
@@ -670,6 +799,25 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_uplink_resets_the_window_for_another_awake_outage() -> Result<()> {
+        let now = Instant::now();
+        let mut audit = running(now);
+        audit.check_with(now, clock(1_000, 0), |_| Ok(tunnel_only()))?;
+        audit.check_with(now, clock(89_000, 0), |_| {
+            Ok(format!("{BASE}{ORDER}{OURS}"))
+        })?;
+        for ms in [94_000, 183_999] {
+            audit.check_with(now + INTERVAL, clock(ms, 0), |_| Ok(tunnel_only()))?;
+        }
+        assert!(
+            audit
+                .check_with(now + INTERVAL, clock(184_000, 0), |_| Ok(tunnel_only()))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_later_sleep_can_start_a_fresh_window_after_verified_recovery() {
         let now = Instant::now();
         let mut audit = running(now);
@@ -688,15 +836,16 @@ mod tests {
     }
 
     #[test]
-    fn sleep_keeps_one_lease_and_never_blocks_stop_or_hides_drift() -> Result<()> {
+    fn outages_keep_one_lease_until_stop_or_expiry() -> Result<()> {
         use crate::hosted::tests::replay_dns;
         use std::cell::RefCell;
 
         for (mode, ticks, interrupted, restored) in [
             ("resume", 5, false, true),
-            ("stop-during-gap", 2, false, false),
-            ("new-network", 4, true, false),
-            ("expired", 4, true, false),
+            ("stop-during-gap", 2, false, true),
+            ("new-network", 4, false, true),
+            ("expired", 4, true, true),
+            ("stale-dns", 2, false, false),
         ] {
             let now = Instant::now();
             let audit = RefCell::new(running(now));
@@ -712,22 +861,26 @@ mod tests {
                         1 => 5_000,
                         2 => 10_000,
                         3 => 76_000,
-                        4 if mode == "expired" => 90_000,
+                        4 if mode == "expired" => 100_000,
                         4 => 78_000,
                         _ => 95_000,
                     };
                     audit
                         .borrow_mut()
-                        .check_with(now + Duration::from_millis(ms), clock(ms, 4_000), |_| {
-                            Ok(match tick {
-                                2 | 3 => tunnel_only(),
-                                4 if mode == "expired" => tunnel_only(),
-                                4 if mode == "new-network" => {
-                                    active.replace("192.0.2.1", "192.0.2.2")
-                                }
-                                _ => active.clone(),
-                            })
-                        })
+                        .check_with(
+                            now + Duration::from_millis(ms),
+                            clock(ms, if mode == "resume" { 4_000 } else { 0 }),
+                            |_| {
+                                Ok(match tick {
+                                    2 | 3 => tunnel_only(),
+                                    4 if mode == "expired" => tunnel_only(),
+                                    4 if mode == "new-network" => {
+                                        active.replace("192.0.2.1", "192.0.2.2")
+                                    }
+                                    _ => active.clone(),
+                                })
+                            },
+                        )
                         .is_ok()
                 },
                 ticks,
@@ -739,20 +892,29 @@ mod tests {
     }
 
     #[test]
-    fn slow_clock_reads_and_scheduling_delays_do_not_grant_wake_time() {
-        let mut window = WakeWindow::new(clocks(0, 0));
+    fn slow_clock_reads_and_scheduling_delays_cannot_restart_a_window() {
+        let now = Instant::now();
+        let mut audit = running(now);
+        audit
+            .check_with(now, clock(0, 0), |_| Ok(tunnel_only()))
+            .unwrap();
         let mut stalled = clocks(1_000, 0).unwrap();
         stalled.after += Duration::from_secs(2);
+        let mut reads = [Some(stalled), clocks(4_000, 0)].into_iter();
+        audit
+            .check_with(now, || reads.next().unwrap(), |_| Ok(tunnel_only()))
+            .unwrap();
         for tick in [
-            Some(stalled),
-            clocks(4_000, 0),
             clocks(400_000, 0),
             None,
             clocks(401_000, 4_000),
             clocks(402_000, 4_000),
         ] {
-            window.advance(tick);
-            assert!(!window.covers_sample(tick));
+            assert!(
+                audit
+                    .check_with(now, || tick, |_| Ok(tunnel_only()))
+                    .is_err()
+            );
         }
     }
 
@@ -783,7 +945,7 @@ mod tests {
                     ("denied", 1) => Err(io::Error::from(io::ErrorKind::PermissionDenied).into()),
                     ("missing", 1) => Ok(BASE.to_owned()),
                     ("drift" | "drift-after-timeout", _) => {
-                        Ok(current.replace("192.0.2.1", "192.0.2.2"))
+                        Ok(current.replace("198.18.0.2", "192.0.2.2"))
                     }
                     ("invalid", 1) => Ok("truncated".to_owned()),
                     _ => Ok(current.clone()),
@@ -835,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn only_configd_search_relocation_and_automatic_order_are_allowed() {
+    fn initial_publication_only_allows_search_relocation_and_automatic_order() {
         let base = BASE.replace("  nameserver", &format!("{SEARCH}  nameserver"));
         let original = parse(&base).unwrap().default;
         let active = format!("{BASE}{ORDER}{OURS}{SCOPED}");

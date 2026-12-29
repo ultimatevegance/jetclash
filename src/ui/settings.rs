@@ -725,13 +725,11 @@ impl JetClash {
         if !tun::unknown(&self.core) || self.modal() || !self.pending.is_empty() {
             return;
         }
-        let title = if self.core.running {
-            t("Try turning TUN off?")
-        } else {
-            tun::unknown_label()
-        };
+        if !self.core.running {
+            return self.send(self.tun_request(false), cx);
+        }
         self.confirm(
-            title.into(),
+            t("Try turning TUN off?").into(),
             self.tun_hint().into(),
             self.tun_request(false),
             w,

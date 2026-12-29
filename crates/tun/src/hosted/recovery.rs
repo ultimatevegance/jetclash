@@ -246,8 +246,7 @@ impl Pending {
         if receipt.ok() != Some(true) {
             self.verify(open)?;
         }
-        // A new service cannot replace the pre-activation DNS baseline
-        // retained by the original desktop process.
+        // A service receipt cannot replace the desktop's final OS audit.
         if self.armed() && !original.removed() {
             return Err(super::cleanup_error(UNRESTORED));
         }
@@ -256,6 +255,9 @@ impl Pending {
 }
 
 pub(super) fn connect(policy: &Policy) -> Result<(Channel, Broker)> {
+    #[cfg(target_os = "macos")]
+    let broker = Broker::for_recovery(policy)?;
+    #[cfg(windows)]
     let broker = Broker::new(policy)?;
     Ok((Channel::new(broker.connect()?, CHANGE), broker))
 }
