@@ -112,6 +112,47 @@ static void compactMenu(NSMenu *root) {
     assert(nodes.size.width <= 250);
 }
 
+// Measure every intermediate AppKit layout, not just the settled width.
+// During tracking the widest temporary title can leave an empty right gutter.
+static void liveNodeWidths(void) {
+    NSMenu *nodes = [NSMenu new];
+    nodes.autoenablesItems = NO;
+    NSArray<NSString *> *names = @[@"中国香港-HK-2-流量倍率:0.7", @"日本-FW-JP4-流量倍率:0.6",
+                                   @"🇭🇰 Hong Kong · Very long proxy with a unique suffix 02"];
+    for (NSString *name in names) jc_menu_reserve_node(nodes, name);
+    NSMenuItem *test = [nodes addItemWithTitle:@"Test latency" action:nil keyEquivalent:@""];
+    jc_menu_test(test, test.title);
+    [nodes addItem:NSMenuItem.separatorItem];
+    for (NSString *name in names) {
+        NSMenuItem *item = [nodes addItemWithTitle:name action:nil keyEquivalent:@""];
+        jc_menu_node(item, name, @"—", 0);
+    }
+    [nodes itemAtIndex:2].state = NSControlStateValueOn;
+    [nodes addItemWithTitle:@"Show all proxies…" action:nil keyEquivalent:@""];
+    CGFloat width = nodes.size.width;
+    __block CGFloat peak = 0;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id observer = [center addObserverForName:NSMenuDidChangeItemNotification object:nodes
+        queue:nil usingBlock:^(NSNotification *note) {
+            NSMenu *menu = note.object;
+            peak = MAX(peak, menu.size.width);
+        }];
+    NSArray<NSString *> *readings = @[@"…", @"177 ms", @"Timeout", @"1234 ms*", @"Failed", @"—"];
+    const int tones[] = {4, 1, 3, 3, 3, 0};
+    for (NSUInteger i = 0; i < readings.count; i++) {
+        for (NSUInteger j = 0; j < names.count; j++) {
+            NSMenuItem *item = [nodes itemAtIndex:j + 2];
+            jc_menu_node(item, names[j], readings[i], tones[i]);
+            assert([item.accessibilityLabel hasSuffix:readings[i]]);
+            assert([item.accessibilityLabel hasPrefix:names[j]]);
+        }
+    }
+    [center removeObserver:observer];
+    printf("AppKit node updates: %.1f pt, peak %.1f pt\n", width, peak);
+    assert(peak > 0 && peak <= width + 1 && width <= 250);
+    assert([nodes itemAtIndex:2].state == NSControlStateValueOn);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -119,6 +160,7 @@ int main(void) {
         root.autoenablesItems = NO;
         tracking(root);
         compactMenu(root);
+        liveNodeWidths();
         puts("PASS: native checks, compact widths, preview cancellation and in-place readings");
     }
     return 0;

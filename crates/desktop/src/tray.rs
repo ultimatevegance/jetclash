@@ -993,10 +993,13 @@ mod native {
                                 #[cfg(windows)]
                                 item.set_text(layout::plain::node(state, name, next));
                                 #[cfg(target_os = "macos")]
-                                item.set_text(label(&proxy_text(name, next)));
-                                #[cfg(target_os = "macos")]
                                 if let Some(ns_item) = &route.ns_item {
+                                    // AppKit measures each title change while tracking. A
+                                    // temporary plain title can widen the open submenu even
+                                    // after the compact columns replace it.
                                     macos_style::style_node(ns_item, state, name, next);
+                                } else {
+                                    item.set_text(label(&proxy_text(name, next)));
                                 }
                             }
                         }
