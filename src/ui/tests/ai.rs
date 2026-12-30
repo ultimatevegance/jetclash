@@ -3,7 +3,10 @@
 use super::*;
 use checks::{Finding, Level, Observation as O, Profile, Request, Service, Target};
 use gpui_kit::{base::TestSupportExt, component::tooltip::Tooltip};
-use labels::{concise, explain, flag_text, flags, name, owner, place, source, title, tone};
+use labels::{
+    concise, explain, flag_text, flags, health_score, name, owner, place, points, source, title,
+    tone,
+};
 
 mod labels;
 #[cfg(test)]
@@ -11,7 +14,11 @@ mod tests;
 mod view;
 
 pub(super) fn status(row: &Finding, p: Palette) -> (String, Rgba) {
-    (concise(row), tone(row.level(), p))
+    let color = match &row.result {
+        O::Reputation(profile) => labels::health_color(health_score(profile), p),
+        _ => tone(row.level(), p),
+    };
+    (concise(row), color)
 }
 
 pub(super) fn detail(row: &Finding) -> String {
@@ -31,7 +38,7 @@ pub(super) fn history_summary(row: &Finding, status: &mut String) -> String {
     let host = source(row.target);
     match &row.result {
         O::Reputation(p) => {
-            *status = format!("{} · {status}", t("IP risk score"));
+            *status = points(health_score(p));
             [p.ip.to_string(), place(p), owner(p)]
                 .into_iter()
                 .filter(|s| !s.is_empty())
@@ -102,7 +109,7 @@ impl Diagnostics {
                         let flags = flags(profile)
                             .map(|(label, value)| format!("{label} {}", flag_text(value)))
                             .join(" · ");
-                        format!("IPQuery {} · {flags}", concise(row))
+                        format!("{} · IPQuery · {flags}", points(health_score(profile)))
                     }
                     O::DualStack { v4, v6 } => labels::family_verdict(v4, v6).to_owned(),
                     O::Region { .. } => match row.level() {
@@ -207,9 +214,7 @@ impl JetClash {
         let endpoint = source(target);
         let Some(r) = self.ai_reading(target) else {
             let detail = match target {
-                Target::Reputation => t(
-                    "IPQuery rates network risk from 0 to 100 based on threat and anonymity signals. The score cannot predict account restrictions.",
-                ),
+                Target::Reputation => labels::health_note(),
                 Target::ProxyEnv => t(
                     "Only proxy variables inherited by JetClash were checked. Verify your terminal separately.",
                 ),

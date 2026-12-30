@@ -3,7 +3,7 @@ use checks::{Failure, ProxyEnv};
 
 pub(super) fn name(target: Target) -> &'static str {
     match target {
-        Target::Reputation => t("IP health"),
+        Target::Reputation => t("IP health score"),
         Target::DualStack => "IPv4 / IPv6",
         Target::Region(_) => t("Exit region"),
         Target::Web(_) => t("Web & TLS"),
@@ -86,11 +86,34 @@ pub(super) fn families(v4: &Option<String>, v6: &Option<String>) -> String {
     )
 }
 
+// Only the presentation inverts IPQuery's scale. Keep the provider's original
+// value in diagnostics so reloading a saved result never inverts it twice.
+pub(super) fn health_score(profile: &Profile) -> Option<u8> {
+    100u8.checked_sub(profile.risk?)
+}
+
+pub(super) fn health_color(score: Option<u8>, p: Palette) -> Rgba {
+    // A continuous scale, without inventing pass/fail cutoffs for the provider.
+    match score {
+        None => p.muted,
+        Some(n @ 0..=50) => blend(p.red, p.amber, f32::from(n) / 50.),
+        Some(n) => blend(p.amber, p.green, f32::from(n - 50) / 50.),
+    }
+}
+
+pub(super) fn health_note() -> &'static str {
+    t(
+        "JetClash subtracts the IPQuery risk score from 100. Higher scores mean lower network risk. The score cannot predict account restrictions.",
+    )
+}
+
+pub(super) fn points(value: Option<u8>) -> String {
+    value.map_or_else(|| "—".into(), |n| ltr_token(format!("{n}/100")))
+}
+
 pub(super) fn concise(row: &Finding) -> String {
     match &row.result {
-        O::Reputation(p) => p
-            .risk
-            .map_or_else(|| t("Unknown").into(), |n| format!("{n}/100")),
+        O::Reputation(p) => format!("{} · {}", name(row.target), points(health_score(p))),
         O::DualStack { v4, v6 } => format!("{} · {}", family_verdict(v4, v6), families(v4, v6)),
         O::Region { country, .. } => {
             let status = match row.level() {
@@ -157,10 +180,10 @@ pub(super) fn profile_detail(p: &Profile, hide: bool) -> String {
     let signals = flags(p)
         .map(|(label, value)| format!("{label} · {}", flag_text(value)))
         .join("\n");
-    let note = t(
-        "IPQuery rates network risk from 0 to 100 based on threat and anonymity signals. The score cannot predict account restrictions.",
-    );
-    format!("{address}\n\n{signals}\n\n{note}")
+    let raw = points(p.risk);
+    let label = t("IP risk score");
+    let note = health_note();
+    format!("IPQuery · {label} · {raw}\n\n{address}\n\n{signals}\n\n{note}")
 }
 
 fn http_detail(target: Target, code: u16) -> String {

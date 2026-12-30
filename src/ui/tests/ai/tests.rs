@@ -56,6 +56,37 @@ fn batch() -> Vec<Finding> {
 }
 
 #[test]
+fn health_scores_are_positive_and_distinguish_unknown_from_zero() {
+    let mut row = batch().remove(0);
+    for (risk, health) in [
+        (Some(0), "100/100"),
+        (Some(28), "72/100"),
+        (Some(100), "0/100"),
+        (None, "—"),
+    ] {
+        let O::Reputation(profile) = &mut row.result else {
+            unreachable!()
+        };
+        profile.risk = risk;
+        let detail = super::labels::profile_detail(profile, true);
+        assert!(!detail.contains("192.0.2.") && !detail.contains("Tokyo"));
+        if let Some(raw) = risk {
+            assert!(
+                detail.contains(&format!("IP risk score · {raw}/100")),
+                "{detail}"
+            );
+        } else {
+            assert!(!detail.contains("/100"));
+        }
+        let mut status = super::concise(&row);
+        assert_eq!(status, format!("IP health score · {health}"));
+        super::history_summary(&row, &mut status);
+        assert_eq!(status, health);
+        assert_eq!(super::history_title(row.target.id()), "IP health score");
+    }
+}
+
+#[test]
 fn restart_keeps_typed_results_and_only_replaces_the_retested_row() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut state = State::default();
@@ -69,6 +100,12 @@ fn restart_keeps_typed_results_and_only_replaces_the_retested_row() -> anyhow::R
     state.preferences.hide_public_ip = true;
     let mut restored = Diagnostics::load(temp.path(), &state);
     assert_eq!(restored.history.len(), 5);
+    let reading = restored.ai_reading(PATH, Target::Reputation).unwrap();
+    let Outcome::Ai(row) = &reading.result else {
+        unreachable!()
+    };
+    assert!(matches!(&row.result, O::Reputation(p) if p.risk == Some(97)));
+    assert_eq!(super::concise(row), "IP health score · 3/100");
     assert!(restored.ai_reading(TestPath::Direct, WEB).is_none());
     assert!(
         restored
@@ -137,10 +174,18 @@ fn report_rejects_private_fields_and_untrusted_error_text() {
         Some("private config https://secret@localhost:4000")
     ));
     let report = tests.ai_report(PATH);
-    for value in ["97/100", "VPN", "HTTP 403", "81 ms", "Claude", "ChatGPT"] {
+    for value in [
+        "IP health score · 3/100",
+        "VPN",
+        "HTTP 403",
+        "81 ms",
+        "Claude",
+        "ChatGPT",
+    ] {
         assert!(report.contains(value), "{value}");
     }
     for private in [
+        "97/100",
         "JP",
         "SG",
         "Tokyo",

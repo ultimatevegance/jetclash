@@ -1925,21 +1925,38 @@ def ai_lifecycle(home, language, output, executable, server):
         app.wait_visible("clear-query")
         app.run("wait 200")
 
-    def check_hidden():
-        assert "28/100" in reading("reputation")
+    def scores(label):
+        # Keep a real zero distinct from the trailing zero in 100/100.
+        return [int(n) for n in re.findall(r"(\d+)/100", label)]
+
+    def check_health(risk):
+        label = reading("reputation")
+        assert scores(label) == [100 - risk, risk], label
+        assert "IPQuery" in label
+        app.wait_visible("ai-health-score")
+
+    def check_hidden(risk=28):
+        check_health(risk)
         for key in ("reputation", "dual-stack", "claude-region", "chatgpt-region"):
-            value = reading(key)
+            # In a compact window the second service can be below the fold.
+            # Its accessibility label must still be redacted.
+            result = app.run(f"find id:ai-result-{key}")
+            assert result["count"] == 1, key
+            value = result["elements"][0]["label"]
             assert not any(secret in value for secret in private), value
 
     with Driver(home, language, output, executable) as app:
         open_page(app)
         app.element("ai-copy", False)
+        app.element("ai-health-score", False)
+        assert not scores(reading("reputation"))
         assert not saved.exists()
         app.shot("ai-initial")
         app.click("ai-all")
         app.wait_visible("ai-copy")
         baseline = reading("reputation")
-        assert all(s in baseline for s in ("28/100", "192.0.2.42", "Tokyo", "AS64512", "VPN", "Tor")), baseline
+        check_health(28)
+        assert all(s in baseline for s in ("192.0.2.42", "Tokyo", "AS64512", "VPN", "Tor")), baseline
         assert "IPv4 JP" in reading("dual-stack") and "IPv6 SG" in reading("dual-stack")
         assert "HTTP 403" in reading("chatgpt-web") and "HTTP 200" in reading("claude-web")
         for slug in ("chatgpt", "claude"):
@@ -1964,7 +1981,8 @@ def ai_lifecycle(home, language, output, executable, server):
         app.click("clear-query")
         app.click("ai-copy")
         report = app.wait_visible("driver-clipboard")["label"]
-        assert all(s in report for s in ("28/100", "Claude", "ChatGPT", "HTTP 401", "HTTP 403", "173 ms"))
+        assert scores(report) == [72], report
+        assert all(s in report for s in ("Claude", "ChatGPT", "HTTP 401", "HTTP 403", "173 ms"))
         assert not any(s in report for s in (*private, LOCAL, "Fixture Network", "DIRECT", "127.0.0.1:")), report
         app.dismiss()
         app.click("ai-run-chatgpt-web")
@@ -1982,7 +2000,8 @@ def ai_lifecycle(home, language, output, executable, server):
         app.click("ai-service-ChatGPT")
         app.wait_visible("ai-copy")
         assert "403" in reading("chatgpt-web")
-        assert "HTTP 200" not in reading("claude-web") and "28/100" not in reading("reputation")
+        assert "HTTP 200" not in reading("claude-web") and not scores(reading("reputation"))
+        app.element("ai-health-score", False)
         app.click("path-choice-0")
         assert reading("chatgpt-web") == updated
         app.click("test-ip-visibility")
@@ -2010,7 +2029,8 @@ def ai_lifecycle(home, language, output, executable, server):
         app.wait_visible("ai-busy-reputation")
         assert reading("reputation") == baseline
         app.wait_visible("ai-run-reputation")
-        assert "0/100" in reading("reputation") and reading("chatgpt-web") == updated
+        check_health(0)
+        assert reading("chatgpt-web") == updated
         app.click("ai-run-dual-stack")
         app.wait_visible("ai-busy-dual-stack")
         app.wait_visible("ai-run-dual-stack")
@@ -2018,9 +2038,15 @@ def ai_lifecycle(home, language, output, executable, server):
         app.shot("ai-updated")
         app.run("resize 820 560")
         app.shot("ai-narrow")
+        app.click("test-ip-visibility")
+        check_hidden(0)
+        app.shot("ai-narrow-hidden")
+        app.click("test-ip-visibility")
+        app.run("wait 400")
     with Driver(home, language, output, executable) as app:
         open_page(app)
-        assert "0/100" in reading("reputation") and "IPv6 JP" in reading("dual-stack")
+        check_health(0)
+        assert "IPv6 JP" in reading("dual-stack")
         assert reading("chatgpt-web") == updated
         app.click("test-tab-2")
         assert "21/200" in app.wait_visible("test-summary")["label"]
@@ -2029,6 +2055,7 @@ def ai_lifecycle(home, language, output, executable, server):
             assert len(line.splitlines()) == 1, line
         assert "IPv6 JP" in app.element("history-entry-0")["label"]
         assert "192.0.2.42" in app.element("history-entry-1")["label"]
+        assert scores(app.element("history-entry-1")["label"]) == [100]
         app.shot("ai-history")
         app.click("history-entry-1")
         app.shot("ai-history-detail")

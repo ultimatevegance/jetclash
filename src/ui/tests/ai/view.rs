@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::progress::ProgressCircle;
 
 fn indicator(label: &str, value: Option<bool>, p: Palette) -> Div {
     let (mark, fg) = match value {
@@ -21,40 +22,33 @@ fn indicator(label: &str, value: Option<bool>, p: Palette) -> Div {
 }
 
 fn score(value: Option<u8>, p: Palette) -> Div {
-    let color = p.blue;
-    col()
-        .w(px(113.))
-        .min_w_0()
-        .gap(px(5.))
-        .child(
-            row()
-                .when(i18n::rtl(), |s| s.justify_end())
-                .gap(px(5.))
-                .child(strong(
-                    value.map_or_else(|| "—".into(), |n| n.to_string()),
-                    26.,
-                    p.ink,
-                ))
-                .child(text("/ 100", 13., p.dim)),
-        )
-        .child(
-            div()
-                .h(px(5.))
-                .w_full()
-                .bg(p.line)
-                .rounded_full()
-                .overflow_hidden()
-                .when_some(value, |s, n| {
-                    s.child(
-                        div()
-                            .w(relative(n as f32 / 100.))
-                            .h_full()
-                            .bg(color)
-                            .rounded_full(),
-                    )
-                }),
-        )
-        .child(text(t("IP risk score"), 12., p.dim).truncate())
+    let ring = center().size(px(64.)).flex_shrink_0();
+    // Don't advertise a numeric zero to assistive technology before a result.
+    let Some(n) = value else {
+        return ring
+            .rounded_full()
+            .border(px(5.))
+            .border_color(p.line)
+            .child(strong("—", 20., p.muted));
+    };
+    let color = labels::health_color(value, p);
+    ring.child(
+        ProgressCircle::new("ai-health-score")
+            .size_full()
+            .value(f32::from(n))
+            .color(color)
+            .accessibility_label(format!(
+                "{} · {}",
+                name(Target::Reputation),
+                t("Higher is better")
+            ))
+            .child(
+                col()
+                    .items_center()
+                    .child(strong(n.to_string(), 21., color).line_height(px(23.)))
+                    .child(text("/ 100", 11., p.dim).line_height(px(13.))),
+            ),
+    )
 }
 
 fn profile_body(profile: &Profile, hide: bool, wide: bool, p: Palette) -> Div {
@@ -80,7 +74,7 @@ fn profile_body(profile: &Profile, hide: bool, wide: bool, p: Palette) -> Div {
     let main = flow()
         .min_w_0()
         .gap(px(18.))
-        .child(score(profile.risk, p))
+        .child(score(health_score(profile), p))
         .child(div().w(px(1.)).h(px(56.)).bg(p.line))
         .child(address);
     if wide {
@@ -103,30 +97,20 @@ impl JetClash {
         let detail = self.ai_help(target);
         let label = format!("{} · {detail}", name(target));
         let help = detail.clone();
+        let source = match reading {
+            Some(r) if width >= 745. => {
+                format!("IPQuery · {} · {}", t("Last test"), ltr_token(&r.time))
+            }
+            Some(r) => format!("IPQuery · {}", ltr_token(&r.time)),
+            None => "IPQuery".to_owned(),
+        };
         let header = flow()
             .gap(px(8.))
             .child(icon(Icon::Shield, 19., p.blue))
-            .child(strong(name(target), 15., p.ink))
-            .child(text("IPQuery", 12., p.muted))
-            .when(width >= 745., |s| {
-                s.child(
-                    text(t("Higher scores mean more risk."), 12., p.dim)
-                        .min_w_0()
-                        .truncate(),
-                )
-            })
-            .when_some(reading, |s, r| {
-                s.child(
-                    text(
-                        format!("{} · {}", t("Last test"), ltr_token(&r.time)),
-                        12.,
-                        p.muted,
-                    )
-                    .min_w_0()
-                    .truncate(),
-                )
-            })
+            .child(strong(name(target), 15., p.ink).whitespace_nowrap())
+            .child(text(t("Higher is better"), 12., p.dim).whitespace_nowrap())
             .child(spacer())
+            .child(text(source, 12., p.muted).min_w_0().truncate())
             .child(
                 div()
                     .size(px(28.))
@@ -157,7 +141,7 @@ impl JetClash {
                     }
                     None => (
                         t("Check your current exit IP").into(),
-                        t("IP risk, network type and IPv4 / IPv6 regions").into(),
+                        t("IP health, network type and IPv4 / IPv6 regions").into(),
                         p.ink,
                     ),
                 };
