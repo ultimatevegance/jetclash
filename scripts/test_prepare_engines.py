@@ -147,14 +147,19 @@ class PreparationTests(unittest.TestCase):
 
     def test_release_pins_are_consistent(self):
         root = Path(__file__).resolve().parents[1]
-        for path in ("crates/updates/src/lib.rs", "packaging/NOTICES.md", "engines/README.md"):
+        for path in ("crates/updates/src/lib.rs", "crates/tun/src/service/api.rs",
+                     "packaging/NOTICES.md", "engines/README.md"):
             self.assertIn(module["STABLE"], (root / path).read_text(), path)
         runtime = (root / "src/runtime/update.rs").read_text()
+        service = (root / "crates/tun/src/service/assets.rs").read_text()
         for target, (_, payload) in module["MIHOMO_SHA"].items():
             cpu = target.split("-")[0]
             system = "macos" if "darwin" in target else "windows" if "windows" in target else "linux"
             arm = re.escape(f'("{system}", "{cpu}") =>')
-            self.assertRegex(runtime, arm + r'\s*(?:\{\s*)?"' + payload + '"', target)
+            pin = arm + r'\s*(?:\{\s*)?"' + payload + '"'
+            self.assertRegex(runtime, pin, target)
+            if system in ("macos", "windows"):
+                self.assertRegex(service, pin, f"TUN service for {target}")
 
     def test_bundled_license_pins(self):
         for name, digest in module["LICENSES"].items():

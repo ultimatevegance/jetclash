@@ -82,13 +82,13 @@ fn slot_path(dir: &Path, slot: u8) -> PathBuf {
 // binds the upstream digest to the re-signed bytes at build time.
 pub(crate) fn verify_bundle(path: &Path) -> Result<()> {
     let upstream = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "24601096e9fbee0c4917c5deb78b998c255308bce107727f65f7f92034e8e071",
-        ("linux", "aarch64") => "482a2c247334e892356598d956d492067d100cc7cc874145b0e0c96e4529db13",
-        ("linux", "x86_64") => "ab320356310bc646eb157cb0ad6e1778c7d3e7de3451d0e320ccf8f98e9d5031",
+        ("macos", "aarch64") => "c72a1abd5819b0f5b2fa341d38752ca15b9e1c4b22e4728408f0a59d56288f82",
+        ("linux", "aarch64") => "12cbf5bb870769a50ca876c75220569ccb415e2aac1c2a0c23c289a1a5c778f5",
+        ("linux", "x86_64") => "8b1acb6c5da8a6f7ebf3612b58aec4ec941f3d084b5df89197b7882c57535a3e",
         ("windows", "aarch64") => {
-            "3e673a3fe151bc27648a04a48067512fc51cf2995703869d4d0ce4045b9a4d16"
+            "f1ba16dab497f398c0117555eaffce0f63aee952353fa731ebee71c7f82572fd"
         }
-        ("windows", "x86_64") => "ab30f18dbe4daa7923ce119287e6493c190a63eb18ca12ecbc00ab2549ae7a89",
+        ("windows", "x86_64") => "af1e0975c96a906ac2d8912be9fcec479a2ef8a23634766bf81420fb4824be3e",
         _ => anyhow::bail!("No pinned Mihomo payload for this platform"),
     };
     ensure!(

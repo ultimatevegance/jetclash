@@ -43,7 +43,7 @@ When staging Unix builds on Windows, restore executable bits on the Unix host.
 
 ## Sources, retention and licenses
 
-* [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35):
+* [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36):
   GPLv3 (`MIHOMO-LICENSE`). The five target archives are pinned to their
   official release digests. Extracted executables have separate SHA-256 pins.
 * `geosite.dat`: [MetaCubeX/meta-rules-dat, 2026-12-19](https://github.com/MetaCubeX/meta-rules-dat/tree/3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8).

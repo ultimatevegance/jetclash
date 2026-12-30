@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const BUNDLED: &str = "v1.19.35";
+pub const BUNDLED: &str = "v1.19.36";
 const LATEST: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
 const DOWNLOAD: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
 const MAX_ARCHIVE: u64 = 64 << 20;

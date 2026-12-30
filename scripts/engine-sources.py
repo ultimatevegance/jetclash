@@ -15,23 +15,23 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "target/licenses"
 OUTPUT = "JetClash-engine-sources.tar.gz"
-REV = "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0"
+REV = "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0"
 GEO = "3fb74e1cd36cfcd3aa11a01ba60a6533899a20c8"
 V2FLY = "dcb3001639b418c8cacbfb9a8b9422db12839cb7"
 V2FLY_SOURCE = "v2fly-202612050636.tar.gz"
 GENERATOR = "d5c07fe6e90ce163e73b52e74e03965cf03b9f3a"
-VENDOR_SHA = "656ef72051b6a7580e260c72574843489ee8fcb454bacfefdd32f92609916da6"
+VENDOR_SHA = "8df4d3ed9f6234dab117bfa3b27936ea0d05ef9dcbe3aa94d031c95b6498dc91"
 
 
 def inputs():
     pins = runpy.run_path(str(ROOT / "scripts/prepare-engines.py"))
-    if (pins["STABLE"] != "v1.19.35" or
+    if (pins["STABLE"] != "v1.19.36" or
             pins["GEOIP_URL"] != "https://github.com/v2fly/geoip/releases/download/202612050636/geoip.dat" or
             pins["DATA"] != f"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/{GEO}/"):
         raise ValueError("Recheck upstream sources, vendor archive and notices for the new pins")
-    yield ("mihomo.tar.gz", "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/v1.19.35",
-           "e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647")
-    yield ("vendor.tar.gz", "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/vendor.tar.gz",
+    yield ("mihomo.tar.gz", "https://codeload.github.com/MetaCubeX/mihomo/tar.gz/refs/tags/v1.19.36",
+           "5aa7833cb1aa17b39131f6423da2c87180d7a7e18a556634b3339b809b00122a")
+    yield ("vendor.tar.gz", "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/vendor.tar.gz",
            VENDOR_SHA)
     yield ("generator.tar.gz", f"https://codeload.github.com/MetaCubeX/meta-rules-dat/tar.gz/{GENERATOR}",
            "f3a5070e77955ae87c987950ae3c93a2d340f0cff498f995d351e9dbb2ab42cb")
@@ -88,7 +88,7 @@ def main():
         raise ValueError("Unexpected CA bundle")
     files["ca-certificates.crt"] = ca
     origins.append(f"ca-certificates.crt  embedded in {asset.url} (archive SHA-256 {asset.archive_digest})")
-    for name, rev, prefix in [("mihomo.tar.gz", REV, "mihomo-1.19.35"),
+    for name, rev, prefix in [("mihomo.tar.gz", REV, "mihomo-1.19.36"),
                               (V2FLY_SOURCE, V2FLY, "geoip-" + V2FLY),
                               ("generator.tar.gz", GENERATOR, "meta-rules-dat-" + GENERATOR)]:
         with tarfile.open(fileobj=io.BytesIO(files[name])) as upstream:

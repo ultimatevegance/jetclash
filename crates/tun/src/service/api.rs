@@ -280,7 +280,7 @@ impl Api {
 
     pub fn version(&self) -> bool {
         self.read("/version", SHORT)
-            .is_ok_and(|v| v["version"] == "v1.19.35")
+            .is_ok_and(|v| v["version"] == "v1.19.36")
     }
 
     pub fn check(&self, policy: &Policy, enabled: bool) -> Result<()> {

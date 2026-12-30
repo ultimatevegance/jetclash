@@ -27,7 +27,7 @@ DATA = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/3fb74e1cd36cf
 GEOIP_URL = "https://github.com/v2fly/geoip/releases/download/202612050636/geoip.dat"
 GEOIP_CACHE = "v2fly-202612050636-geoip.dat"
 CONVERTER = Path(__file__).resolve().with_name("geoip-mmdb.py")
-STABLE = "v1.19.35"
+STABLE = "v1.19.36"
 GPL_SHA = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 LICENSES = {
     "MIHOMO-LICENSE": GPL_SHA,
@@ -37,24 +37,24 @@ LICENSES = {
 # Each pair: GitHub release archive digest, then digest of its verified payload.
 MIHOMO_SHA = {
     "aarch64-apple-darwin": (
-        "01db91d0727da71f1b99dec4601307e4897f36b73c36c64717865ff04f824798",
-        "24601096e9fbee0c4917c5deb78b998c255308bce107727f65f7f92034e8e071",
+        "3b222948d0682b3d9aa1fea761faa55488950e74fbe8e3f64bb0984915634767",
+        "c72a1abd5819b0f5b2fa341d38752ca15b9e1c4b22e4728408f0a59d56288f82",
     ),
     "aarch64-unknown-linux-gnu": (
-        "c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94",
-        "482a2c247334e892356598d956d492067d100cc7cc874145b0e0c96e4529db13",
+        "8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925",
+        "12cbf5bb870769a50ca876c75220569ccb415e2aac1c2a0c23c289a1a5c778f5",
     ),
     "x86_64-unknown-linux-gnu": (
-        "26a8e371e4332edf8e1800e884ed26cadd91e1851c3b992bd189781e9edafc02",
-        "ab320356310bc646eb157cb0ad6e1778c7d3e7de3451d0e320ccf8f98e9d5031",
+        "1fd82d96b16861a096bb4c67b5d5eb9c5ed3f6aee7d778ad42da8530a634dc20",
+        "8b1acb6c5da8a6f7ebf3612b58aec4ec941f3d084b5df89197b7882c57535a3e",
     ),
     "aarch64-pc-windows-msvc": (
-        "1c97ca17a867bad9a5052cb3a3e2773c7ae6da814acb662c6047549ed7c243d2",
-        "3e673a3fe151bc27648a04a48067512fc51cf2995703869d4d0ce4045b9a4d16",
+        "814bfafc43d5d5ddc51b7cf9d8c97f8a083a84b8ba9aab1a002d6ca4a69a96ed",
+        "f1ba16dab497f398c0117555eaffce0f63aee952353fa731ebee71c7f82572fd",
     ),
     "x86_64-pc-windows-msvc": (
-        "51fbb44fc87c9a2f0f39b2734525114599120e9b2a0c604b921dc26a1c041186",
-        "ab30f18dbe4daa7923ce119287e6493c190a63eb18ca12ecbc00ab2549ae7a89",
+        "60d89d16f76ab9125f771578b99d3ed227188ef6221f6e4efaeee74a228b902e",
+        "af1e0975c96a906ac2d8912be9fcec479a2ef8a23634766bf81420fb4824be3e",
     ),
 }
 
