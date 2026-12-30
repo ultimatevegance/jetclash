@@ -22,6 +22,33 @@ use std::{
     path::Path,
 };
 
+struct ProxyLock(std::fs::File);
+
+impl ProxyLock {
+    fn acquire(root: &Path) -> Result<Self> {
+        use anyhow::Context;
+        std::fs::create_dir_all(root)?;
+        // Never unlink the lock file: two different inodes could both lock.
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join("system-proxy.lock"))?;
+        file.try_lock()
+            .context("System proxy is busy in another instance")?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ProxyLock {
+    fn drop(&mut self) {
+        // A concurrent child launch can briefly hold the same open file
+        // description before exec. End ownership with the transaction.
+        let _ = self.0.unlock();
+    }
+}
+
 #[path = "system_proxy/bypass.rs"]
 mod bypass;
 
@@ -449,6 +476,13 @@ impl SystemProxy {
         return self.inner.guard();
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         Ok(false)
+    }
+
+    /// Check the current lease and OS settings without repairing any drift.
+    pub(crate) fn verify_active(&mut self) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        self.inner.check_active(false)?;
+        Ok(())
     }
 
     /// Restore only settings still matching our exact values.

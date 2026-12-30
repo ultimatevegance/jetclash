@@ -115,6 +115,54 @@ fn bad_or_incomplete_handoff_cannot_commit() {
 }
 
 #[test]
+fn only_new_relaunches_accept_an_exact_valid_session() -> Result<()> {
+    let mut bytes = [b'c'; 16 + UpdateSession::SIZE];
+    bytes[16] = 7;
+    let mut legacy = &bytes[..];
+    assert!(
+        restart::read_challenge(&mut legacy, true)?
+            .session
+            .is_none()
+    );
+    assert_eq!(legacy, &bytes[16..]);
+    let mut input = &bytes[..];
+    let session = restart::read_challenge(&mut input, false)?.session.unwrap();
+    assert!(session.tun() && input.is_empty());
+    assert_eq!(&session.encode(), &bytes[16..]);
+    for n in 0..bytes.len() {
+        assert!(restart::read_challenge(&mut &bytes[..n], false).is_err());
+    }
+    bytes[16] = 4;
+    assert!(restart::read_challenge(&mut &bytes[..], false).is_err());
+    bytes[16] = 7;
+    bytes[18] = 0;
+    assert!(restart::read_challenge(&mut &bytes[..], false).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_installed_or_swapped_package_can_relaunch() -> Result<()> {
+    let (_temp, old, stage, _lock) = fixture()?;
+    let exe = old.path.join(PROGRAM);
+    let previous = stage.path.join(PROGRAM);
+    assert_eq!(platform::relaunch_bundle(&exe, &exe)?, old.path);
+    assert_eq!(platform::relaunch_bundle(&previous, &exe)?, stage.path);
+    for foreign in [
+        exe.with_file_name("other"),
+        old.parent().join("elsewhere").join(PACKAGE).join(PROGRAM),
+        old.root
+            .join(".jetclash-update-copy")
+            .join(PACKAGE)
+            .join(PROGRAM),
+        previous.with_file_name("other"),
+    ] {
+        assert!(platform::relaunch_bundle(&foreign, &exe).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_mixed_portable_and_overlapping_layouts() -> Result<()> {
     let (_temp, old, stage, _lock) = fixture()?;
     let exe = old.path.join(PROGRAM);

@@ -1,31 +1,61 @@
 use super::*;
 
-const SWITCH: &str = "--jetclash-update-relaunch";
+// Older helpers keep their input pipe open waiting for the readiness nonce.
+// Never try to read a session from them, even with a timeout.
+const LEGACY_SWITCH: &str = "--jetclash-update-relaunch";
+const SWITCH: &str = "--jetclash-update-relaunch-v2";
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 // The nonce travels only over the spawned child's private pipes. In particular
 // no file, forwarded launch, or other instance can signal readiness.
-pub(crate) struct Relaunch([u8; 16]);
+pub(crate) struct Relaunch {
+    nonce: [u8; 16],
+    pub(crate) session: Option<UpdateSession>,
+}
+
+pub(super) fn read_session(input: &mut impl Read) -> Result<UpdateSession> {
+    let mut bytes = [0; UpdateSession::SIZE];
+    input.read_exact(&mut bytes)?;
+    UpdateSession::decode(bytes)
+}
+
+pub(super) fn read_challenge(input: &mut impl Read, legacy: bool) -> Result<Relaunch> {
+    let mut nonce = [0; 16];
+    input.read_exact(&mut nonce)?;
+    let session = if legacy {
+        None
+    } else {
+        Some(read_session(input)?)
+    };
+    Ok(Relaunch { nonce, session })
+}
 
 impl Relaunch {
     pub(crate) fn requested() -> bool {
-        env::args_os().nth(1).is_some_and(|arg| arg == SWITCH)
+        env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == SWITCH || arg == LEGACY_SWITCH)
     }
 
     pub(crate) fn receive() -> Result<Self> {
         use std::io::IsTerminal;
         ensure!(env::args_os().nth(2).is_none() && !io::stdin().is_terminal());
-        let mut nonce = [0; 16];
-        io::stdin().read_exact(&mut nonce)?;
+        let legacy = env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == LEGACY_SWITCH);
+        let mut launch = read_challenge(&mut io::stdin().lock(), legacy)?;
+        if let Some(session) = &mut launch.session {
+            platform::verify_relaunch(session)?;
+        }
         #[cfg(windows)]
         platform::reap_helper()?;
-        Ok(Self(nonce))
+        Ok(launch)
     }
 
     pub(crate) fn ready(self) {
         let mut output = io::stdout().lock();
         // A late window can still be used after the helper has timed out.
-        let _ = output.write_all(&self.0).and_then(|_| output.flush());
+        let _ = output.write_all(&self.nonce).and_then(|_| output.flush());
     }
 }
 
@@ -37,8 +67,9 @@ pub(super) enum Outcome {
 
 // Only spawn failure or confirmed child exit authorizes a rollback. Neither
 // timeout nor broken pipes prove that it is safe to swap a running package.
-pub(super) fn launch(exe: &Path, cleanup: &[u8]) -> Result<Outcome> {
+pub(super) fn launch(exe: &Path, cleanup: &[u8], session: &UpdateSession) -> Result<Outcome> {
     let mut challenge = uuid::Uuid::new_v4().into_bytes().to_vec();
+    challenge.extend_from_slice(&session.encode());
     challenge.extend_from_slice(cleanup);
     let mut child = Command::new(exe)
         .arg(SWITCH)

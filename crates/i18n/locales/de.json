@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "Versuchen, TUN auszuschalten?",
   "Turn off TUN before changing adapter settings.": "Schalten Sie TUN aus, bevor Sie die Adaptereinstellungen ändern.",
   "Turn off TUN before changing the adapter or restarting the core.": "Schalte TUN aus, bevor du den Adapter änderst oder den Kern neu startest.",
-  "Turn off TUN before installing the update.": "Schalten Sie TUN aus, bevor Sie das Update installieren.",
   "Turn off TUN before managing the service.": "Schalte TUN aus, bevor du den Dienst verwaltest.",
   "Turn off TUN before restoring a backup.": "Schalte TUN vor dem Wiederherstellen einer Sicherung aus.",
   "Turn off TUN before switching cores.": "Schalten Sie TUN aus, bevor Sie den Kern wechseln.",

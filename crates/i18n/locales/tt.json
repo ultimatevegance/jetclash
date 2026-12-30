@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "TUN режимын сүндереп караргамы?",
   "Turn off TUN before changing adapter settings.": "Адаптер көйләүләрен үзгәрткәнче TUN режимын сүндерегез.",
   "Turn off TUN before changing the adapter or restarting the core.": "Адаптерны үзгәрткәнче яки үзәкне яңадан эшләтеп җибәргәнче, TUN сүндерегез.",
-  "Turn off TUN before installing the update.": "Яңартуны урнаштырганчы TUN режимын сүндерегез.",
   "Turn off TUN before managing the service.": "Хезмәт белән идарә итәр алдыннан TUN’ны сүндерегез.",
   "Turn off TUN before restoring a backup.": "Резерв күчермәне торгызганчы, TUN сүндерегез.",
   "Turn off TUN before switching cores.": "Төшне алыштырганчы TUN режимын сүндерегез.",

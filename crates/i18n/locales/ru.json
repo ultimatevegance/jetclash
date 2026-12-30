@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "Попробовать отключить TUN?",
   "Turn off TUN before changing adapter settings.": "Выключите TUN перед изменением настроек адаптера.",
   "Turn off TUN before changing the adapter or restarting the core.": "Перед изменением адаптера или перезапуском ядра выключите TUN.",
-  "Turn off TUN before installing the update.": "Выключите TUN перед установкой обновления.",
   "Turn off TUN before managing the service.": "Перед управлением службой отключите TUN.",
   "Turn off TUN before restoring a backup.": "Перед восстановлением из резервной копии выключите TUN.",
   "Turn off TUN before switching cores.": "Выключите TUN перед сменой ядра.",

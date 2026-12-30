@@ -46,6 +46,7 @@ pub(super) fn restart_hint() -> &'static str {
 pub(super) enum Intent {
     Manage,
     Enable,
+    ResumeUpdate,
 }
 
 struct Request {
@@ -61,6 +62,7 @@ struct Request {
 #[derive(Default)]
 pub(super) struct Service {
     pub status: Option<Status>,
+    update_repair: Option<(std::sync::Weak<State>, CoreStatus)>,
     request: Option<Request>,
     switching: Option<(u64, bool)>,
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
@@ -222,7 +224,7 @@ pub(super) fn consent(
         ),
         Action::Repair => (
             t("Repair the JetClash TUN service?"),
-            if intent == Intent::Enable {
+            if intent != Intent::Manage {
                 enable()
             } else {
                 t(
@@ -249,6 +251,13 @@ enum Next {
 }
 
 fn next(intent: Intent, action: Option<Action>, status: Status, current: bool) -> Next {
+    if intent == Intent::ResumeUpdate {
+        return if current && action == Some(Action::Repair) && status == Status::Ready {
+            Next::Enable
+        } else {
+            Next::Report
+        };
+    }
     if !current || intent != Intent::Enable || action == Some(Action::Uninstall) {
         return Next::Report;
     }
@@ -293,6 +302,57 @@ fn report_kind(action: Option<Action>, status: Status, unchanged: bool) -> Notic
 }
 
 impl JetClash {
+    #[cfg(all(debug_assertions, feature = "ui-driver"))]
+    pub(super) fn preview_update_tun(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let status = match std::env::var("JETCLASH_DRIVER_TUN").as_deref() {
+            Ok("update-repair") => Status::NeedsRepair,
+            Ok("update-missing") => Status::NotInstalled,
+            Ok("update-ready") => Status::Ready,
+            _ => return,
+        };
+        self.update_tun_status(status, w, cx);
+    }
+
+    pub(super) fn update_tun_status(
+        &mut self,
+        status: Status,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tun_service.status = Some(status);
+        if status == Status::NeedsRepair && !unknown(&self.core) && !self.core.recovery {
+            self.tun_service.update_repair = Some((Arc::downgrade(&self.state), self.core.clone()));
+            self.present_update_repair(w, cx);
+        } else if status != Status::Ready {
+            self.show_notice(inspection(status, &self.core).into(), NoticeKind::Error, cx);
+        }
+    }
+
+    // A fast worker can report before the window becomes visible. Offer the
+    // existing repair dialog just once and never retarget a different session.
+    pub(super) fn present_update_repair(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((state, core)) = self.tun_service.update_repair.as_ref() else {
+            return;
+        };
+        if !state.ptr_eq(&Arc::downgrade(&self.state))
+            || *core != self.core
+            || self.tun_service.status != Some(Status::NeedsRepair)
+            || self.tun_service.busy()
+        {
+            self.tun_service.update_repair = None;
+            return;
+        }
+        if self.suspended
+            || self.modal()
+            || (!w.is_visible() && !driven())
+            || !self.can_manage_tun()
+        {
+            return;
+        }
+        self.tun_service.update_repair = None;
+        self.confirm_tun_service(Action::Repair, Intent::ResumeUpdate, w, cx);
+    }
+
     pub(super) fn can_manage_tun(&self) -> bool {
         MANAGED
             && !self.core.tun
@@ -368,7 +428,7 @@ impl JetClash {
                 "install" | "cancel" => Status::NotInstalled,
                 "approval" => Status::ApprovalRequired,
                 "ready" => Status::Ready,
-                "repair" => Status::NeedsRepair,
+                "repair" | "update-repair" => Status::NeedsRepair,
                 "untrusted" => Status::Untrusted,
                 "relocate" => Status::Relocate,
                 "incompatible" => Status::Incompatible,
@@ -644,5 +704,50 @@ mod tests {
         assert_eq!(service.hint(&core), "Disabling TUN…");
         service.finish_switch(12);
         assert!(service.switching_label().is_none());
+    }
+
+    #[test]
+    fn only_a_current_successful_update_repair_resumes_without_more_prompts() {
+        for status in [
+            Status::NeedsRepair,
+            Status::NotInstalled,
+            Status::ApprovalRequired,
+            Status::Cancelled,
+            Status::Busy,
+            Status::Untrusted,
+            Status::Failed,
+        ] {
+            assert_eq!(
+                next(Intent::ResumeUpdate, Some(Action::Repair), status, true),
+                Next::Report
+            );
+        }
+        assert_eq!(
+            next(
+                Intent::ResumeUpdate,
+                Some(Action::Repair),
+                Status::Ready,
+                true
+            ),
+            Next::Enable
+        );
+        assert_eq!(
+            next(
+                Intent::ResumeUpdate,
+                Some(Action::Repair),
+                Status::Ready,
+                false
+            ),
+            Next::Report
+        );
+        assert_eq!(
+            next(
+                Intent::ResumeUpdate,
+                Some(Action::Install),
+                Status::Ready,
+                true
+            ),
+            Next::Report
+        );
     }
 }

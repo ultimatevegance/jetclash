@@ -344,7 +344,7 @@ pub struct Preferences {
     pub favorites: Vec<String>,
     pub latency_sort: bool,
     pub show_flags: bool,
-    /// JetClash and Mihomo have separate release channels and opt-ins.
+    /// App discovery and Mihomo checks have independent defaults.
     pub check_app_on_launch: bool,
     pub auto_check_update: bool,
     pub show_memory: bool,
@@ -428,7 +428,7 @@ impl Default for Preferences {
             favorites: vec![],
             latency_sort: false,
             show_flags: true,
-            check_app_on_launch: false,
+            check_app_on_launch: true,
             auto_check_update: false,
             pause_on_blur: true,
             test_url: DEFAULT_TEST.into(),
@@ -1134,6 +1134,22 @@ impl Store {
         let _ = fs::remove_file(self.root.join("routing.json"));
         Ok(())
     }
+    // Bind one install handoff to the exact saved profile and its routing
+    // overlay. Hash the on-disk bytes so new defaults in the next build do
+    // not change the identity. No credentials travel to the installer.
+    pub(crate) fn update_fingerprint(&self) -> Result<String> {
+        let mut identity = String::new();
+        for name in ["state.json", "routing.json"] {
+            let path = self.root.join(name);
+            if name == "routing.json" && !path.try_exists()? {
+                break;
+            }
+            ensure!(path.symlink_metadata()?.is_file(), "Invalid update state");
+            identity.push_str(&jetclash_updates::digest(&read_limited(&path, MAX_STATE)?));
+        }
+        Ok(jetclash_updates::digest(identity.as_bytes()))
+    }
+
     pub fn save_routing(&self, state: &State) -> Result<()> {
         if self.snapshot.get().is_nil() {
             return self.save(state);
@@ -1155,6 +1171,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_checks_default_on_and_keep_both_saved_choices() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut state) = Store::open(dir.path().into())?;
+        assert!(state.preferences.check_app_on_launch);
+        assert!(!state.preferences.auto_check_update);
+        let legacy: Preferences = serde_json::from_str(r#"{"auto_check_update":true}"#)?;
+        assert!(legacy.check_app_on_launch && legacy.auto_check_update);
+        for (app, core) in [(false, true), (true, false), (true, true), (false, false)] {
+            state.preferences.check_app_on_launch = app;
+            state.preferences.auto_check_update = core;
+            store.save(&state)?;
+            drop(store);
+            (store, state) = Store::open(dir.path().into())?;
+            assert_eq!(state.preferences.check_app_on_launch, app);
+            assert_eq!(state.preferences.auto_check_update, core);
+        }
+        Ok(())
+    }
 
     #[test]
     fn tray_style_and_color_survive_relaunch() -> Result<()> {

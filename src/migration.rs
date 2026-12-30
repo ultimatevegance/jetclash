@@ -732,6 +732,7 @@ fn preferences(v: &Value, p: &mut Preferences, report: &mut Report) {
     p.silent = false;
     p.start_core = false;
     p.auto_restart = false;
+    p.check_app_on_launch = false;
     p.auto_check_update = false;
     p.hotkeys.clear();
     p.auto_delay_minutes = 0;
@@ -1425,6 +1426,7 @@ mod tests {
         assert_eq!((p.columns, p.timeout_ms, p.hover_delay), (6, 10_000, 280));
         assert!(p.show_group_icons && p.close_on_switch);
         assert!(!p.auto_restart && !p.auto_check_update && !p.start_core);
+        assert!(!p.check_app_on_launch);
         assert!(!state.network.tun);
         assert_eq!(state.network.tun_stack, "gvisor");
         Ok(())
@@ -1449,6 +1451,7 @@ mod tests {
             let p = &state.preferences;
             assert_eq!((p.home_ip, p.home_sites, p.home_system), expected);
             assert!(!p.start_core && !p.auto_check_update && p.auto_delay_minutes == 0);
+            assert!(!p.check_app_on_launch);
         }
         Ok(())
     }

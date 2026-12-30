@@ -93,7 +93,7 @@ pub(super) fn private_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
 }
 
 #[cfg(unix)]
-pub(super) fn caller() -> Result<PathBuf> {
+fn parent_image() -> Result<(libc::pid_t, PathBuf)> {
     // SAFETY: getppid takes no arguments.
     let pid = unsafe { libc::getppid() };
     ensure!(pid > 1);
@@ -109,8 +109,92 @@ pub(super) fn caller() -> Result<PathBuf> {
     };
     #[cfg(not(target_os = "macos"))]
     let path = fs::read_link(format!("/proc/{pid}/exe"))?;
+    Ok((pid, path))
+}
+
+#[cfg(unix)]
+pub(super) fn caller() -> Result<PathBuf> {
+    let (_, path) = parent_image()?;
     ensure!(path == env::current_exe()?);
     Ok(path)
+}
+
+// The original executable either moved into the private stage during the
+// atomic swap, or is still in place after a rollback. No parent path, PID or
+// authorization is taken from the command line or from the session frame.
+#[cfg(unix)]
+pub(super) fn relaunch_bundle<'a>(parent: &'a Path, installed: &Path) -> Result<&'a Path> {
+    fn package(path: &Path) -> Result<&Path> {
+        path.ancestors()
+            .nth(Path::new(PROGRAM).components().count())
+            .context("Missing package")
+    }
+    let current = package(installed)?;
+    let previous = package(parent)?;
+    ensure!(
+        current.file_name().is_some_and(|s| s == PACKAGE)
+            && installed == current.join(PROGRAM)
+            && parent == previous.join(PROGRAM)
+            && previous.file_name().is_some_and(|s| s == PACKAGE)
+    );
+    if previous != current {
+        let stage = previous.parent().context("Missing updater stage")?;
+        ensure!(
+            stage.parent() == current.parent()
+                && stage
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with(".jetclash-update-"))
+        );
+    }
+    Ok(previous)
+}
+
+#[cfg(unix)]
+pub(super) fn verify_relaunch(session: &mut UpdateSession) -> Result<()> {
+    let (pid, parent) = parent_image()?;
+    let installed = env::current_exe()?.canonicalize()?;
+    let previous = relaunch_bundle(&parent, &installed)?;
+    let source = Install::inspect(&parent, &Store::location()?, false)?;
+    ensure!(source.path == previous);
+    if parent != installed {
+        use std::os::unix::fs::MetadataExt;
+        inventory::id(source.parent(), true)?;
+        ensure!(source.parent().metadata()?.mode() & 0o077 == 0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use jetclash_tun::mac_install;
+        // SAFETY: read-only identity query, no arguments.
+        let uid = unsafe { libc::geteuid() };
+        let desktop = mac_install::code(previous, false, pid, uid)?;
+        // A removed grant cannot authorize a new lease. It must not cause a
+        // successful app replacement (or its rollback) to fail to open.
+        if session.tun()
+            && let Ok(installation) = mac_install::Installation::inspect()
+            && let Some(grant) = installation.grant
+            && grant.uid == uid
+            && grant.desktop == desktop
+        {
+            session.confirm_tun_source();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The Linux TUN service requires the system package. That layout
+        // cannot use the ZIP updater.
+        ensure!(!session.tun());
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(format!("/proc/{pid}/exe"))?;
+        let file = parent.symlink_metadata()?;
+        ensure!((meta.dev(), meta.ino()) == (file.dev(), file.ino()));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn verify_relaunch(_: &mut UpdateSession) -> Result<()> {
+    anyhow::bail!("Windows updates require manual installation")
 }
 
 #[cfg(windows)]

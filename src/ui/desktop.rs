@@ -1056,7 +1056,12 @@ impl JetClash {
         .find(|g| g.name == name)
     }
 
-    pub(super) fn init_desktop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn init_desktop(
+        &mut self,
+        resuming_update: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !driven() {
             let p = &self.state.preferences;
             match Desktop::with_style(p.tray_style, p.tray_color) {
@@ -1071,7 +1076,9 @@ impl JetClash {
             view.update(cx, |app, cx| app.should_close(w, cx))
                 .unwrap_or(true)
         });
-        let silent = self.queued.is_empty() && self.state.preferences.silent;
+        // Install was requested from a visible window. A one-time service
+        // repair must not disappear into the tray on a silent-launch setup.
+        let silent = !resuming_update && self.queued.is_empty() && self.state.preferences.silent;
         cx.spawn_in(w, async move |view, cx| {
             let mut first = true;
             loop {
@@ -1317,6 +1324,7 @@ impl JetClash {
         }
     }
     fn poll_desktop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.present_update_repair(w, cx);
         if self.app_transfer.refresh() && !self.suspended {
             cx.notify();
         }
@@ -1466,7 +1474,10 @@ impl JetClash {
         }
     }
     fn can_restart(&self) -> bool {
-        !self.modal() && !self.app_transfer.blocks_restart() && self.safe_to_stop()
+        !self.modal()
+            && !self.app_transfer.blocks_restart()
+            && !self.core.tun
+            && self.safe_to_stop()
     }
     pub(super) fn can_install_update(&self, w: &Window) -> bool {
         matches!(self.desktop.restart, Restart::Idle)
@@ -1488,10 +1499,8 @@ impl JetClash {
             && !self.testing
             && self.queued.is_empty()
             && !self.state.network.tun
-            && !self.core.tun
-            && !self.core.tun_unknown
-            && !self.core.control_unavailable
-            && !self.core.recovery
+            && !self.tun_service.busy()
+            && self.core.check_update_handoff().is_ok()
     }
     fn finish_restart(&mut self, cx: &mut Context<Self>) {
         let Restart::Stopping(ticket) = self.desktop.restart else {

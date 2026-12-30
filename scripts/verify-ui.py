@@ -320,26 +320,34 @@ class Driver:
         self.dismiss()
 
 
-def launch_preferences(app, enabled):
+def launch_preferences(app, first):
+    # A missing app preference is on by default. Both explicit choices must
+    # survive relaunch independently of the core update switch.
     prefs = app.preferences()
-    assert prefs["check_app_on_launch"] == prefs["auto_check_update"] == (not enabled)
+    assert prefs["check_app_on_launch"] == first
+    assert prefs["auto_check_update"] != first
     for key, section in (("auto-check", 2), ("app-on-launch", 0)):
         app.click(f"section-{section}")
+        enabled = first if section == 2 else not first
         assert app.element(key)["checked"] != enabled
         app.click(key)
         app.run("wait 400")
         assert app.element(key)["checked"] == enabled
         prefs = app.preferences()
-        assert prefs["auto_check_update"] == enabled
-        assert prefs["check_app_on_launch"] == (enabled if section == 0 else not enabled)
-        if enabled:
+        assert prefs["auto_check_update"] == first
+        assert prefs["check_app_on_launch"] == (first if section == 2 else not first)
+        if first:
             app.shot(key)
-    if enabled:
+    if first:
         app.click("check-app")
         app.shot("settings-app-check")
         app.element("check-version")
         app.element("open-release", False)
         app.close_modal()
+    else:
+        app.click("app-on-launch")
+        app.run("wait 400")
+        assert not app.element("app-on-launch")["checked"]
 
 
 def traffic_statistics(app, *, named=False, narrow=False):
@@ -562,9 +570,13 @@ def sidebar_shortcuts(app):
     app.element("find-proxy")
 
 
-def about(app, prefix=""):
+def app_version():
     version = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
-    assert app.element("about-app")["label"].endswith(f"v{version}")
+    return f"v{version}"
+
+
+def about(app, prefix=""):
+    assert app.element("about-app")["label"].endswith(app_version())
     app.click("about-app")
     app.shot(prefix + "about")
     assert not app.element("release-notes")["checked"]
@@ -1704,12 +1716,15 @@ def preview_progress(app, previous=0):
 
 
 def preview_transfer(app, tr, check_action):
-    assert app.element("about-app")["label"].endswith("v1.0.5")
+    current = app_version()
+    family, patch = current.rsplit(".", 1)
+    upcoming = f"{family}.{int(patch) + 1}"
+    assert app.element("about-app")["label"].endswith(current)
     app.click("about-app")
     app.wait_visible("check-version")
     app.click("check-version")
     app.wait_visible("download-app")
-    offer = tr("Update available") + " v1.0.6"
+    offer = tr("Update available") + " " + upcoming
     assert app.element("app-update-status")["label"] == offer
     app.save()
     app.element("app-update-status", False)
@@ -1735,7 +1750,7 @@ def preview_transfer(app, tr, check_action):
     started = preview_progress(app)
     app.click("background-app")
     notice = app.wait_visible("show-app-download")
-    assert notice["label"] == "JetClash v1.0.6 · " + tr("Downloading…")
+    assert notice["label"] == f"JetClash {upcoming} · " + tr("Downloading…")
     app.element("background-app", False)
     app.element("cancel-app")
     background = preview_progress(app, started)
@@ -1775,8 +1790,7 @@ def preview_transfer(app, tr, check_action):
     assert app.element("app-update-status")["label"] == offer
 
 
-def app_update_only(language):
-    output = ROOT / "target/release-review/v1.0.5/ui" / language
+def app_update_only(language, output):
     output.mkdir(parents=True, exist_ok=True)
     print(f"Offline update screenshots: {output.relative_to(ROOT)}", flush=True)
     translations = {}
@@ -2101,19 +2115,21 @@ def main():
     args = parser.parse_args()
     if not __debug__:
         parser.error("Verification needs Python assertions; disable -O and PYTHONOPTIMIZE")
-    if args.app_update_only:
-        app_update_only(args.lang)
-        return
     if args.forwarding_only:
         forwarding_lifecycle(args.lang)
         return
     if not 1 <= args.seconds <= 70:
         parser.error("Use --seconds 1 to 70")
     output = ROOT / "target" / "ui" / args.lang
+    if args.app_update_only:
+        output = ROOT / "target/release-review" / app_version() / "ui" / args.lang
     if dest := os.environ.get("JETCLASH_UI_OUTPUT"):
         output = (ROOT / dest).resolve() / args.lang
         if not output.is_relative_to((ROOT / "target").resolve()):
             parser.error("JETCLASH_UI_OUTPUT must be inside target/")
+    if args.app_update_only:
+        app_update_only(args.lang, output)
+        return
     output.mkdir(parents=True, exist_ok=True)
     if args.tray_icon_only:
         tray_icon_only(args.lang, output)
@@ -2136,8 +2152,7 @@ def main():
         home = Path(temp) / "home"
         home.mkdir(mode=0o700)
         # Cargo replaces target/debug/jetclash during concurrent builds.
-        # Pin all launches to the same driver, including the launch with
-        # both update preferences enabled in the temporary profile.
+        # Pin all launches to the same driver while verifying both switches.
         executable = Path(temp) / DEFAULT_BINARY.name
         shutil.copy(BINARY, executable)
         if args.extended:

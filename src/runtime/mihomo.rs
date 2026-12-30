@@ -1242,6 +1242,17 @@ impl CoreStatus {
         (self.running && !self.control_unavailable && self.mixed != 0).then_some(self.mixed)
     }
 
+    /// Shared by the Install button and the control worker. A live, verified
+    /// tunnel can be relinquished and resumed by an explicit app update.
+    pub fn check_update_handoff(&self) -> Result<()> {
+        self.check_system_route()?;
+        ensure!(
+            !self.tun_unknown && (!self.tun || self.usable_port().is_some()),
+            msgid!("Cannot confirm core status")
+        );
+        Ok(())
+    }
+
     // The OS settings may still point at a listener that lost verification,
     // including after a failed attempt to restore a previous proxy lease.
     pub(crate) fn check_system_route(&self) -> Result<()> {
@@ -1686,6 +1697,21 @@ impl Mihomo {
         }
         Ok(())
     }
+    /// Read back the route before handing it to the updater. In particular,
+    /// an old system-proxy lease is not evidence that the OS still uses it.
+    pub(crate) fn update_status(&mut self) -> Result<CoreStatus> {
+        self.check_alive()?;
+        let status = self.status();
+        status.check_update_handoff()?;
+        if let Some(live) = &self.live {
+            live.verify(&live.plan)?;
+        }
+        if status.system {
+            self.proxy.verify_active()?;
+        }
+        Ok(status)
+    }
+
     pub fn stop(&mut self) -> Result<()> {
         let restored = self.restore_lease();
         #[cfg(any(target_os = "macos", windows))]

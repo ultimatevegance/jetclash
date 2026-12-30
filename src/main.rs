@@ -223,6 +223,7 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
         return Ok(());
     }
     let relaunch = relaunch.then(app_install::Relaunch::receive).transpose()?;
+    let resume = relaunch.as_ref().and_then(|launch| launch.session);
     let initial = if relaunch.is_some() {
         Vec::new()
     } else {
@@ -257,7 +258,7 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
         let setup = session.and_then(|(store, state)| {
             let server = bridge::Server::bind(&root)?;
             let state = Arc::new(state);
-            let worker = Worker::spawn(store, state.clone())?;
+            let worker = Worker::spawn_with_update(store, state.clone(), resume)?;
             Ok((state, server, worker))
         });
         let (state, server, (client, events, mut shutdown)) = match setup {
@@ -299,7 +300,7 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
             focus: !ui::driven(),
             ..Default::default()
         };
-        let activate = !state.preferences.silent || !initial.is_empty();
+        let activate = resume.is_some() || !state.preferences.silent || !initial.is_empty();
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             last_bounds.set(Some(WindowGeometry::from_bounds(bounds)));
             cx.new(|cx| {
@@ -317,6 +318,7 @@ fn run(startup: window_startup::Startup) -> anyhow::Result<()> {
                         events,
                         initial,
                         launch,
+                        resuming_update: resume.is_some(),
                     },
                     window,
                     cx,

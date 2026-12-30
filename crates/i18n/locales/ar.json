@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "هل تريد محاولة إيقاف TUN؟",
   "Turn off TUN before changing adapter settings.": "أوقف TUN قبل تغيير إعدادات المحوّل.",
   "Turn off TUN before changing the adapter or restarting the core.": "أوقف TUN قبل تغيير المحوّل أو إعادة تشغيل النواة.",
-  "Turn off TUN before installing the update.": "أوقف TUN قبل تثبيت التحديث.",
   "Turn off TUN before managing the service.": "أوقف TUN قبل إدارة الخدمة.",
   "Turn off TUN before restoring a backup.": "أوقف TUN قبل استعادة نسخة احتياطية.",
   "Turn off TUN before switching cores.": "أوقف TUN قبل تبديل النواة.",

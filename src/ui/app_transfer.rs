@@ -3,7 +3,7 @@
 use super::*;
 use crate::app_install::{self, Prepared};
 use gpui_kit::base::TestSupportExt;
-use jetclash::display::bytes;
+use jetclash::{display::bytes, worker::UpdateLease};
 use jetclash_updates::app::{self, DownloadError};
 use std::sync::{Mutex, Weak};
 
@@ -86,30 +86,7 @@ struct Handoff {
     ticket: u64,
     // The worker holds a weak reference and rejects new work until we quit
     // or release this lease before restoring an interrupted runtime.
-    _lease: Arc<()>,
-    running: bool,
-    system: bool,
-}
-
-impl Handoff {
-    fn resume(self, core: &CoreStatus, tun_requested: bool) -> Option<Command> {
-        if !self.running
-            || core.running
-            || core.system
-            || core.recovery
-            || core.control_unavailable
-            || core.tun
-            || core.tun_unknown
-            || tun_requested
-        {
-            return None;
-        }
-        Some(if self.system {
-            Command::System(true)
-        } else {
-            Command::Start
-        })
-    }
+    lease: Arc<UpdateLease>,
 }
 
 #[derive(Default)]
@@ -263,12 +240,11 @@ impl JetClash {
             self.about(w, cx);
         }
         if !self.can_install_update(w) {
-            let message = if self.core.tun || self.core.tun_unknown || self.state.network.tun {
-                t("Turn off TUN before installing the update.")
-            } else {
-                t("JetClash can’t restart safely yet. Finish pending tasks and try again.")
-            };
-            return self.notify(message.into(), true, cx);
+            return self.notify(
+                t("JetClash can’t restart safely yet. Finish pending tasks and try again.").into(),
+                true,
+                cx,
+            );
         }
         if let Phase::Ready(prepared) = &mut self.app_transfer.phase
             && !prepared.is_alive()
@@ -278,30 +254,30 @@ impl JetClash {
             cx.notify();
             return;
         }
-        let lease = Arc::new(());
+        let lease = Arc::new(UpdateLease::new());
         if let Some(ticket) = self.dispatch(Command::StopForUpdate(Arc::downgrade(&lease)), cx) {
-            self.app_transfer.handoff = Some(Handoff {
-                ticket,
-                _lease: lease,
-                running: self.core.running,
-                system: self.core.system,
-            });
+            self.app_transfer.handoff = Some(Handoff { ticket, lease });
         }
     }
 
     pub(super) fn finish_app_install(
         &mut self,
         ticket: u64,
-        success: bool,
+        outcome: &Result<(), String>,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(handoff) = self.app_transfer.handoff.take_if(|h| h.ticket == ticket) else {
             return false;
         };
-        if success && !self.core.running && !self.core.system && self.can_install_update(w) {
+        if let Err(error) = outcome {
+            self.notify(error.clone(), true, cx);
+            return true;
+        }
+        if self.core == CoreStatus::default() && self.can_install_update(w) {
             if let Phase::Ready(prepared) = std::mem::take(&mut self.app_transfer.phase)
-                && prepared.launch().is_ok()
+                && let Some(session) = handoff.lease.get()
+                && prepared.launch(session).is_ok()
             {
                 self.app_transfer.handoff = Some(handoff);
                 cx.quit();
@@ -317,9 +293,9 @@ impl JetClash {
                 cx,
             );
         }
-        if success && let Some(resume) = handoff.resume(&self.core, self.state.network.tun) {
-            self.dispatch(resume, cx);
-        }
+        // Only the worker that actually stopped this session can undo the
+        // stop. Keep its lease alive until the abort has been processed.
+        self.dispatch(Command::ResumeAfterUpdate(handoff.lease), cx);
         true
     }
 
@@ -549,10 +525,25 @@ pub(super) fn progress_bar(received: u64, total: u64, p: Palette) -> Div {
 // No download, process launch, writes or network activity in a driven window.
 #[cfg(all(debug_assertions, feature = "ui-driver"))]
 pub(super) fn preview_release() -> std::result::Result<app::Release, app::CheckError> {
+    let patch = env!("CARGO_PKG_VERSION_PATCH")
+        .parse::<u64>()
+        .expect("Cargo patch number");
+    let tag = format!(
+        "v{}.{}.{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        patch + 1
+    );
+    let release = serde_json::json!({
+        "tag_name": tag,
+        "html_url": format!("https://github.com/ultimatevegance/jetclash/releases/tag/{tag}"),
+        "draft": false,
+        "prerelease": false,
+    });
     app::check_metadata(
         env!("CARGO_PKG_VERSION"),
         br#"{"id":1503425207,"full_name":"ultimatevegance/jetclash","private":false,"owner":{"id":9568495}}"#,
-        br#"{"tag_name":"v1.0.6","html_url":"https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.6","draft":false,"prerelease":false}"#,
+        release.to_string().as_bytes(),
     )
 }
 
@@ -581,67 +572,19 @@ impl JetClash {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Arc, Command, CoreStatus, Failure, Handoff, PathBuf, Phase, Progress, Transfer, report,
-    };
-
-    fn handoff(running: bool, system: bool) -> Handoff {
-        Handoff {
-            ticket: 1,
-            _lease: Arc::new(()),
-            running,
-            system,
-        }
-    }
-
-    #[test]
-    fn aborted_install_releases_lease_and_restores_only_what_it_stopped() {
-        let stopped = CoreStatus::default();
-        let h = handoff(true, true);
-        let worker = Arc::downgrade(&h._lease);
-        assert!(matches!(
-            h.resume(&stopped, false),
-            Some(Command::System(true))
-        ));
-        assert!(worker.upgrade().is_none());
-        assert!(matches!(
-            handoff(true, false).resume(&stopped, false),
-            Some(Command::Start)
-        ));
-        assert!(handoff(false, false).resume(&stopped, false).is_none());
-        assert!(handoff(true, true).resume(&stopped, true).is_none());
-        for core in [
-            CoreStatus {
-                running: true,
-                ..Default::default()
-            },
-            CoreStatus {
-                system: true,
-                ..Default::default()
-            },
-            CoreStatus {
-                recovery: true,
-                ..Default::default()
-            },
-            CoreStatus {
-                tun_unknown: true,
-                ..Default::default()
-            },
-            CoreStatus {
-                control_unavailable: true,
-                ..Default::default()
-            },
-        ] {
-            assert!(handoff(true, true).resume(&core, false).is_none());
-        }
-    }
+    #[cfg(all(debug_assertions, feature = "ui-driver"))]
+    use super::{Arc, Handoff};
+    use super::{Failure, PathBuf, Phase, Progress, Transfer, report};
 
     #[cfg(all(debug_assertions, feature = "ui-driver"))]
     #[test]
     fn a_ready_download_can_be_discarded_only_before_handoff() {
         let mut t = Transfer {
             phase: Phase::PreviewReady,
-            handoff: Some(handoff(false, false)),
+            handoff: Some(Handoff {
+                ticket: 1,
+                lease: Arc::default(),
+            }),
             ..Default::default()
         };
         t.discard();

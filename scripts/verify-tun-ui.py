@@ -236,7 +236,22 @@ def exercise(app, mode, narrow):
     if narrow:
         app.run(f"resize {width} {height}")
         app.run("wait 350")
-    if mode == "interrupted":
+    if mode in ("update-repair", "update-decline"):
+        consent(app, "update-repair", width, height)
+        if mode == "update-repair":
+            app.click("submit")
+            dispatched(app, True)
+        else:
+            app.cancel()
+        app.run("wait 750")
+        app.element("submit", False)
+        app.element("driver-notice", False)
+        assert not app.element("toggle-tun")["checked"]
+    elif mode in ("update-missing", "update-ready"):
+        app.run("wait 750")
+        app.element("submit", False)
+        app.element("driver-notice", mode == "update-missing")
+    elif mode == "interrupted":
         interrupted_session(app, width, height)
     elif mode == "install":
         # The tray and shortcut converge on the same desktop action. The
@@ -376,7 +391,8 @@ def main():
             if sys.platform in ("darwin", "win32"):
                 cases.append("interrupted")
             if lang in ("en", "zh-CN", "ar", "fa"):
-                cases.extend(["cancel", "ready", "incompatible", "repair"])
+                cases.extend(["cancel", "ready", "incompatible", "repair",
+                              "update-repair", "update-decline", "update-missing", "update-ready"])
                 if sys.platform == "darwin":
                     cases.append("approval")
             folder = output / lang
@@ -386,7 +402,7 @@ def main():
                 seed(home, case == "cancel")
                 if case == "interrupted":
                     (home / "tun-recovery.json").write_bytes(b"{")
-                status = "ready" if case == "interrupted" else case
+                status = {"interrupted": "ready", "update-decline": "update-repair"}.get(case, case)
                 with patch.dict(os.environ, JETCLASH_DRIVER_TUN=status), \
                         UI["Driver"](home, lang, folder, program) as app:
                     exercise(app, case, lang != "en" and case in ("install", "untrusted", "relocate", "interrupted"))

@@ -1,3 +1,4 @@
+use super::ProxyLock;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -226,17 +227,6 @@ pub(super) trait Session {
     fn write(&mut self, changes: Changes) -> Result<()>;
 }
 
-struct ProxyLock(File);
-
-impl Drop for ProxyLock {
-    fn drop(&mut self) {
-        // A concurrent child launch can briefly hold the same open file
-        // description before exec. Release ownership at the end of the
-        // transaction instead of waiting for every duplicate fd to close.
-        let _ = self.0.unlock();
-    }
-}
-
 struct Lease {
     _lock: ProxyLock,
     backup: Backup,
@@ -281,20 +271,6 @@ impl<B: Backend> Controller<B> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
-    }
-
-    fn lock(&self) -> Result<ProxyLock> {
-        fs::create_dir_all(&self.root)?;
-        // Never unlink the lock file: an old fd and a new inode could both lock.
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.root.join("system-proxy.lock"))?;
-        file.try_lock()
-            .context("System proxy is busy in another instance")?;
-        Ok(ProxyLock(file))
     }
 
     fn load(&self) -> Result<Backup> {
@@ -363,7 +339,7 @@ impl<B: Backend> Controller<B> {
             self.check_active(false)?;
             return Ok(());
         }
-        let lock = self.lock()?;
+        let lock = ProxyLock::acquire(&self.root)?;
         ensure!(!self.pending()?, "Recover the previous system proxy first");
         let mut session = self.backend.primary()?;
         // Only a new lease may take over a local proxy. Inspect PAC even in
@@ -466,7 +442,7 @@ impl<B: Backend> Controller<B> {
         self.check_active(true)
     }
 
-    fn check_active(&mut self, repair: bool) -> Result<bool> {
+    pub(super) fn check_active(&mut self, repair: bool) -> Result<bool> {
         let lease = self.lease.as_ref().context("Missing system proxy lease")?;
         ensure!(
             !lease.guard_blocked,
@@ -568,7 +544,7 @@ impl<B: Backend> Controller<B> {
         // Crash recovery never adopts ownership on failure: dropping
         // a controller must not retry another instance's transaction.
         let recovery_lock = if self.lease.is_none() {
-            Some(self.lock()?)
+            Some(ProxyLock::acquire(&self.root)?)
         } else {
             None
         };

@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "TUN kapatılmaya çalışılsın mı?",
   "Turn off TUN before changing adapter settings.": "Bağdaştırıcı ayarlarını değiştirmeden önce TUN’u kapatın.",
   "Turn off TUN before changing the adapter or restarting the core.": "Bağdaştırıcıyı değiştirmeden veya çekirdeği yeniden başlatmadan önce TUN’u kapatın.",
-  "Turn off TUN before installing the update.": "Güncellemeyi kurmadan önce TUN’u kapatın.",
   "Turn off TUN before managing the service.": "Hizmeti yönetmeden önce TUN’u kapatın.",
   "Turn off TUN before restoring a backup.": "Bir yedeği geri yüklemeden önce TUN’u kapatın.",
   "Turn off TUN before switching cores.": "Çekirdeği değiştirmeden önce TUN’u kapatın.",

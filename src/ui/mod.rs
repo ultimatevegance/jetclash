@@ -61,6 +61,7 @@ pub struct Session {
     pub events: async_channel::Receiver<Event>,
     pub initial: Vec<Request>,
     pub launch: startup::Launch,
+    pub resuming_update: bool,
 }
 
 pub struct JetClash {
@@ -130,6 +131,7 @@ impl JetClash {
             events,
             initial,
             launch,
+            resuming_update,
         } = session;
         let focus = cx.focus_handle();
         focus.focus(w, cx);
@@ -281,13 +283,9 @@ impl JetClash {
             inspect: Default::default(),
             profile_menu: None,
         };
-        app.init_desktop(w, cx);
+        app.init_desktop(resuming_update, w, cx);
         app.watch(w);
         app.start_script(launch, cx);
-        app.check_tun_service_on_launch(w, cx);
-        if app.state.preferences.check_app_on_launch && !driven() && !cfg!(test) {
-            app.begin_app_check(cx);
-        }
         app
     }
 
@@ -389,6 +387,7 @@ impl JetClash {
             Command::Start
                 | Command::Stop
                 | Command::StopForUpdate(_)
+                | Command::ResumeAfterUpdate(_)
                 | Command::Restart
                 | Command::InstallCore { .. }
                 | Command::RollbackCore(_)
@@ -572,6 +571,25 @@ impl JetClash {
         );
         let mut tray = false;
         match event {
+            Event::StartupComplete => {
+                #[cfg(all(debug_assertions, feature = "ui-driver"))]
+                if driven() {
+                    self.preview_update_tun(w, cx);
+                }
+                if self.tun_service.status.is_none() && !self.core.tun {
+                    self.check_tun_service_on_launch(w, cx);
+                }
+                // The first controller readback precedes this event. A manual
+                // check made while the engine started already covers this run.
+                if self.display_preferences().check_app_on_launch
+                    && matches!(self.app_update, about::Check::Idle)
+                    && !driven()
+                    && !cfg!(test)
+                {
+                    self.begin_app_check(cx);
+                }
+            }
+            Event::UpdateTun(status) => self.update_tun_status(status, w, cx),
             Event::State(state) => {
                 let old = std::mem::replace(&mut self.state, state);
                 self.inspect.library_state_changed(&self.state);
@@ -908,7 +926,7 @@ impl JetClash {
                     self.notify(t("Could not save test results.").into(), true, cx);
                 }
                 let visible = self.pending.remove(&ticket) | probe.is_some() | refreshed.is_some();
-                if self.finish_app_install(ticket, outcome.is_ok(), w, cx) {
+                if self.finish_app_install(ticket, &outcome, w, cx) {
                     self.revision = self.revision.wrapping_add(1);
                     return true;
                 }

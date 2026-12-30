@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "要嘗試關閉 TUN 嗎？",
   "Turn off TUN before changing adapter settings.": "請先關閉 TUN，再變更網路介面卡設定。",
   "Turn off TUN before changing the adapter or restarting the core.": "變更網卡設定或重新啟動核心前，請先關閉 TUN。",
-  "Turn off TUN before installing the update.": "請先關閉 TUN，再安裝更新。",
   "Turn off TUN before managing the service.": "管理服務前請先關閉 TUN。",
   "Turn off TUN before restoring a backup.": "還原備份前，請先關閉 TUN。",
   "Turn off TUN before switching cores.": "請先關閉 TUN，再切換核心。",

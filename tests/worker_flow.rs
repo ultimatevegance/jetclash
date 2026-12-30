@@ -377,6 +377,58 @@ fn select(group: &str, node: &str) -> Command {
     }
 }
 
+#[test]
+#[ignore = "requires bundled stable Mihomo"]
+fn update_and_abort_restore_the_live_core_routing_and_stopped_override() -> Result<()> {
+    use jetclash::worker::UpdateLease;
+
+    let mut w = Session::start(vec![Profile::local("Update", yaml("Group"))])?;
+    w.until("initial choices", |w| w.groups.contains_key("Group"))?;
+    w.run(select("Group", "REJECT"))?;
+    w.run(Command::Mode(Mode::Direct))?;
+    let active = w.state.active;
+    let instance = w.core.instance;
+    assert!(!w.state.preferences.start_core);
+    let lease = Arc::new(UpdateLease::new());
+    w.run(Command::StopForUpdate(Arc::downgrade(&lease)))?;
+    assert!(!w.core.running && !w.root.path().join("runtime/config.yaml").exists());
+    w.rejected(Command::Start)?;
+    w.run(Command::ResumeAfterUpdate(lease))?;
+    assert!(w.core.running && w.core.instance != instance);
+    assert_eq!(w.live("Group")?, "REJECT");
+    assert_eq!(w.api().config()?.mode.to_ascii_lowercase(), "direct");
+
+    for running in [true, false] {
+        if !running {
+            let mut prefs = w.state.preferences.clone();
+            prefs.start_core = true;
+            w.run(Command::Preferences(Box::new(prefs)))?;
+            w.run(Command::Stop)?;
+        }
+        let lease = Arc::new(UpdateLease::new());
+        w.run(Command::StopForUpdate(Arc::downgrade(&lease)))?;
+        let resume = *lease.get().context("No session handed off")?;
+        assert!(!resume.tun());
+        w.shutdown.stop();
+        let (store, state) = Store::open(w.root.path().into())?;
+        w.state = Arc::new(state);
+        assert_eq!(w.state.active, active);
+        assert_eq!(w.state.preferences.start_core, !running);
+        (w.client, w.events, w.shutdown) =
+            Worker::spawn_with_update(store, w.state.clone(), Some(resume))?;
+        // A command submitted at once must run after recovery.
+        w.run(Command::Refresh)?;
+        assert_eq!(w.core.running, running);
+        assert_eq!(w.root.path().join("runtime/config.yaml").exists(), running);
+        if running {
+            assert_eq!(w.live("Group")?, "REJECT");
+            assert_eq!(w.api().config()?.mode.to_ascii_lowercase(), "direct");
+        }
+        assert!(w.failures.is_empty());
+    }
+    Ok(())
+}
+
 fn accept_proxy(proxy: &TcpListener) -> Result<TcpStream> {
     proxy.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(4);

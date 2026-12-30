@@ -2,6 +2,7 @@
 //! individual protocols while a different proxy is active could turn dormant
 //! values into live proxies. Treat the active server set as one ownership unit.
 
+use super::ProxyLock;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -394,7 +395,7 @@ impl Backup {
 }
 
 struct Lease {
-    _lock: File,
+    _lock: ProxyLock,
     backup: Backup,
     guard_blocked: bool,
 }
@@ -441,19 +442,6 @@ impl<B: Backend> Controller<B> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
-    }
-
-    fn lock(&self) -> Result<File> {
-        fs::create_dir_all(&self.root)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.root.join("system-proxy.lock"))?;
-        lock.try_lock()
-            .context("System proxy is busy in another instance")?;
-        Ok(lock)
     }
 
     fn load(&self) -> Result<Backup> {
@@ -532,7 +520,7 @@ impl<B: Backend> Controller<B> {
             self.check_active(false)?;
             return Ok(());
         }
-        let lock = self.lock()?;
+        let lock = ProxyLock::acquire(&self.root)?;
         ensure!(!self.pending()?, "Recover the previous system proxy first");
         let mut before = self.backend.read(pac.is_some())?;
         let allow = super::takeover(port, pac, |addr| self.backend.unused(addr));
@@ -596,7 +584,7 @@ impl<B: Backend> Controller<B> {
         self.check_active(true)
     }
 
-    fn check_active(&mut self, repair: bool) -> Result<bool> {
+    pub(super) fn check_active(&mut self, repair: bool) -> Result<bool> {
         let lease = self.lease.as_ref().context("Missing system proxy lease")?;
         ensure!(
             !lease.guard_blocked,
@@ -639,7 +627,7 @@ impl<B: Backend> Controller<B> {
         }
         self.active = false;
         let _recovery_lock = if self.lease.is_none() {
-            Some(self.lock()?)
+            Some(ProxyLock::acquire(&self.root)?)
         } else {
             None
         };
@@ -877,6 +865,19 @@ mod tests {
                 assert!(!recovery.needs_recovery());
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_can_lock_even_while_a_fork_still_has_the_old_descriptor() {
+        let (dir, fake, mut owner) = fixture(Platform::Gnome, false);
+        owner.enable_with(7897, None, None).unwrap();
+        let duplicate = owner.lease.as_ref().unwrap()._lock.0.try_clone().unwrap();
+        let mut recovery = Controller::new(dir.path(), fake);
+        assert!(recovery.disable().is_err());
+        owner.lease.take();
+        recovery.disable().unwrap();
+        drop(duplicate);
     }
 
     #[test]

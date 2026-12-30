@@ -2,6 +2,7 @@
 //! Long reads, transfers and tests hand results back with a generation; a
 //! result from a previous route must never update the current dashboard.
 mod activation;
+mod app_update;
 mod background;
 mod cleanup;
 mod core_updates;
@@ -14,6 +15,7 @@ mod providers;
 mod routing;
 
 pub use activation::SUPERSEDED as PROFILE_SUPERSEDED;
+pub use app_update::{UpdateLease, UpdateSession};
 pub use core_updates::{CoreProgress, CoreTarget, InstallPhase};
 pub use impact::{RuleChange, RuleImpact};
 
@@ -135,7 +137,9 @@ pub enum Command {
     Start,
     Stop,
     /// Only the confirming window owns the handoff, through launch and quit.
-    StopForUpdate(Weak<()>),
+    StopForUpdate(Weak<UpdateLease>),
+    /// Abort before handing control to the installer, using the same lease.
+    ResumeAfterUpdate(Arc<UpdateLease>),
     Restart,
     /// Explicit confirmation of the last manual CoreOffer. Consumed on submission.
     InstallCore {
@@ -236,6 +240,9 @@ pub enum Command {
 }
 
 pub enum Event {
+    /// Initial route (including a possible update resume) is now settled.
+    StartupComplete,
+    UpdateTun(jetclash_tun::Status),
     State(Arc<State>),
     Core(CoreStatus),
     /// The persisted selection may differ from the running version.
@@ -453,7 +460,7 @@ pub struct Worker {
     // Unlike active (coalescing), retain every non-monitor ticket, including
     // cancelled work whose terminal message has yet to reach the control loop.
     inflight: HashSet<(u64, u64, Kind)>,
-    install: Weak<()>,
+    install: Weak<UpdateLease>,
     // One entry per queued or in-flight subscription until Finish drains it.
     refresh_cancel: HashMap<Uuid, Arc<AtomicBool>>,
     core_updates: core_updates::Protocol,
@@ -513,6 +520,14 @@ impl Worker {
         store: Store,
         state: Arc<State>,
     ) -> Result<(Client, async_channel::Receiver<Event>, Shutdown)> {
+        Self::spawn_with_update(store, state, None)
+    }
+
+    pub fn spawn_with_update(
+        store: Store,
+        state: Arc<State>,
+        resume: Option<UpdateSession>,
+    ) -> Result<(Client, async_channel::Receiver<Event>, Shutdown)> {
         let (tx, rx) = mpsc::sync_channel(256);
         let (events, receive) = async_channel::bounded(160);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -530,7 +545,7 @@ impl Worker {
         let handle = thread::Builder::new()
             .name("jet-control".into())
             .spawn(move || {
-                worker.run(rx);
+                worker.run(rx, resume);
                 drop(worker);
                 drop(exit);
             })?;
@@ -683,7 +698,7 @@ impl Worker {
         Ok(())
     }
 
-    fn run(&mut self, rx: mpsc::Receiver<Message>) {
+    fn run(&mut self, rx: mpsc::Receiver<Message>, resume: Option<UpdateSession>) {
         self.emit(Event::WebDav {
             connected: false,
             remembered: vault::remembered(&self.store.root),
@@ -691,11 +706,15 @@ impl Worker {
         if let Err(error) = self.recover_system_proxy() {
             self.log(Level::Warning, &format!("{error:#}"));
         }
-        if self.state.preferences.start_core {
+        if let Some(session) = resume {
+            let result = self.resume_update(session);
+            self.done(0, result);
+        } else if self.state.preferences.start_core {
             let result = self.start();
             self.done(0, result);
         }
         self.refresh_status();
+        self.emit(Event::StartupComplete);
         self.init_core_updates();
         let mut input = activation::Input::new(rx);
         let mut tick = Instant::now();
@@ -801,12 +820,11 @@ impl Worker {
     }
 
     fn ensure_update_idle(&self) -> Result<()> {
-        let core = self.runtime.status();
         ensure!(
-            !core.tun && !core.tun_unknown && !self.state.network.tun,
-            msgid!("Turn off TUN before installing the update.")
+            !self.state.network.tun,
+            msgid!("Cannot confirm core status")
         );
-        core.check_system_route()?;
+        self.runtime.status().check_update_handoff()?;
         ensure!(
             self.inflight.is_empty()
                 && self.active.iter().all(|(kind, _)| kind.recurring())
@@ -826,7 +844,7 @@ impl Worker {
     fn handle(&mut self, ticket: u64, cmd: Command) -> Result<Dispatch> {
         use Command::*;
         ensure!(
-            matches!(cmd, Watch(..)) || self.install.upgrade().is_none(),
+            matches!(cmd, Watch(..) | ResumeAfterUpdate(_)) || self.install.upgrade().is_none(),
             msgid!("Restarting JetClash…")
         );
         match cmd {
@@ -838,23 +856,9 @@ impl Worker {
             } => return self.install_core(ticket, offer, expected, progress),
             RollbackCore(expected) => self.rollback_core(&expected)?,
             ResetCore(expected) => self.reset_core(&expected)?,
-            Stop | StopForUpdate(_) => {
-                if let StopForUpdate(lease) = &cmd {
-                    self.ensure_update_idle()?;
-                    ensure!(lease.upgrade().is_some(), msgid!("Cancelled"));
-                }
-                self.retry = None;
-                let result = self.runtime.stop();
-                self.invalidate();
-                if self.last_status.running {
-                    self.lists(true);
-                }
-                result?;
-                if let StopForUpdate(lease) = cmd {
-                    self.install = lease;
-                }
-                self.log(Level::Info, "Mihomo stopped");
-            }
+            Stop => self.stop_core()?,
+            StopForUpdate(lease) => self.stop_for_update(lease)?,
+            ResumeAfterUpdate(owner) => self.abort_update(owner)?,
             Restart | Reactivate => {
                 if self.runtime.status().running {
                     let result = self
@@ -1313,7 +1317,7 @@ fn system_proxy_startup_checks_the_lock_and_enable_retries_before_starting_core(
     let (tx, events) = async_channel::unbounded();
     let (pool, _jobs) = async_channel::bounded(1);
     let mut worker = Worker::new(store, Arc::new(state), &client, tx, pool.clone(), pool);
-    worker.run(mpsc::channel().1);
+    worker.run(mpsc::channel().1, None);
     assert!(worker.last_status.recovery && !worker.last_status.running);
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
         matches!(event, Event::Logs(rows) if rows.iter().any(|row|

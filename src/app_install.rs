@@ -9,7 +9,7 @@ mod tests;
 
 use anyhow::{Context, Result, ensure};
 use inventory::{Install, PACKAGE, PROGRAM, Tree};
-use jetclash::data::Store;
+use jetclash::{data::Store, worker::UpdateSession};
 use jetclash_updates::app::{self, VerifiedUpdate};
 use std::{
     env,
@@ -95,14 +95,14 @@ impl Prepared {
             .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
-    pub(crate) fn launch(mut self) -> Result<()> {
+    pub(crate) fn launch(mut self, session: &UpdateSession) -> Result<()> {
         let child = self.child.as_mut().context("Missing update helper")?;
         ensure!(child.try_wait()?.is_none());
         child
             .stdin
             .take()
             .context("Missing control pipe")?
-            .write_all(COMMIT)?;
+            .write_all(&[COMMIT.as_slice(), &session.encode()].concat())?;
         self.child.take();
         #[cfg(windows)]
         if let Some(mut copy) = self.copy.take() {
@@ -400,9 +400,11 @@ pub(crate) fn dispatch() -> Result<bool> {
     if expect(&mut input, COMMIT).is_err() {
         return Ok(true);
     }
+    let session = restart::read_session(&mut input)?;
     acquire(&lock)?;
     replace(&installed, &stage, lock, |path| {
-        restart::launch(path, &cleanup)
+        // Both the new app and a verified rollback inherit the same request.
+        restart::launch(path, &cleanup, &session)
     })?;
     Ok(true)
 }

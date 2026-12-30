@@ -1360,7 +1360,6 @@
   "Try turning TUN off?": "TUN の停止を試しますか？",
   "Turn off TUN before changing adapter settings.": "アダプタの設定を変更する前に TUN を無効にしてください。",
   "Turn off TUN before changing the adapter or restarting the core.": "アダプターの変更やコアの再起動を行う前に TUN をオフにしてください。",
-  "Turn off TUN before installing the update.": "アップデートをインストールする前に TUN を無効にしてください。",
   "Turn off TUN before managing the service.": "サービスを管理する前に TUN をオフにしてください。",
   "Turn off TUN before restoring a backup.": "バックアップを復元する前に TUN をオフにしてください。",
   "Turn off TUN before switching cores.": "コアを切り替える前に TUN を無効にしてください。",
