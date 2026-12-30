@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: [v1.0.5]
+    tags: [v1.0.6]
   # Only "assemble" and "candidate" retain manual builds for seven days.
   workflow_dispatch:
     inputs:
