@@ -81,6 +81,9 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
+        "v1.0.6" => Some(t(
+            "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.",
+        )),
         "v1.0.5" => Some(t(
             "Check Claude and ChatGPT in Diagnostics, review the last test after restarting and retest individual services or proxies.",
         )),

@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "Beim Start nach stabilen Mihomo-Versionen suchen",
   "Check for stable updates again": "Erneut nach stabilen Versionen suchen",
   "Check for updates": "Nach Updates suchen",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "Beim Start nach Updates suchen und die IP-Bewertung als Ring sehen. Je höher der Wert, desto geringer das Risiko.",
   "Check new connections": "Neue Verbindungen prüfen",
   "Check password, cipher or UUID.": "Prüfe Passwort, Verschlüsselung oder UUID.",
   "Check provider files, HTTPS URLs and update settings.": "Prüfen Sie die Anbieterdateien, HTTPS-URLs und Aktualisierungseinstellungen.",

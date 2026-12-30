@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "시작할 때 Mihomo 안정 버전 확인",
   "Check for stable updates again": "안정 버전 업데이트 다시 확인",
   "Check for updates": "업데이트 확인",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "시작할 때 업데이트를 확인할 수 있습니다. IP 상태 점수는 원형으로 표시되며 점수가 높을수록 위험이 낮습니다.",
   "Check new connections": "새 연결 확인",
   "Check password, cipher or UUID.": "비밀번호, 암호화 방식 또는 UUID를 확인하세요.",
   "Check provider files, HTTPS URLs and update settings.": "공급자 파일, HTTPS URL 및 업데이트 설정을 확인하세요.",

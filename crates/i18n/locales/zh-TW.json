@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "啟動時檢查 Mihomo 穩定版更新",
   "Check for stable updates again": "重新檢查穩定版更新",
   "Check for updates": "檢查更新",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "啟動時可檢查應用程式更新。IP 健康分數改用圓環顯示，分數越高，風險越低。",
   "Check new connections": "檢查新連線",
   "Check password, cipher or UUID.": "請檢查密碼、加密方式或 UUID。",
   "Check provider files, HTTPS URLs and update settings.": "請檢查代理集檔案、HTTPS 網址及更新設定。",

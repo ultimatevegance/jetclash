@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "بررسی نسخه‌های پایدار Mihomo هنگام شروع برنامه",
   "Check for stable updates again": "بررسی دوبارهٔ به‌روزرسانی‌های پایدار",
   "Check for updates": "بررسی به‌روزرسانی‌ها",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "هنگام راه‌اندازی به‌روزرسانی‌ها را بررسی کنید. امتیاز سلامت IP به شکل حلقه نمایش داده می‌شود. امتیاز بالاتر یعنی خطر کمتر.",
   "Check new connections": "بررسی اتصال‌های جدید",
   "Check password, cipher or UUID.": "گذرواژه، روش رمزنگاری یا UUID را بررسی کنید.",
   "Check provider files, HTTPS URLs and update settings.": "فایل‌های ارائه‌دهندگان، نشانی‌های HTTPS و تنظیمات به‌روزرسانی را بررسی کنید.",

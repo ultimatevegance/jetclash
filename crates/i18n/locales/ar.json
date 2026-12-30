@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "البحث عن إصدارات Mihomo المستقرة عند بدء التطبيق",
   "Check for stable updates again": "إعادة البحث عن تحديثات مستقرة",
   "Check for updates": "التحقق من وجود تحديثات",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "تحقق من التحديثات عند بدء التشغيل. تظهر درجة صحة عنوان IP على شكل حلقة. كلما ارتفعت الدرجة انخفضت المخاطر.",
   "Check new connections": "فحص الاتصالات الجديدة",
   "Check password, cipher or UUID.": "تحقق من كلمة المرور أو خوارزمية التشفير أو معرّف UUID.",
   "Check provider files, HTTPS URLs and update settings.": "تحقّق من ملفات المزوّدين وعناوين HTTPS وإعدادات التحديث.",

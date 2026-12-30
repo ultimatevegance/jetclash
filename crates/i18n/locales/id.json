@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "Periksa rilis stabil Mihomo saat mulai",
   "Check for stable updates again": "Cek lagi versi stabil",
   "Check for updates": "Periksa pembaruan",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "Periksa pembaruan saat aplikasi dibuka. Skor kesehatan IP ditampilkan dalam bentuk cincin. Makin tinggi skor, makin rendah risikonya.",
   "Check new connections": "Periksa koneksi baru",
   "Check password, cipher or UUID.": "Periksa kata sandi, metode enkripsi, atau UUID.",
   "Check provider files, HTTPS URLs and update settings.": "Periksa berkas penyedia, URL HTTPS, dan pengaturan pembaruan.",

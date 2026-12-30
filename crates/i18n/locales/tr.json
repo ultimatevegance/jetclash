@@ -159,6 +159,7 @@
   "Check for stable Mihomo releases on launch": "Başlangıçta kararlı Mihomo sürümlerini denetle",
   "Check for stable updates again": "Kararlı güncellemeleri tekrar denetle",
   "Check for updates": "Güncellemeleri denetle",
+  "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.": "Açılışta güncellemeleri denetleyin. IP sağlık puanı halka şeklinde gösterilir. Puan yükseldikçe risk azalır.",
   "Check new connections": "Yeni bağlantıları kontrol et",
   "Check password, cipher or UUID.": "Parolayı, şifreleme yöntemini veya UUID’yi kontrol edin.",
   "Check provider files, HTTPS URLs and update settings.": "Sağlayıcı dosyalarını, HTTPS adreslerini ve güncelleme ayarlarını kontrol edin.",
