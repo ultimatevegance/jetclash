@@ -924,6 +924,19 @@ impl Live {
                         api,
                     ));
                 }
+                #[cfg(target_os = "macos")]
+                let mut config_file = None;
+                #[cfg(target_os = "macos")]
+                let mut process = crate::watchdog::spawn_with_config(
+                    &plan.bin,
+                    &plan.dir,
+                    file::RuntimeFile::pending(&plan)?,
+                    |published| {
+                        config_file = Some(file::RuntimeFile::confirmed(&plan, published)?);
+                        Ok(())
+                    },
+                )?;
+                #[cfg(not(target_os = "macos"))]
                 let config_file = Some(file::RuntimeFile::publish(&plan)?);
                 #[cfg(target_os = "linux")]
                 let mut process = if let Some(lease) = tunnel.as_mut() {
@@ -931,7 +944,7 @@ impl Live {
                 } else {
                     crate::watchdog::spawn(&plan.bin, &plan.dir)?
                 };
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let mut process = crate::watchdog::spawn(&plan.bin, &plan.dir)?;
                 let started_at = Instant::now();
                 let records = process.pipes();
@@ -1126,16 +1139,18 @@ impl Live {
             self.config_file = None;
             self.config_file = Some(file::RuntimeFile::publish(plan)?);
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         {
-            let next = file::RuntimeFile::publish(plan)?;
-            #[cfg(target_os = "macos")]
             let Process::Local(process) = &mut self.process else {
                 bail!("Unexpected service core")
             };
-            #[cfg(not(target_os = "macos"))]
-            let process = &mut self.process;
-            process.adopt_config(&next.file)?;
+            let file = process.publish_config(&plan.dir, file::RuntimeFile::pending(plan)?)?;
+            self.config_file = Some(file::RuntimeFile::confirmed(plan, file)?);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let next = file::RuntimeFile::publish(plan)?;
+            self.process.adopt_config(&next.file)?;
             self.config_file = Some(next);
         }
         Ok(())

@@ -14,6 +14,29 @@ pub(super) struct RuntimeFile {
 }
 
 impl RuntimeFile {
+    #[cfg(target_os = "macos")]
+    pub(super) fn pending(plan: &Plan) -> Result<File> {
+        use std::{io::Seek, os::unix::fs::MetadataExt};
+        let mut input = tempfile::tempfile_in(&plan.dir)?;
+        ensure!(
+            input.metadata()?.nlink() == 0,
+            "Expected anonymous configuration"
+        );
+        plan.write_to(&mut input)?;
+        input.rewind()?;
+        Ok(input)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn confirmed(plan: &Plan, file: File) -> Result<Self> {
+        Ok(Self {
+            path: plan.dir.join("config.yaml"),
+            original: file.metadata()?,
+            file,
+        })
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(super) fn publish(plan: &Plan) -> Result<Self> {
         let path = plan.dir.join("config.yaml");
         #[cfg(unix)]
@@ -55,6 +78,10 @@ impl Drop for RuntimeFile {
         // The open handle prevents inode reuse. A later plan, a link, or
         // an in-place edit no longer belongs to this lifetime.
         if let Ok(now) = fs::symlink_metadata(&self.path)
+            && self
+                .file
+                .metadata()
+                .is_ok_and(|m| m.ino() == old.ino() && m.dev() == old.dev())
             && now.is_file()
             && now.nlink() == 1
             && now.dev() == old.dev()

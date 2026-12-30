@@ -21,6 +21,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 mod darwin;
 #[cfg(target_os = "macos")]
 pub(crate) use darwin::ordinary_idle;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod descriptor;
 #[cfg(target_os = "linux")]
 mod tunnel;
 #[cfg(target_os = "linux")]
@@ -74,7 +76,7 @@ impl Managed {
         Ok(status)
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     pub(crate) fn adopt_config(&mut self, file: &std::fs::File) -> anyhow::Result<()> {
         let receipt = platform::receipt(&file.metadata()?)?;
         let channel = self.lifetime.as_mut().context("Missing lifetime channel")?;
@@ -90,6 +92,21 @@ impl Managed {
                 Err(error.context("Lost supervisor configuration acknowledgement"))
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn publish_config(&mut self, dir: &Path, file: fs::File) -> Result<fs::File> {
+        let control = self
+            .lifetime
+            .as_mut()
+            .context("Missing supervisor channel")?;
+        let result = platform::publication::send(control, dir, file, true);
+        if result.is_err() {
+            // A partial frame or delayed receipt must never authorize rollback.
+            let _ = control.shutdown(std::net::Shutdown::Both);
+            drop(self.lifetime.take());
+        }
+        result
     }
 
     pub fn stop(&mut self) -> Result<()> {
@@ -117,16 +134,15 @@ impl Drop for Managed {
     }
 }
 
-fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata)> {
+fn engine_location(root: &Path) -> Result<(PathBuf, PathBuf)> {
     // The launcher and child must inspect the receipt for this exact data
     // directory, including when libtest uses an isolated temporary store.
     let (bin, _) = resources(root)?;
     let dir = root.join("runtime");
     let executable = fs::symlink_metadata(&bin)?;
     let folder = fs::symlink_metadata(&dir)?;
-    let config = fs::symlink_metadata(dir.join("config.yaml"))?;
     ensure!(
-        bin.is_absolute() && executable.is_file() && folder.is_dir() && config.is_file(),
+        bin.is_absolute() && executable.is_file() && folder.is_dir(),
         "Invalid managed engine paths"
     );
     #[cfg(unix)]
@@ -139,20 +155,46 @@ fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata)> {
             uid == euid
                 && folder.uid() == uid
                 && folder.mode() & 0o077 == 0
-                && config.uid() == uid
-                && config.mode() & 0o077 == 0
-                && config.nlink() == 1
                 && executable.mode() & 0o6022 == 0,
             "Unsafe managed engine permissions"
         );
     }
-    Ok((bin, dir.canonicalize()?, config))
+    Ok((bin, dir.canonicalize()?))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn engine_paths(root: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata)> {
+    let (bin, dir) = engine_location(root)?;
+    let config = fs::symlink_metadata(dir.join("config.yaml"))?;
+    ensure!(config.is_file(), "Invalid managed engine paths");
+    #[cfg(unix)]
+    platform::receipt(&config)?;
+    Ok((bin, dir, config))
 }
 
 // Integration tests link the library without cfg(test) and libtest owns their
 // main(). Opt-in is by Rust call only, never an environment variable or flag.
 static LIBTEST: OnceLock<()> = OnceLock::new();
 const TEST_ARGS: [&str; 3] = ["--exact", "jetclash_core_supervisor", "--nocapture"];
+
+// Integration binaries can stop at the publication boundary without racing
+// the real controller. No environment variable or CLI switch enables this.
+#[cfg(target_os = "macos")]
+static ON_PUBLISH: OnceLock<fn()> = OnceLock::new();
+
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn libtest_on_publish(action: fn()) {
+    assert!(LIBTEST.get().is_some());
+    assert!(ON_PUBLISH.set(action).is_ok());
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn published() {
+    if let Some(action) = ON_PUBLISH.get() {
+        action();
+    }
+}
 
 /// In the integration test binary, call this from fixture setup and from a
 /// top-level `#[test] fn jetclash_core_supervisor()`. Even in this mode both
@@ -168,13 +210,28 @@ pub fn libtest_entry() -> Result<()> {
 }
 
 /// Called after publishing the runtime file for the ordinary user process.
+#[cfg(not(target_os = "macos"))]
 pub fn spawn(bin: &Path, dir: &Path) -> Result<Managed> {
     platform::start(supervisor(bin, dir)?)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_with_config(
+    bin: &Path,
+    dir: &Path,
+    file: fs::File,
+    published: impl FnOnce(fs::File) -> Result<()>,
+) -> Result<Managed> {
+    platform::start_with(supervisor(bin, dir)?, |control| {
+        published(platform::publication::send(control, dir, file, false)?)
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn spawn_tun(bin: &Path, dir: &Path, device: std::os::fd::OwnedFd) -> Result<Managed> {
-    platform::start_with_device(supervisor(bin, dir)?, Some(device))
+    platform::start_with(supervisor(bin, dir)?, |control| {
+        descriptor::send(control, Some(device))
+    })
 }
 
 fn supervisor(bin: &Path, dir: &Path) -> Result<Command> {
@@ -187,6 +244,9 @@ fn supervisor(bin: &Path, dir: &Path) -> Result<Command> {
         supervisor.arg(SWITCH);
         Store::location()?
     };
+    #[cfg(target_os = "macos")]
+    let (expected, runtime) = engine_location(&root)?;
+    #[cfg(not(target_os = "macos"))]
     let (expected, runtime, _) = engine_paths(&root)?;
     ensure!(
         bin == expected && dir == runtime,
@@ -208,7 +268,7 @@ pub fn dispatch() -> Result<bool> {
     Ok(true)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn engine_command() -> Result<(Command, fs::Metadata)> {
     let (bin, dir, config) = engine_paths(&Store::location()?)?;
     let mut cmd = crate::runtime::engine_process(&bin, &dir, &dir.join("config.yaml"));
@@ -239,6 +299,9 @@ mod platform {
 
     pub(super) type Lifetime = UnixStream;
 
+    #[cfg(target_os = "macos")]
+    pub(super) mod publication;
+
     // Same executable at both ends. No paths, file contents or variable lengths.
     const PREFIX: &[u8; 8] = b"JCLFILE1";
     type Receipt = [u8; 48];
@@ -261,6 +324,7 @@ mod platform {
         Ok(bytes)
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(super) fn exchange(control: &mut UnixStream, bytes: &Receipt) -> Result<bool> {
         control.set_write_timeout(Some(IO_TIMEOUT))?;
         control.set_read_timeout(Some(IO_TIMEOUT))?;
@@ -272,7 +336,7 @@ mod platform {
     }
 
     // Pin the last authenticated inode through wait(). A replacement needs
-    // its own receipt from the desktop's still-open persist() result.
+    // its own receipt from the publisher's still-open persist() result.
     pub(super) struct LaunchFile {
         directory: File,
         config: File,
@@ -307,7 +371,7 @@ mod platform {
     }
 
     impl LaunchFile {
-        pub(super) fn pin(dir: &Path, original: fs::Metadata) -> Result<Option<Self>> {
+        fn location(dir: &Path) -> Result<Option<(File, File)>> {
             let root = open_root(dir)?;
             let lock = match open_at(&root, c"app.lock", 0) {
                 Ok(lock) => lock,
@@ -316,9 +380,21 @@ mod platform {
                 Err(e) => return Err(e.into()),
             };
             let directory = open_at(&root, c"runtime", libc::O_DIRECTORY)?;
-            let config = open_at(&directory, c"config.yaml", 0)?;
             let meta = lock.metadata()?;
-            ensure!(meta.is_file() && meta.nlink() == 1 && meta.uid() == original.uid());
+            // SAFETY: geteuid has no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            ensure!(meta.is_file() && meta.nlink() == 1 && meta.uid() == uid);
+            let folder = directory.metadata()?;
+            ensure!(folder.uid() == uid && folder.mode() & 0o077 == 0);
+            Ok(Some((directory, lock)))
+        }
+
+        #[cfg(any(not(target_os = "macos"), test))]
+        pub(super) fn pin(dir: &Path, original: fs::Metadata) -> Result<Option<Self>> {
+            let Some((directory, lock)) = Self::location(dir)? else {
+                return Ok(None);
+            };
+            let config = open_at(&directory, c"config.yaml", 0)?;
             let identity = receipt(&original)?;
             ensure!(identity == receipt(&config.metadata()?)?);
             Ok(Some(Self {
@@ -395,11 +471,18 @@ mod platform {
         STOP.store(true, Ordering::Relaxed);
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(super) fn start(cmd: Command) -> Result<Managed> {
-        start_with_device(cmd, None)
+        #[cfg(target_os = "linux")]
+        return start_with(cmd, |channel| descriptor::send(channel, None));
+        #[cfg(not(target_os = "linux"))]
+        start_with(cmd, |_| Ok(()))
     }
 
-    pub(super) fn start_with_device(mut cmd: Command, device: Option<OwnedFd>) -> Result<Managed> {
+    pub(super) fn start_with(
+        mut cmd: Command,
+        prepare: impl FnOnce(&mut UnixStream) -> Result<()>,
+    ) -> Result<Managed> {
         let (app, helper) = UnixStream::pair()?;
         app.set_read_timeout(Some(START_TIMEOUT))?;
         // Separate the supervisor/core from the terminal's foreground group.
@@ -419,16 +502,12 @@ mod platform {
             #[cfg(target_os = "macos")]
             exit: Default::default(),
         };
-        #[cfg(target_os = "linux")]
-        tunnel::send(
+        prepare(
             managed
                 .lifetime
-                .as_ref()
+                .as_mut()
                 .context("Missing supervisor channel")?,
-            device,
         )?;
-        #[cfg(not(target_os = "linux"))]
-        ensure!(device.is_none(), "No device support on this platform");
         #[cfg(target_os = "macos")]
         managed.exit.arm(
             managed.supervisor.id(),
@@ -548,11 +627,29 @@ mod platform {
                 );
             }
         }
-        let (mut cmd, config) = engine_command()?;
-        let dir = cmd.get_current_dir().context("Missing runtime directory")?;
-        let launch = LaunchFile::pin(dir, config)?;
+        #[cfg(not(target_os = "macos"))]
+        let (mut cmd, launch) = {
+            let (cmd, config) = engine_command()?;
+            let dir = cmd.get_current_dir().context("Missing runtime directory")?;
+            let launch = LaunchFile::pin(dir, config)?;
+            (cmd, launch)
+        };
         #[cfg(target_os = "macos")]
-        darwin::gate(&mut cmd, &control)?;
+        let (cmd, launch) = {
+            let (bin, dir) = engine_location(&Store::location()?)?;
+            let mut cmd = crate::runtime::engine_process(&bin, &dir, &dir.join("config.yaml"));
+            cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            // Hold engine.lock before making any configuration visible.
+            darwin::gate(&mut cmd, &control)?;
+            let mut launch = None;
+            if let Err(error) = publication::receive(&control, &dir, &mut launch, false) {
+                if let Some(owned) = launch {
+                    let _ = owned.retire(&dir);
+                }
+                return Err(error);
+            }
+            (cmd, launch)
+        };
         #[cfg(target_os = "linux")]
         if let Some(device) = tunnel::receive(&control)? {
             crate::runtime::update::verify_bundle(Path::new(cmd.get_program()))?;
@@ -618,6 +715,11 @@ mod platform {
             }
             used += n;
         }
+        #[cfg(target_os = "macos")]
+        if bytes == publication::RELOAD {
+            publication::receive(control, dir, launch, true)?;
+            return Ok(true);
+        }
         ensure!(bytes.starts_with(PREFIX), "Invalid identity frame");
         let accepted = launch
             .as_mut()
@@ -631,13 +733,24 @@ mod platform {
         mut cmd: Command,
         mut launch: Option<LaunchFile>,
     ) -> Result<()> {
-        ensure!(!readable(&control, 0)?, "Supervisor parent disconnected");
-        control.set_write_timeout(Some(IO_TIMEOUT))?;
         let dir = cmd
             .get_current_dir()
             .context("Missing runtime directory")?
             .to_owned();
-        let mut child = cmd.spawn().context("Failed to start bundled engine")?;
+        let started = (|| -> Result<_> {
+            ensure!(!readable(&control, 0)?, "Supervisor parent disconnected");
+            control.set_write_timeout(Some(IO_TIMEOUT))?;
+            cmd.spawn().context("Failed to start bundled engine")
+        })();
+        let mut child = match started {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(file) = launch {
+                    let _ = file.retire(&dir);
+                }
+                return Err(error);
+            }
+        };
         drop(cmd); // release the supervisor's last copy of the device after exec
         let result = (|| -> Result<()> {
             control.write_all(&child.id().to_ne_bytes())?;

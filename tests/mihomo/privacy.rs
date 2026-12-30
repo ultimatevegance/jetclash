@@ -178,6 +178,96 @@ fn owner_exit_and_restart() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires verified local Mihomo and GeoData"]
+fn owner_exit_at_publication() -> Result<()> {
+    const CHILD: &str = "JETCLASH_PRIVACY_PUBLISH_CHILD";
+    if let Some(step) = std::env::var_os(CHILD) {
+        let root = tempfile::Builder::new()
+            .prefix("publish-")
+            .tempdir_in(".")?;
+        let (store, _) = jetclash::data::Store::open(root.path().to_owned())?;
+        let (s, _target, _ports) = fixture()?;
+        store.save(&s)?;
+        fs::write(root.path().join("port"), s.network.mixed_port.to_string())?;
+        let mut core = Mihomo::new(root.path());
+        let reload = step == "reload" || step == "restart";
+        if reload {
+            core.start(&s)?;
+            Identity::read(root.path(), core.status().controller)?;
+        }
+        // The child exits before launch acknowledgement or reload completion.
+        // Neither the store nor the desktop's runtime file can run Drop.
+        jetclash::watchdog::libtest_on_publish(|| std::process::exit(93));
+        if reload {
+            core.apply(&s, false, || Ok(()))?;
+        } else {
+            core.start(&s)?;
+        }
+        anyhow::bail!("publication boundary missed");
+    }
+    for step in ["launch", "reload", "restart"] {
+        let scratch = tempfile::tempdir()?;
+        let status = Command::new(std::env::current_exe()?)
+            .args(["--ignored", "--exact", "privacy::owner_exit_at_publication"])
+            .env(CHILD, step)
+            .current_dir(scratch.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        ensure!(
+            status.code() == Some(93),
+            "{step} did not reach publication"
+        );
+        let root = fs::read_dir(scratch.path())?
+            .next()
+            .context("owner")??
+            .path();
+        let port: u16 = fs::read_to_string(root.join("port"))?.parse()?;
+        let runtime = root.join("runtime");
+        let path = runtime.join("config.yaml");
+        if step == "restart" {
+            // Separate from the absence checks below: reopen immediately, with
+            // no wait for the prior supervisor to acknowledge or exit.
+            let (_store, saved) = jetclash::data::Store::open(root.clone())?;
+            jetclash::watchdog::libtest_entry()?;
+            let mut core = Mihomo::new(&root);
+            core.start(&saved)
+                .map_err(|_| anyhow::anyhow!("immediate restart failed"))?;
+            let id = Identity::read(&root, core.status().controller)?;
+            std::thread::sleep(Duration::from_millis(300));
+            ensure!(Identity::read(&root, core.status().controller)? == id);
+            core.stop()?;
+            ensure!(!path.try_exists()?);
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_secs(6);
+        // Observe retirement *before* another desktop can mask a stale file.
+        while path.try_exists()? || TcpListener::bind((HOST, port)).is_err() {
+            ensure!(Instant::now() < deadline, "{step} left a file or listener");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for lock in [root.join("app.lock"), runtime.join("engine.lock")] {
+            let file = fs::File::open(lock)?;
+            while file.try_lock().is_err() {
+                ensure!(Instant::now() < deadline, "{step} left a lock");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        no_checks(&root)?;
+        let (_store, saved) = jetclash::data::Store::open(root.clone())?;
+        ensure!(saved.network.mixed_port == port && saved.network.forwards.len() == 1);
+        let (s, _target, _ports) = fixture()?;
+        let mut core = Mihomo::new(&root);
+        core.start(&s)?;
+        Identity::read(&root, core.status().controller)?;
+        core.stop()?;
+        ensure!(!path.try_exists()?);
+    }
+    Ok(())
+}
+
 fn restart(reload: bool) -> Result<()> {
     const CHILD: &str = "JETCLASH_PRIVACY_EXIT_CHILD";
     if let Some(action) = std::env::var_os(CHILD) {
