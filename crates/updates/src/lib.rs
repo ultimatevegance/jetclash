@@ -33,7 +33,7 @@ pub fn version(tag: &str) -> Result<[u32; 3]> {
 
 fn target() -> Result<(&'static str, &'static str)> {
     let os = match OS {
-        "macos" if ARCH == "aarch64" => "darwin",
+        "macos" => "darwin",
         "linux" if cfg!(target_env = "gnu") => "linux",
         "windows" if cfg!(target_env = "msvc") => "windows",
         _ => bail!("Unsupported Mihomo platform"),

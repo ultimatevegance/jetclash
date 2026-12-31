@@ -59,8 +59,7 @@ def host():
     details = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
     target = next(line[6:] for line in details.splitlines() if line.startswith("host: "))
     cpu, _, suffix = target.partition("-")
-    if (cpu not in ("x86_64", "aarch64") or suffix not in SYSTEMS
-            or (suffix == "apple-darwin" and cpu != "aarch64")):
+    if cpu not in ("x86_64", "aarch64") or suffix not in SYSTEMS:
         raise ValueError(f"Unsupported Rust host: {target}")
     return target, SYSTEMS[suffix], "arm64" if cpu == "aarch64" else cpu
 

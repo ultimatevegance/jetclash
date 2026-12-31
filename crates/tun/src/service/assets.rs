@@ -32,6 +32,7 @@ const GEO: [(&str, &str); 3] = [
 pub(super) fn pin() -> Result<&'static str> {
     let upstream = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "c72a1abd5819b0f5b2fa341d38752ca15b9e1c4b22e4728408f0a59d56288f82",
+        ("macos", "x86_64") => "74002bc6db306841aee1b795222c58454100d5198c35de0ab7bc7b91b9abe646",
         ("windows", "x86_64") => "af1e0975c96a906ac2d8912be9fcec479a2ef8a23634766bf81420fb4824be3e",
         ("windows", "aarch64") => {
             "f1ba16dab497f398c0117555eaffce0f63aee952353fa731ebee71c7f82572fd"

@@ -45,7 +45,12 @@ impl Offer {
     }
 
     pub fn url(&self) -> String {
-        format!("https://github.com/{REPO}/releases/tag/{}", self.tag)
+        if self.assets.is_some()
+            && let Some(platform) = archive::Platform::native()
+        {
+            return release_url(&platform.release_tag(&self.tag));
+        }
+        release_url(&self.tag)
     }
 
     /// Untrusted text. Display literally, without rendering markup or links.
@@ -82,6 +87,21 @@ struct Latest {
     draft: bool,
     prerelease: bool,
     body: Option<String>,
+}
+
+fn release_url(tag: &str) -> String {
+    format!("https://github.com/{REPO}/releases/tag/{tag}")
+}
+
+impl Latest {
+    fn validate(data: &[u8]) -> Result<Self, CheckError> {
+        let release: Self = serde_json::from_slice(data).map_err(|_| CheckError::Invalid)?;
+        if release.draft || release.prerelease || release.html_url != release_url(&release.tag_name)
+        {
+            return Err(CheckError::Invalid);
+        }
+        Ok(release)
+    }
 }
 
 /// Blocking. Pass the application's `env!("CARGO_PKG_VERSION")`.
@@ -205,8 +225,9 @@ fn clean_notes(body: &str) -> String {
         .to_owned()
 }
 
-/// Evaluate cached GitHub repository and latest-release JSON. A download
-/// independently refreshes both documents before trusting any asset metadata.
+/// Evaluate cached GitHub repository and latest-release JSON. Without the
+/// companion document Intel can show the release, but cannot offer a download.
+/// A download independently refreshes all required metadata.
 pub fn check_metadata(
     current: &str,
     repository: &[u8],
@@ -214,7 +235,7 @@ pub fn check_metadata(
 ) -> Result<Release, CheckError> {
     let mut inputs = [repository, latest].into_iter();
     check_with(current, |_| {
-        let bytes = inputs.next().ok_or(CheckError::Invalid)?;
+        let bytes = inputs.next().ok_or(CheckError::Unavailable)?;
         if bytes.len() as u64 > MAX_BODY {
             return Err(CheckError::Invalid);
         }
@@ -242,20 +263,16 @@ fn check_with(
         "https://api.github.com/repositories/{}/releases/latest",
         repo.id
     ))?;
-    let latest: Latest = serde_json::from_slice(&data).map_err(|_| CheckError::Invalid)?;
+    let latest = Latest::validate(&data)?;
     let published = version(&latest.tag_name)?;
-    let offer = Offer {
-        assets: download::Assets::parse(&latest.tag_name, &data),
-        tag: latest.tag_name,
-        notes: clean_notes(latest.body.as_deref().unwrap_or_default()),
-    };
-    if latest.draft || latest.prerelease || latest.html_url != offer.url() {
-        return Err(CheckError::Invalid);
-    }
     Ok(match installed.cmp(&published) {
-        Ordering::Less => Release::Available(offer),
+        Ordering::Less => Release::Available(Offer {
+            assets: download::Assets::for_release(&latest.tag_name, &data, get)?,
+            tag: latest.tag_name,
+            notes: clean_notes(latest.body.as_deref().unwrap_or_default()),
+        }),
         Ordering::Equal => Release::Current,
-        Ordering::Greater => Release::Ahead(offer.tag),
+        Ordering::Greater => Release::Ahead(latest.tag_name),
     })
 }
 
@@ -317,6 +334,62 @@ mod tests {
         assert_eq!(clean_notes(&"界".repeat(5000)).chars().count(), MAX_NOTES);
         assert!(
             matches!(run("0.0.9", latest("v0.0.10")), Ok(Release::Available(o)) if o.notes().is_empty())
+        );
+    }
+
+    #[test]
+    fn only_newer_stable_versions_can_request_the_intel_companion() {
+        assert_eq!(run("1.0.7", latest("v1.0.7")), Ok(Release::Current));
+        assert_eq!(
+            run("1.0.8", latest("v1.0.7")),
+            Ok(Release::Ahead("v1.0.7".into()))
+        );
+        assert_eq!(
+            run("1.0.6", latest("v1.0.7-intel")),
+            Err(CheckError::Invalid)
+        );
+        let Release::Available(offer) = check_metadata(
+            "1.0.6",
+            repository().to_string().as_bytes(),
+            latest("v1.0.7").to_string().as_bytes(),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(!offer.can_install());
+        assert_eq!(offer.url(), release_url("v1.0.7"));
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    #[test]
+    fn intel_companion_must_match_repository_tag_and_publication_state() {
+        let tag = "v1.0.7-intel";
+        for (field, value) in [
+            ("draft", json!(true)),
+            ("prerelease", json!(true)),
+            ("tag_name", json!("v1.0.8-intel")),
+            ("html_url", json!("https://example.org")),
+        ] {
+            let mut companion = latest(tag);
+            companion[field] = value;
+            let mut inputs = [repository(), latest("v1.0.7"), companion].into_iter();
+            assert_eq!(
+                check_with("1.0.6", |_| Ok(inputs
+                    .next()
+                    .unwrap()
+                    .to_string()
+                    .into_bytes())),
+                Err(CheckError::Invalid)
+            );
+        }
+        let mut inputs = [repository(), latest("v1.0.7"), latest("v1.0.8-intel")].into_iter();
+        assert_eq!(
+            check_with("1.0.6", |_| Ok(inputs
+                .next()
+                .unwrap()
+                .to_string()
+                .into_bytes())),
+            Err(CheckError::Invalid)
         );
     }
 

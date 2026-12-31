@@ -314,7 +314,10 @@ pub(super) struct Install {
 impl Install {
     pub(super) fn inspect(exe: &Path, root: &Path, full: bool) -> Result<Self> {
         ensure!(cfg!(any(
-            all(target_os = "macos", target_arch = "aarch64"),
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
             all(
                 target_arch = "x86_64",
                 any(windows, all(target_os = "linux", target_env = "gnu"))

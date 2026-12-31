@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::check_metadata;
+use crate::app::check_with;
 use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
@@ -7,8 +7,16 @@ use ring::{
 use serde_json::{Value, json};
 use std::io::{Cursor, Write};
 
-const TAG: &str = "v1.0.5";
+const TAG: &str = "v1.0.7";
 const CURRENT: &str = "1.0.4";
+
+fn fixture_tag() -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "v1.0.7-intel"
+    } else {
+        TAG
+    }
+}
 
 fn package(files: &[(String, bool)]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -22,7 +30,7 @@ fn package(files: &[(String, bool)]) -> Vec<u8> {
 }
 
 fn sign(key: &Ed25519KeyPair, manifest: &[u8]) -> Vec<u8> {
-    let mut message = b"JetClash update v1\nv1.0.5\n".to_vec();
+    let mut message = format!("JetClash update v1\n{}\n", fixture_tag()).into_bytes();
     message.extend_from_slice(manifest);
     key.sign(&message).as_ref().to_vec()
 }
@@ -50,16 +58,25 @@ impl Fixture {
         let mut add = |name: &str, bytes: &[u8]| {
             assets.push(json!({"name":name,"state":"uploaded","size":bytes.len(),
                 "digest":format!("sha256:{}",digest(bytes)),
-                "browser_download_url":format!("https://github.com/ultimatevegance/jetclash/releases/download/v1.0.5/{name}")}));
+                "browser_download_url":format!("https://github.com/ultimatevegance/jetclash/releases/download/{}/{name}", fixture_tag())}));
         };
-        for name in [
-            "JetClash-engine-sources.tar.gz",
-            "JetClash-v1.0.5-linux-amd64.deb",
-            "JetClash-v1.0.5-linux-x86_64.zip",
-            "JetClash-v1.0.5-macos-arm64.dmg",
-            "JetClash-v1.0.5-macos-arm64.zip",
-            "JetClash-v1.0.5-windows-x86_64.zip",
-        ] {
+        let inventory = if fixture_tag() != TAG {
+            &[
+                "JetClash-engine-sources.tar.gz",
+                "JetClash-v1.0.7-macos-x86_64.dmg",
+                "JetClash-v1.0.7-macos-x86_64.zip",
+            ][..]
+        } else {
+            &[
+                "JetClash-engine-sources.tar.gz",
+                "JetClash-v1.0.7-linux-amd64.deb",
+                "JetClash-v1.0.7-linux-x86_64.zip",
+                "JetClash-v1.0.7-macos-arm64.dmg",
+                "JetClash-v1.0.7-macos-arm64.zip",
+                "JetClash-v1.0.7-windows-x86_64.zip",
+            ][..]
+        };
+        for &name in inventory {
             let data = if name == platform.name(TAG) {
                 &zip[..]
             } else {
@@ -73,8 +90,8 @@ impl Fixture {
         add(SUMS, &sums);
         add(SIG, &sig);
         assets.reverse();
-        let release = json!({"tag_name":TAG, "draft":false, "prerelease":false,
-            "html_url":"https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.5",
+        let release = json!({"tag_name":fixture_tag(), "draft":false, "prerelease":false,
+            "html_url":format!("https://github.com/ultimatevegance/jetclash/releases/tag/{}", fixture_tag()),
             "assets":assets});
         Self {
             key,
@@ -87,9 +104,32 @@ impl Fixture {
 
     fn offer(&self) -> Offer {
         let repo = br#"{"id":1503425207,"owner":{"id":9568495},"private":false,"full_name":"ultimatevegance/jetclash"}"#;
-        let Release::Available(offer) =
-            check_metadata(CURRENT, repo, self.release.to_string().as_bytes()).unwrap()
-        else {
+        let Release::Available(offer) = check_with(CURRENT, |url| match url {
+            "https://api.github.com/repos/ultimatevegance/jetclash" => Ok(repo.to_vec()),
+            "https://api.github.com/repositories/1503425207/releases/latest"
+                if fixture_tag() != TAG =>
+            {
+                Ok(json!({
+                    "tag_name": TAG, "draft": false, "prerelease": false,
+                    "html_url": format!("https://github.com/{REPO}/releases/tag/{TAG}")
+                })
+                .to_string()
+                .into_bytes())
+            }
+            _ => {
+                let route = if fixture_tag() != TAG {
+                    "tags/v1.0.7-intel"
+                } else {
+                    "latest"
+                };
+                assert_eq!(
+                    url,
+                    format!("https://api.github.com/repositories/{REPO_ID}/releases/{route}")
+                );
+                Ok(self.release.to_string().into_bytes())
+            }
+        })
+        .unwrap() else {
             panic!()
         };
         offer
@@ -108,7 +148,10 @@ impl Fixture {
                 let name = expected.next().unwrap();
                 assert_eq!(
                     url,
-                    format!("https://github.com/{REPO}/releases/download/{TAG}/{name}")
+                    format!(
+                        "https://github.com/{REPO}/releases/download/{}/{name}",
+                        fixture_tag()
+                    )
                 );
                 Ok(match name {
                     SUMS => &self.sums[..],
@@ -126,6 +169,11 @@ impl Fixture {
 fn authenticates_before_exposing_or_writing_bytes() {
     let fixture = Fixture::new();
     assert!(fixture.offer().can_install());
+    assert_eq!(fixture.offer().tag(), TAG);
+    assert_eq!(
+        fixture.offer().url(),
+        format!("https://github.com/{REPO}/releases/tag/{}", fixture_tag())
+    );
     let total = (fixture.sums.len() + fixture.sig.len() + fixture.zip.len()) as u64;
     let mut seen = vec![];
     let update = fixture
@@ -228,15 +276,39 @@ fn invalid_inventory_disables_install_but_preserves_new_release() {
 }
 
 #[test]
+fn a_different_mac_architecture_cannot_reuse_an_inventory() {
+    let fixture = Fixture::new();
+    let other = if fixture_tag() == TAG {
+        Platform::MacIntel
+    } else {
+        Platform::MacArm
+    };
+    assert!(Assets::parse(TAG, fixture.release.to_string().as_bytes(), other).is_none());
+    let other_tag = other.release_tag(TAG);
+    let mut message = format!("JetClash update v1\n{other_tag}\n").into_bytes();
+    message.extend_from_slice(&fixture.sums);
+    assert!(
+        SignedManifest::verify(
+            CURRENT,
+            TAG,
+            &fixture.sums,
+            fixture.key.sign(&message).as_ref(),
+            fixture.key.public_key().as_ref(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn signed_manifest_is_exact_and_bound_to_version_and_platform() {
     let f = Fixture::new();
     let key = f.key.public_key().as_ref();
     for (current, tag) in [
-        (CURRENT, "1.0.5"),
-        (CURRENT, "v1.0.6"),
-        (CURRENT, "v1.0.05"),
-        ("1.0.5", TAG),
-        ("1.0.6", TAG),
+        (CURRENT, "1.0.7"),
+        (CURRENT, "v1.0.8"),
+        (CURRENT, "v1.0.07"),
+        ("1.0.7", TAG),
+        ("1.0.8", TAG),
         ("bad", TAG),
     ] {
         assert!(SignedManifest::verify(current, tag, &f.sums, &f.sig, key).is_err());
@@ -249,10 +321,14 @@ fn signed_manifest_is_exact_and_bound_to_version_and_platform() {
         format!("{text}\n"),
         text.replace('\n', "\r\n"),
         text.replacen("  ", " ", 1),
-        text.replace("linux-amd64.deb", "linux-x86_64.zip"),
-        text.replace("macos-arm64", "macos-x86_64"),
-        text.replace("v1.0.5-", ""),
-        text.replace("v1.0.5", "v1.0.4"),
+        text.replace(".dmg", ".zip"),
+        if fixture_tag() == TAG {
+            text.replace("macos-arm64", "macos-x86_64")
+        } else {
+            text.replace("macos-x86_64", "macos-arm64")
+        },
+        text.replace("v1.0.7-", ""),
+        text.replace("v1.0.7", "v1.0.4"),
         text.replacen(&text[..1], "A", 1),
         text.to_uppercase(),
         "x".repeat(4096),
@@ -299,14 +375,14 @@ fn cancellation_stale_offers_and_network_errors_fail_closed() {
         Some(Invalid)
     );
     assert_eq!(
-        download(&offer, "1.0.5", None, |_, _| panic!()).err(),
+        download(&offer, "1.0.7", None, |_, _| panic!()).err(),
         Some(Invalid)
     );
     for limit in [1, f.sums.len() as u64 + 1, f.sums.len() as u64 + 65] {
         assert_eq!(f.run(|n, _| n < limit).err(), Some(Cancelled));
     }
     let mut stale = offer.clone();
-    stale.tag = "v1.0.6".into();
+    stale.tag = "v1.0.8".into();
     for (result, error) in [
         (Ok(Release::Available(stale)), Invalid),
         (Ok(Release::Current), Invalid),
@@ -403,6 +479,7 @@ fn windows_package_requires_unix_creator_and_forward_slashes() {
 fn checks_all_native_layouts_and_windows_executable_modes() {
     for (platform, count) in [
         (Platform::MacArm, 14),
+        (Platform::MacIntel, 14),
         (Platform::Windows, 12),
         (Platform::Linux, 11),
     ] {

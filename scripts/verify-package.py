@@ -105,8 +105,8 @@ def check_zip(app, archive, *, extract_to=None):
 
 def candidate_files(system, arch):
     """Paths from the checkout, never derived from names in a downloaded ZIP."""
-    require((system, arch) in {("macos", "arm64"), ("windows", "x86_64")},
-            "Expected a local macOS arm64 or Windows x64 package")
+    require((system, arch) in {("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64")},
+            "Expected a local macOS or Windows x64 package")
     mac = system == "macos"
     app = Path("JetClash.app/Contents" if mac else "JetClash-windows-x86_64")
     resources = app / "Resources" if mac else app

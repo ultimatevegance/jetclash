@@ -1,5 +1,5 @@
 use super::{
-    CheckError, Offer, REPO, REPO_ID, Release, UPDATE_KEY,
+    CheckError, Latest, Offer, REPO, REPO_ID, Release, UPDATE_KEY,
     archive::{self, Platform},
     check_via, version,
 };
@@ -19,9 +19,17 @@ mod tests;
 
 const SUMS: &str = "SHA256SUMS.txt";
 const SIG: &str = "SHA256SUMS.txt.sig";
-// Exact sorted ASSETS from scripts/release-assets.py.
-fn names(tag: &str) -> [String; 6] {
-    [
+// Keep the primary inventory identical to the one accepted by v1.0.4–v1.0.6.
+// Intel has its own tag, signed manifest and exact inventory.
+fn names(tag: &str, platform: Platform) -> Vec<String> {
+    if matches!(platform, Platform::MacIntel) {
+        return vec![
+            "JetClash-engine-sources.tar.gz".into(),
+            format!("JetClash-{tag}-macos-x86_64.dmg"),
+            Platform::MacIntel.name(tag),
+        ];
+    }
+    vec![
         "JetClash-engine-sources.tar.gz".into(),
         format!("JetClash-{tag}-linux-amd64.deb"),
         Platform::Linux.name(tag),
@@ -29,6 +37,15 @@ fn names(tag: &str) -> [String; 6] {
         Platform::MacArm.name(tag),
         Platform::Windows.name(tag),
     ]
+}
+
+impl Platform {
+    pub(super) fn release_tag(self, tag: &str) -> String {
+        match self {
+            Self::MacIntel => format!("{tag}-intel"),
+            _ => tag.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -75,12 +92,38 @@ fn upgrade(current: &str, tag: &str) -> Result<(), DownloadError> {
 }
 
 impl Assets {
-    pub(super) fn parse(tag: &str, data: &[u8]) -> Option<Self> {
-        Platform::native()?;
-        signed_version(tag).ok()?;
+    pub(super) fn for_release(
+        tag: &str,
+        primary: &[u8],
+        mut get: impl FnMut(&str) -> Result<Vec<u8>, CheckError>,
+    ) -> Result<Option<Self>, CheckError> {
+        let (Some(platform), Ok(published)) = (Platform::native(), signed_version(tag)) else {
+            return Ok(None);
+        };
+        if !matches!(platform, Platform::MacIntel) {
+            return Ok(Self::parse(tag, primary, platform));
+        }
+        if published < [1, 0, 7] {
+            return Ok(None);
+        }
+        let companion = platform.release_tag(tag);
+        let url =
+            format!("https://api.github.com/repositories/{REPO_ID}/releases/tags/{companion}");
+        let data = match get(&url) {
+            Err(CheckError::Unavailable) => return Ok(None),
+            result => result?,
+        };
+        if Latest::validate(&data)?.tag_name != companion {
+            return Err(CheckError::Invalid);
+        }
+        Ok(Self::parse(tag, &data, platform))
+    }
+
+    fn parse(tag: &str, data: &[u8], platform: Platform) -> Option<Self> {
         let mut metadata: Self = serde_json::from_slice(data).ok()?;
         let assets = &mut metadata.assets;
-        let names = names(tag);
+        let names = names(tag, platform);
+        let release = platform.release_tag(tag);
         if assets.len() != names.len() + 2 {
             return None;
         }
@@ -95,7 +138,7 @@ impl Assets {
                 || asset.state != "uploaded"
                 || !valid_hash(hash)
                 || asset.browser_download_url
-                    != format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
+                    != format!("https://github.com/{REPO}/releases/download/{release}/{name}")
                 || !(1..=archive::LIMIT).contains(&asset.size)
             {
                 return None;
@@ -178,7 +221,7 @@ impl<'a> SignedManifest<'a> {
         }
         let message = [
             b"JetClash update v1\n".as_slice(),
-            tag.as_bytes(),
+            platform.release_tag(tag).as_bytes(),
             b"\n",
             manifest,
         ]
@@ -191,7 +234,7 @@ impl<'a> SignedManifest<'a> {
             .split('\n');
         let mut selected = None;
         let native = platform.name(tag);
-        for name in names(tag) {
+        for name in names(tag, platform) {
             let (hash, path) = lines
                 .next()
                 .and_then(|line| line.split_once("  "))

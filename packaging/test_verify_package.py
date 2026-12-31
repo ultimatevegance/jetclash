@@ -292,13 +292,14 @@ class VerificationTests(unittest.TestCase):
                 SMOKE["check_copy"](*args)
             self.assertEqual(calls, [original / "jetclash.exe"] * 3)
 
-    def test_unsupported_macos_architecture_is_rejected_before_verification(self):
-        with patch("sys.argv", ["verify-package.py", "--arch", "x86_64"]), patch("sys.stderr"):
-            with self.assertRaises(SystemExit) as error:
-                V["options"]("verify")
-            self.assertEqual(error.exception.code, 2)
-        with self.assertRaisesRegex(ValueError, "macOS arm64"):
-            V["candidate_files"]("macos", "x86_64")
+    def test_intel_mac_uses_native_layout_and_rejects_arm_candidate(self):
+        with patch("sys.argv", ["verify-package.py", "--arch", "x86_64"]):
+            self.assertEqual(V["options"]("verify")[1:], ("macos", "x86_64", "x86_64-apple-darwin"))
+        self.assertEqual(V["candidate_files"]("macos", "x86_64"), V["candidate_files"]("macos", "arm64"))
+        with self.assertRaisesRegex(ValueError, "native distribution"):
+            V["unpack_candidate"](None, None, None, "macos", "x86_64", "aarch64-apple-darwin")
+        with self.assertRaisesRegex(ValueError, "Expected a local"):
+            V["candidate_files"]("macos", "i386")
         self.run.assert_not_called()
 
     def test_foreign_target_never_runs(self):

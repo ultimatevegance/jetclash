@@ -16,12 +16,12 @@ license texts and Unix execute permissions without network access or writes.
 The two license files in this directory are part of the checkout. Keep them
 with the script. Generated binaries and data are ignored by Git.
 
-JetClash v1.0.4 and later ship for macOS on Apple Silicon, Windows x64 and
-Linux x86_64. The preparation script also pins Linux and Windows ARM64
+JetClash v1.0.7 ships separate Apple Silicon and Intel Mac builds alongside Windows x64 and
+Linux x86_64. The Intel Mac package uses the pinned Darwin amd64-v2 Go 1.22 engine. The preparation script also pins Linux and Windows ARM64
 engines. The source archive uses the Linux ARM64 engine for its CA bundle.
 
 The default target follows Python's OS and machine architecture. Use native
-arm64 Python on macOS. Use a separate destination for each cross-target build:
+arm64 or x86_64 Python on macOS. Use a separate destination for each cross-target build:
 
 ```sh
 python3 scripts/prepare-engines.py --target x86_64-pc-windows-msvc --output dist/win64 --cache-dir .cache/engine-downloads

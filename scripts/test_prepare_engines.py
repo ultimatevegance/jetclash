@@ -166,9 +166,13 @@ class PreparationTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(sha(module["fetch"](Asset(name, "", digest), None)), digest)
 
+    def test_intel_mac_downloads_the_pinned_v2_build(self):
+        asset = next(module["assets"]("x86_64-apple-darwin", {}))
+        self.assertTrue(asset.url.endswith(f"/mihomo-darwin-amd64-v2-go122-{module['STABLE']}.gz"))
+
     def test_release_matrix(self):
         self.assertEqual(set(module["MIHOMO_SHA"]), {
-            "aarch64-apple-darwin",
+            "aarch64-apple-darwin", "x86_64-apple-darwin",
             "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
             "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
         })
