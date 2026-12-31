@@ -18,7 +18,7 @@ JetClash 是基于 Rust、GPUI 和内置稳定版 [Mihomo](https://github.com/Me
 
 点击侧栏底部的 JetClash 图标可手动检查稳定版。发现新版本时，版本号旁会显示红色 **NEW**。点击「下载更新」后可查看进度、取消下载或转到后台下载。检查本身不会下载或安装更新，也不会运行网络诊断。
 
-**[JetClash v1.0.6](docs/releases/v1.0.6.md)** 内置 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。普通代理模式下，已安装的更高版本内核会保留。macOS 和 Windows 的 TUN 服务使用内置内核。
+**[JetClash v1.0.7](docs/releases/v1.0.7.md)** 内置 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36)。普通代理模式下，已安装的更高版本内核会保留。macOS 和 Windows 的 TUN 服务使用内置内核。
 
 新安装和没有这项设置的旧配置默认在启动时后台检查 JetClash 稳定版，已保存的开关值保持不变。从 Clash Verge 迁移时默认关闭。v1.0.5 可能已保存了默认的关闭状态，可到「设置 → 通用 → 启动时检查 JetClash 更新」手动开启。Mihomo 更新开关独立生效。
 
@@ -40,6 +40,8 @@ JetClash 会验证清单签名、安装包摘要和 ZIP 内容。Windows 用户�
 | ![管理配置](site/assets/shots/profiles-light-zh.webp) | ![选择代理组与节点](site/assets/shots/proxies-dark-zh.webp) | ![查看活动连接](site/assets/shots/connections-light-zh.webp) |
 
 截图来自原生应用，使用合成数据。
+
+**订阅刷新**　当前使用的远程订阅默认置顶，可在列表的「…」中关闭。置顶保留原有手动排序。搜索后，工具栏只刷新匹配的远程订阅。部分刷新失败时，可以只重试失败的项，也可以为单次重试选择连接方式。
 
 **分享订阅二维码**　在「订阅管理」中，点远程订阅卡片右上角的「…」，再点窗口底部的「分享订阅 → 显示二维码」。二维码在本机生成，包含完整的订阅地址。请只向可信的人展示。本地 YAML 配置和单个代理节点没有此入口。
 

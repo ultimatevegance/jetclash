@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "승인을 받지 못했습니다. TUN을 다시 켜 보거나 서비스를 다시 확인하세요.",
   "Personalize appearance": "화면 맞춤 설정",
   "Pin active subscription": "사용 중인 구독 상단 고정",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "사용 중인 구독을 상단에 고정하고 새로 고침에 실패한 항목만 다시 시도하세요. 메뉴를 미리 보고 트레이 아이콘 6개 중 하나를 선택할 수 있습니다.",
   "Pinned": "고정됨",
   "Place hosts at the top level alongside dns.": "hosts를 dns와 같은 최상위 수준에 배치하세요.",
   "Placement": "삽입 위치",

@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "未获授权。可再次开启 TUN 或重新检查服务。",
   "Personalize appearance": "个性化外观",
   "Pin active subscription": "使用中的订阅置顶",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "支持置顶当前订阅、只重试刷新失败的项，以及预览自定义菜单。新增火箭和猫咪，托盘图标共六款。",
   "Pinned": "已固定",
   "Place hosts at the top level alongside dns.": "请将 hosts 放在顶层，与 dns 并列。",
   "Placement": "插入位置",

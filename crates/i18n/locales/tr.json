@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "İzin verilmedi. TUN’u açmayı yeniden deneyin veya hizmeti tekrar denetleyin.",
   "Personalize appearance": "Görünümü kişiselleştir",
   "Pin active subscription": "Etkin aboneliği üste sabitle",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "Etkin aboneliği sabitleyin, başarısız yenilemeleri yeniden deneyin ve menünüzü önizleyin. Altı tepsi simgesinden birini seçin.",
   "Pinned": "Sabitlendi",
   "Place hosts at the top level alongside dns.": "hosts anahtarını en üst düzeye, dns ile aynı hizaya yerleştirin.",
   "Placement": "Konum",

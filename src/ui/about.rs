@@ -81,6 +81,9 @@ fn platform() -> String {
 
 fn installed_notes(version: &str) -> Option<&'static str> {
     match version {
+        "v1.0.7" => Some(t(
+            "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.",
+        )),
         "v1.0.6" => Some(t(
             "Check for updates on launch and see your IP health score as a ring. Higher scores mean lower risk.",
         )),

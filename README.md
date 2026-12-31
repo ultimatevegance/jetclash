@@ -18,7 +18,7 @@ Verify the source and compare the package SHA-256 with `SHA256SUMS.txt`. Startin
 
 Click the JetClash logo at the bottom of the sidebar to check for a stable release. A red **NEW** appears next to the version when one is available. Choose **Download update** to see progress, cancel, or continue in the background. Checking alone never downloads or installs a package or runs network diagnostics.
 
-**[JetClash v1.0.6](docs/releases/v1.0.6.md)** includes [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36). In regular proxy mode, JetClash keeps any newer stable core you have selected. The TUN service on macOS and Windows uses the bundled core.
+**[JetClash v1.0.7](docs/releases/v1.0.7.md)** includes [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36). In regular proxy mode, JetClash keeps any newer stable core you have selected. The TUN service on macOS and Windows uses the bundled core.
 
 New installations and existing configurations without a saved preference check for stable JetClash releases in the background by default. Saved choices are preserved. Migration from Clash Verge leaves the check off. If v1.0.5 saved the previous default of off, enable **Settings → General → Check for JetClash updates on launch**. Mihomo checks have their own switch.
 
@@ -40,6 +40,8 @@ Developers can also [build from source](#build-from-source) with the pinned stab
 | ![Profile management](site/assets/shots/profiles-light-en.webp) | ![Proxy groups](site/assets/shots/proxies-dark-en.webp) | ![Active connections](site/assets/shots/connections-light-en.webp) |
 
 Screenshots show the native app with synthetic data.
+
+**Refresh subscriptions** — The active remote subscription is pinned by default. Turn pinning off in the list’s **…** menu to return to your manual order. After a search, the toolbar refreshes only matching subscriptions. You can retry just the failed items or choose a route for a single retry.
 
 **Share a subscription by QR code** — In **Profiles**, click **…** on a remote subscription, then choose **Share subscription → Show QR code** in the bottom panel. The code is generated locally and contains the entire subscription URL. Only show it to people you trust. Local YAML profiles and individual proxy nodes have no sharing action.
 

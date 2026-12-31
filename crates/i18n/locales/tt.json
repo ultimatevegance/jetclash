@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "Рөхсәт бирелмәде. TUN режимын яңадан кабызып карагыз яки хезмәтне кабат тикшерегез.",
   "Personalize appearance": "Бизәлешне көйләү",
   "Pin active subscription": "Актив язылуны өскә беркетү",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "Актив язылуны беркетегез, уңышсыз яңартуларны кабатлагыз һәм үз менюыгызны алдан карагыз. Алты система билгесенең берсен сайлагыз.",
   "Pinned": "Беркетелгән",
   "Place hosts at the top level alongside dns.": "hosts бүлеген иң өске дәрәҗәгә, dns янына куегыз.",
   "Placement": "Урнашу урыны",

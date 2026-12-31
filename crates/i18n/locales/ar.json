@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "لم يُمنح الإذن. حاول تشغيل TUN مجددًا أو أعد التحقق من الخدمة.",
   "Personalize appearance": "تخصيص المظهر",
   "Pin active subscription": "تثبيت الاشتراك النشط في الأعلى",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "ثبّت الاشتراك النشط وأعد محاولة التحديثات التي فشلت وعاين القائمة المخصصة. اختر إحدى أيقونات علبة النظام الست.",
   "Pinned": "مثبّت",
   "Place hosts at the top level alongside dns.": "ضع hosts في المستوى الأعلى بجانب dns.",
   "Placement": "موضع الإدراج",

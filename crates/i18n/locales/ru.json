@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "Разрешение не получено. Попробуйте снова включить TUN или повторите проверку службы.",
   "Personalize appearance": "Настроить оформление",
   "Pin active subscription": "Закрепить активную подписку",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "Закрепляйте активную подписку, повторяйте неудачные обновления и просматривайте меню до сохранения. Доступно шесть значков для трея.",
   "Pinned": "Закреплено",
   "Place hosts at the top level alongside dns.": "Поместите hosts на верхний уровень рядом с dns.",
   "Placement": "Положение",

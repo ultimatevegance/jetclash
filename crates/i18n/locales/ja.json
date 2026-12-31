@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "許可が得られませんでした。もう一度 TUN を有効にするか、サービスを再確認してください。",
   "Personalize appearance": "外観をカスタマイズ",
   "Pin active subscription": "使用中のサブスクリプションを先頭に固定",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "使用中のサブスクリプションの固定、更新に失敗した項目の再試行、カスタムメニューのプレビューに対応。トレイアイコンは6種類から選べます。",
   "Pinned": "固定済み",
   "Place hosts at the top level alongside dns.": "hosts は dns と同じ最上位の階層に配置してください。",
   "Placement": "挿入位置",

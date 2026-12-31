@@ -858,6 +858,7 @@
   "Permission was not granted. Try enabling TUN again or recheck the service.": "No se concedió la autorización. Intenta activar TUN de nuevo o vuelve a comprobar el servicio.",
   "Personalize appearance": "Personalizar apariencia",
   "Pin active subscription": "Fijar la suscripción activa",
+  "Pin the active subscription, retry failed refreshes and preview your custom menu. Choose one of six tray icons.": "Fija la suscripción activa, vuelve a intentar las actualizaciones fallidas y previsualiza el menú personalizado. Elige entre seis iconos de bandeja.",
   "Pinned": "Fijado",
   "Place hosts at the top level alongside dns.": "Coloca hosts en el nivel superior, al mismo nivel que dns.",
   "Placement": "Posición de inserción",
