@@ -210,6 +210,7 @@ class ReleaseTests(unittest.TestCase):
             R["stage"](dist, self.incoming / ("native-" + target), target)
         self.calls = []
         self.uploads = {}
+        self.intel_uploads = {}
         self.public = bytes(range(32))
         self.history = []
         self.tag_sha = SHA
@@ -220,6 +221,7 @@ class ReleaseTests(unittest.TestCase):
         self.candidate_source = Mock(return_value="sha256:" + "d" * 64)
         self.publisher = (ROOT / "scripts/release-assets.py").read_bytes().decode()
         self.draft = {"draft": True, "tag_name": TAG, "assets": [], "id": 42, "prerelease": False}
+        self.intel_draft = dict(self.draft, id=43, tag_name=TAG + "-intel", assets=[])
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
                                      GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
                                      GITHUB_REF="refs/tags/" + TAG, CANDIDATE_RUN=self.run,
@@ -229,7 +231,7 @@ class ReleaseTests(unittest.TestCase):
                                      sign_manifest=self.fake_sign,
                                      text_at=self.text_at, candidate_source=self.candidate_source))
 
-    def fake_sign(self, work, tag, manifest, public):
+    def fake_sign(self, work, tag, manifest, public, encoded):
         signature = bytes(64)
         (work / SIG).write_bytes(signature)
         return signature
@@ -283,25 +285,34 @@ class ReleaseTests(unittest.TestCase):
             return {"object": {"type": "tag", "sha": "b" * 40}}
         if endpoint == "git/tags/" + "b" * 40:
             return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha})
+        if endpoint == "git/ref/tags/" + TAG + "-intel":
+            return {"object": {"type": "tag", "sha": "c" * 40}}
+        if endpoint == "git/tags/" + "c" * 40:
+            return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha},
+                        tag=TAG + "-intel", message=self.annotation["message"].replace(TAG, TAG + "-intel"))
         if endpoint == "releases" and method == "POST":
             self.assertTrue(payload["draft"])
             self.assertEqual(payload["body"], "版本 + $()")
-            return self.draft
+            return {TAG: self.draft, TAG + "-intel": self.intel_draft}[payload["tag_name"]]
+        intel = endpoint.startswith("releases/43")
+        release = "releases/43" if intel else "releases/42"
+        draft = self.intel_draft if intel else self.draft
+        uploads = self.intel_uploads if intel else self.uploads
         if upload:
             self.assertEqual(method, "POST")
-            self.assertEqual(endpoint, "releases/42/assets?name=" + upload.name)
+            self.assertEqual(endpoint, release + "/assets?name=" + upload.name)
             data = upload.read_bytes()
-            self.assertNotIn(upload.name, self.uploads)
-            self.uploads[upload.name] = data
-            self.draft["assets"].append({"name": upload.name, "size": len(data), "state": "uploaded",
-                                         "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
-            return self.draft["assets"][-1]
-        self.assertEqual(endpoint, "releases/42")
+            self.assertNotIn(upload.name, uploads)
+            uploads[upload.name] = data
+            draft["assets"].append({"name": upload.name, "size": len(data), "state": "uploaded",
+                                    "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+            return draft["assets"][-1]
+        self.assertEqual(endpoint, release)
         if method == "PATCH":
-            self.assertEqual(payload, {"draft": False})
-            return dict(self.draft, draft=False)
+            self.assertEqual(payload, {"draft": False, "make_latest": "false" if intel else "true"})
+            return dict(draft, draft=False)
         self.assertEqual(method, "GET")
-        return self.draft
+        return draft
 
     def assemble(self):
         os.environ["MANIFEST_SHA256"] = R["assemble"](self.incoming, self.folder)
@@ -402,7 +413,11 @@ class ReleaseTests(unittest.TestCase):
         downloads = {f"JetClash-{TAG}-{suffix}" for suffix in (
             "macos-arm64.dmg", "macos-arm64.zip",
             "windows-x86_64.zip", "linux-x86_64.zip", "linux-amd64.deb")}
-        self.assertEqual(R["ASSETS"], downloads | {"JetClash-engine-sources.tar.gz"})
+        sources = {"JetClash-engine-sources.tar.gz"}
+        intel = {f"JetClash-{TAG}-macos-x86_64.{ext}" for ext in ("zip", "dmg")}
+        self.assertEqual(R["PRIMARY_ASSETS"], downloads | sources)
+        self.assertEqual(R["INTEL_ASSETS"], intel | sources)
+        self.assertEqual(R["ASSETS"], downloads | sources | intel)
         self.assertEqual((R["SUMS"], R["SIGNATURE"]), ("SHA256SUMS.txt", SIG))
         self.assertEqual(runpy.run_path(str(ROOT / "scripts/package-deb.py"))["NAME"],
                          f"JetClash-{TAG}-linux-amd64.deb")
@@ -496,7 +511,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_draft_then_publish(self):
         self.assemble()
-        self.assertEqual(len(list(self.folder.iterdir())), 7)
+        self.assertEqual(len(list(self.folder.iterdir())), 9)
         self.assertIn(f"JetClash-{TAG}-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
         for path in self.folder.iterdir():
             if path.name != R["SUMS"]:
@@ -504,7 +519,9 @@ class ReleaseTests(unittest.TestCase):
         R["publish"](self.folder)
         self.assertEqual(self.candidate_source.call_args_list, [call(self.run, self.artifact, SHA)] * 2)
         self.assertEqual(len(self.draft["assets"]), 8)
-        self.assertEqual(self.calls[-2:], [("GET", "releases/42"), ("PATCH", "releases/42")])
+        self.assertEqual(len(self.intel_draft["assets"]), 5)
+        self.assertEqual(self.calls[-4:], [("GET", "releases/43"), ("GET", "releases/42"),
+                                          ("PATCH", "releases/43"), ("PATCH", "releases/42")])
 
     def test_only_verified_publish_step_receives_key(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
@@ -529,21 +546,57 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(invocation.kwargs["capture_output"])
             self.assertNotIn(secret, str(invocation.args))
         self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
-        signature = self.uploads.pop(SIG)
-        self.assertEqual(len(signature), 64)
-        self.assertEqual(self.uploads, before)
         self.assertEqual(self.calls[-1], ("PATCH", "releases/42"))
         message = self.incoming / "message"
         key = self.incoming / "public"
         sig = self.incoming / SIG
         key.write_bytes(self.spki)
-        sig.write_bytes(signature)
-        original = f"JetClash update v1\n{TAG}\n".encode("ascii") + before["SHA256SUMS.txt"]
-        for data in (original, original[1:], original.replace(TAG.encode(), b"v0.1.1"), original[:-1]):
-            message.write_bytes(data)
-            result = subprocess.run([exe, "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
-                                     "-inkey", key, "-sigfile", sig, "-in", message], env={}, capture_output=True)
-            self.assertEqual(result.returncode == 0, data == original)
+        combined = set()
+        for tag, uploads, names in ((TAG, self.uploads, R["PRIMARY_ASSETS"]),
+                                    (TAG + "-intel", self.intel_uploads, R["INTEL_ASSETS"])):
+            with self.subTest(tag=tag):
+                signature = uploads.pop(SIG)
+                self.assertEqual(len(signature), 64)
+                manifest = uploads.pop("SHA256SUMS.txt")
+                self.assertEqual(uploads, {name: before[name] for name in names})
+                self.assertEqual(manifest, R["sums"](self.folder, names))
+                combined.update(manifest.splitlines(keepends=True))
+                sig.write_bytes(signature)
+                original = f"JetClash update v1\n{tag}\n".encode("ascii") + manifest
+                other_tag = TAG if tag != TAG else TAG + "-intel"
+                replay = f"JetClash update v1\n{other_tag}\n".encode("ascii") + manifest
+                for data in (original, replay, original[1:], original.replace(TAG.encode(), b"v0.1.1"), original[:-1]):
+                    message.write_bytes(data)
+                    result = subprocess.run([exe, "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                                             "-inkey", key, "-sigfile", sig, "-in", message], env={}, capture_output=True)
+                    self.assertEqual(result.returncode == 0, data == original)
+        self.assertEqual(b"".join(sorted(combined, key=lambda line: line[66:])), before["SHA256SUMS.txt"])
+
+    def test_unrelated_intel_tag_fails_before_drafts(self):
+        self.assemble()
+
+        def mismatched(endpoint, *args, **kwargs):
+            result = self.api(endpoint, *args, **kwargs)
+            if endpoint == "git/tags/" + "c" * 40:
+                result["message"] = result["message"].replace(self.run, "777")
+            return result
+
+        with patch.dict(R["publish"].__globals__, api=mismatched), self.assertRaisesRegex(ValueError, "Intel tag"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_bad_intel_upload_prevents_both_publications(self):
+        self.assemble()
+
+        def mismatched(endpoint, *args, **kwargs):
+            result = self.api(endpoint, *args, **kwargs)
+            if endpoint == "releases/43":
+                result["assets"][0]["size"] += 1
+            return result
+
+        with patch.dict(R["publish"].__globals__, api=mismatched), self.assertRaisesRegex(ValueError, "SHA-256"):
+            R["publish"](self.folder)
+        self.assertNotIn("PATCH", {method for method, _ in self.calls})
 
     def test_invalid_keys_or_signature_never_create_draft(self):
         self.assemble()
@@ -642,8 +695,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_existing_release_or_draft(self):
         self.assemble()
-        for draft in (False, True):
-            self.history = [{"tag_name": TAG, "draft": draft}]
+        for tag, draft in ((TAG, True), (TAG, False), (TAG + "-intel", True), (TAG + "-intel", False)):
+            self.history = [{"tag_name": tag, "draft": draft}]
             with self.assertRaisesRegex(ValueError, "already exists"):
                 R["publish"](self.folder)
         self.assertEqual({method for method, _ in self.calls}, {"GET"})

@@ -100,6 +100,7 @@ class CandidateTests(unittest.TestCase):
         for target, system, arch, generation in (
             ("x86_64-pc-windows-msvc", "windows", "x86_64", "window"),
             ("x86_64-pc-windows-msvc", "windows", "x86_64", "upgrade"),
+            ("x86_64-apple-darwin", "macos", "x86_64", "upgrade"),
             ("aarch64-apple-darwin", "macos", "arm64", "upgrade"),
         ):
             with self.subTest(target=target, generation=generation), tempfile.TemporaryDirectory() as tmp:
@@ -155,6 +156,7 @@ class CandidateTests(unittest.TestCase):
         driver = self.root / "libtest"
         driver.write_bytes(b"client")
         for target, system, arch in [("aarch64-apple-darwin", "macos", "arm64"),
+                                     ("x86_64-apple-darwin", "macos", "x86_64"),
                                      ("x86_64-pc-windows-msvc", "windows", "x86_64")]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
                 self.guard.return_value = target

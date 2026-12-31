@@ -27,11 +27,16 @@ MACOS_DISTRIBUTION = "local"
 PREFIX = "JetClash-" + RELEASE_REF.removeprefix("refs/tags/")
 GROUPS = {
     "aarch64-apple-darwin": {f"{PREFIX}-macos-arm64.dmg", f"{PREFIX}-macos-arm64.zip"},
+    "x86_64-apple-darwin": {f"{PREFIX}-macos-x86_64.dmg", f"{PREFIX}-macos-x86_64.zip"},
     "x86_64-pc-windows-msvc": {f"{PREFIX}-windows-x86_64.zip"},
     "x86_64-unknown-linux-gnu": {f"{PREFIX}-linux-x86_64.zip", f"{PREFIX}-linux-amd64.deb",
                                  "JetClash-engine-sources.tar.gz"},
 }
 ASSETS = set.union(*GROUPS.values())
+# The approved candidate has one aggregate manifest. Keep the numeric release's
+# exact inventory compatible with v1.0.4–v1.0.6, including the shared sources.
+PRIMARY_ASSETS = ASSETS - GROUPS["x86_64-apple-darwin"]
+INTEL_ASSETS = GROUPS["x86_64-apple-darwin"] | {"JetClash-engine-sources.tar.gz"}
 SUMS = "SHA256SUMS.txt"
 SIGNATURE = SUMS + ".sig"
 OPENSSL = "/usr/bin/openssl"  # Protected Ubuntu publisher, never search the workspace.
@@ -201,10 +206,11 @@ def candidate_source(run, artifact, sha, *, get=None):
             and branch in ("main", "feat/authorized-tun") and info["head_sha"] == sha
             and info["status"] == "completed" and info["conclusion"] == "success"
             and info["run_attempt"] == 1, "Expected a successful candidate run on the tagged commit")
-    # A successful check/package/assemble run is insufficient. Require the three
+    # A successful check/package/assemble run is insufficient. Require the four
     # actual guests, including a separate Windows window test, in this attempt.
     builders = {
         "aarch64-apple-darwin": "macos-15",
+        "x86_64-apple-darwin": "macos-15-intel",
         "x86_64-pc-windows-msvc": "windows-2025",
         "x86_64-unknown-linux-gnu": "ubuntu-24.04",
     }
@@ -282,6 +288,7 @@ def check_publication_source(tag, sha):
     main = api("git/ref/heads/main")["object"]
     require(main["type"] == "commit" and main["sha"] == sha, "Main moved since checkout")
     selected = check_tag(tag, sha)
+    require(check_tag(tag + "-intel", sha) == selected, "Intel tag candidate changed")
     if selected is not None:
         require(selected == (os.environ.get("CANDIDATE_RUN"), os.environ.get("CANDIDATE_ARTIFACT"),
                              os.environ["MANIFEST_SHA256"]), "Candidate changed since verification")
@@ -295,7 +302,8 @@ def check_new_release(tag, sha):
     page = 1
     while True:
         releases = api(f"releases?per_page=100&page={page}")
-        require(all(r["tag_name"] != tag for r in releases), "Release or draft already exists")
+        require(all(r["tag_name"] not in (tag, tag + "-intel") for r in releases),
+                "Release or draft already exists")
         if len(releases) < 100:
             break
         page += 1
@@ -329,9 +337,8 @@ def openssl(*args, stdin=b""):
     return result.stdout
 
 
-def sign_manifest(work, tag, manifest, public):
+def sign_manifest(work, tag, manifest, public, encoded):
     require(len(public) == 32, "Invalid tagged update public key")
-    encoded = os.environ.pop("JETCLASH_UPDATE_KEY", "")
     require(re.fullmatch("[A-Za-z0-9+/]{64}", encoded), "Missing or invalid update signing key")
     private = base64.b64decode(encoded, validate=True)
     # RFC 8410: canonical PKCS#8 with a 32-byte seed, and matching Ed25519 SPKI.
@@ -354,6 +361,19 @@ def sign_manifest(work, tag, manifest, public):
     return signature
 
 
+def prepare_distribution(work, tag, names, approved, public, encoded):
+    """Sign only complete original lines from the already approved manifest."""
+    work.mkdir()
+    manifest = b"".join(approved[name][0] for name in sorted(names))
+    (work / SUMS).write_bytes(manifest)
+    sign_manifest(work, tag, manifest, public, encoded)
+    expected = {name: approved[name][1] for name in names}
+    for name in (SUMS, SIGNATURE):
+        path = work / name
+        expected[name] = (path.stat().st_size, "sha256:" + digest(path))
+    return expected
+
+
 def publish(folder):
     release_push()
     ref, sha = os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"]
@@ -366,25 +386,42 @@ def publish(folder):
     notes = text_at(f"docs/releases/{tag}.md", sha)
     require(notes.strip(), "Empty release notes")
     # Bind the remote inventory to the exact digests we are about to sign.
-    expected = {SUMS: (len(manifest), "sha256:" + checksum)}
-    for line in manifest.decode("ascii").splitlines():
-        hexdigest, name = line.split("  ", 1)
+    approved = {}
+    for line in manifest.splitlines(keepends=True):
+        hexdigest, name = line.decode("ascii").removesuffix("\n").split("  ", 1)
         path = folder / name
         require(digest(path) == hexdigest, "Asset changed before signing")
-        expected[name] = (path.stat().st_size, "sha256:" + hexdigest)
+        approved[name] = (line, (path.stat().st_size, "sha256:" + hexdigest))
+    require(PRIMARY_ASSETS | INTEL_ASSETS == approved.keys()
+            and PRIMARY_ASSETS & INTEL_ASSETS == {"JetClash-engine-sources.tar.gz"},
+            "Invalid distribution split")
     public = bytes_at("crates/update-key.bin", sha)
     check_new_release(tag, sha)
+    distributions = {tag + "-intel": INTEL_ASSETS, tag: PRIMARY_ASSETS}
+    drafts = {}
     with tempfile.TemporaryDirectory() as tmp:
-        signature = sign_manifest(Path(tmp), tag, manifest, public)
-        expected[SIGNATURE] = (len(signature), "sha256:" + hashlib.sha256(signature).hexdigest())
-        release = new_draft(tag, sha, notes)
-        for name in expected:
-            path = (Path(tmp) if name == SIGNATURE else folder) / name
-            api(f"{release}/assets?name={name}", "POST", upload=path)
+        encoded = os.environ.pop("JETCLASH_UPDATE_KEY", "")
+        inventories = {
+            version: prepare_distribution(Path(tmp) / version, version, names, approved, public, encoded)
+            for version, names in distributions.items()
+        }
+        del encoded
+        for version, expected in inventories.items():
+            release = new_draft(version, sha, notes)
+            drafts[version] = release
+            for name in sorted(expected):
+                path = (Path(tmp) / version if name in (SUMS, SIGNATURE) else folder) / name
+                api(f"{release}/assets?name={name}", "POST", upload=path)
     check_publication_source(tag, sha)
-    check_draft(api(release), tag, expected)
-    result = api(release, "PATCH", payload={"draft": False})
-    require(not result["draft"] and result["tag_name"] == tag, "Release did not publish")
+    # Verify both drafts before exposing either one. Publish Intel first so
+    # the stable feed can never advertise a version without its companion.
+    for version, release in drafts.items():
+        check_draft(api(release), version, inventories[version])
+    for version, release in drafts.items():
+        result = api(release, "PATCH", payload={"draft": False,
+                     "make_latest": "true" if version == tag else "false"})
+        require(not result["draft"] and not result["prerelease"] and result["tag_name"] == version,
+                "Release did not publish")
 
 
 def main():

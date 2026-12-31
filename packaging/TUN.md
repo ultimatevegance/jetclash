@@ -12,7 +12,7 @@
 
 ## macOS
 
-从 v1.0.4 起，macOS 版仅支持 Apple Silicon。请在原生 arm64 环境中构建，使用含 macOS 13+ SDK 的 Xcode。
+v1.0.7 为 Apple Silicon 和 Intel Mac 分别打包。请在对应的原生 arm64 或 x86_64 环境中构建，使用含 macOS 13+ SDK 的 Xcode。Intel 版需要支持 x86-64-v2 的处理器。
 
 ### 默认分发：本地签名
 
@@ -53,13 +53,13 @@ python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" \
 
 收到 Apple 的 `Accepted` 回执后，脚本为 `JetClash.app` 附票，重新生成 ZIP，核对票据、应用和解压副本。随后将该应用放入 DMG，签名镜像、独立提交公证、附票，并通过 `spctl` 检查。只读挂载最终镜像，将其中的应用与 ZIP 比对，复制到临时目录后再次验证和冒烟测试。全部通过才替换 `dist/` 下的应用、ZIP 和 DMG。超时后先在签名环境检查提交状态，不能仅凭上传成功分发。
 
-在 Apple Silicon 验收机上复核三份最终产物及其摘要：
+分别在对应架构的 Mac 上复核三份最终产物及其摘要。
 
 ```sh
 python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --verify-only
 ```
 
-若只需静态检查应用和 ZIP，使用 `python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch arm64`。验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。静态检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。
+若只需静态检查应用和 ZIP，使用 `python3 scripts/verify-package.py --release --developer-id "$DEVELOPER_ID" --arch arm64`。Intel 版使用 `--arch x86_64`。验收要求应用目录与 ZIP 一致，使用 `stapler validate` 检查已附加票据。验证器从受信源码编译一个临时检查工具，复用 `crates/tun/native/macos/wire.h` 的 `correctJob`、`hardened` 和 `validates`。Security.framework 以 `kSecCSNoNetworkAccess` 检查 `notarized`、Apple 证书链、团队、应用及 daemon 各自标识，严格检查所有架构和应用嵌套代码。静态检查工具不运行候选应用或 daemon。请在隔离、断网、无历史票据缓存的验收机上复核，避免缓存掩盖问题。
 
 实机验收须另在可还原的测试系统进行：将最终副本放入 `/Applications`，测试首次明确授权、拒绝和撤销、系统设置审批、升级后的双方重新验证、异常退出及网络恢复。静态检查不验证运行中对端的身份、用户会话或系统授权状态。
 
@@ -79,7 +79,7 @@ python3 -I scripts/package-macos-release.py --developer-id "$DEVELOPER_ID" --ver
 
 **签名环境验收记录：**
 
-- 在 Apple Silicon 上检查同版本修复、经复核版本的同路径升级、不同安装位置、错误团队或摘要、旧版缺少维护通道。失败时确认没有发起网络操作或替换现有注册。
+- 在 Apple Silicon 和 Intel Mac 上分别检查同版本修复、经复核版本的同路径升级、不同安装位置、错误团队或摘要、旧版缺少维护通道。失败时确认没有发起网络操作或替换现有注册。
 - 用两个真实客户端验证活动会话阻止维护，维护期间第二次维护和新建网卡均被拒绝；断开持锁客户端、超时和注销中断后，重查服务状态并确认没有延迟注册。
 - 在隔离网络中分别核对接管前、接管中、关闭后和异常退出后的普通与 scoped DNS、IPv4/IPv6 路由、utun 状态和出口。隧道 DNS 必须优先于普通默认解析器，更具体的私有域和接口专用解析器应保留。只记录合成目标和验收结论。
 - 分别测试清醒时断网、睡眠唤醒和切换 Wi-Fi。若上游默认解析器暂时消失，且唯一的单播解析器仍是已核验的隧道 DNS，允许等待最多 90 秒。每次心跳都要复核隧道、路由和 DNS，用户仍可立即停止。同一中断期间再次睡眠不能延长时限。原网络恢复或 DHCP 提供新的有效上游后，应继续原会话，关闭时应保留新网络的 DNS。
