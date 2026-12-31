@@ -53,11 +53,11 @@
 <main>
   <noscript><nav class="fallback" aria-label="語言"><a lang="en" dir="auto" href="../en/">English</a> <a lang="zh-CN" dir="auto" href="../zh-CN/">简体中文</a> <a lang="zh-TW" dir="auto" href="../zh-TW/">繁體中文</a> <a lang="ja" dir="auto" href="../ja/">日本語</a> <a lang="ko" dir="auto" href="../ko/">한국어</a> <a lang="de" dir="auto" href="../de/">Deutsch</a> <a lang="es" dir="auto" href="../es/">Español</a> <a lang="ru" dir="auto" href="../ru/">Русский</a> <a lang="id" dir="auto" href="../id/">Bahasa Indonesia</a> <a lang="tr" dir="auto" href="../tr/">Türkçe</a> <a lang="ar" dir="auto" href="../ar/">العربية</a> <a lang="fa" dir="auto" href="../fa/">فارسی</a> <a lang="tt" dir="auto" href="../tt/">Татарча</a></nav></noscript>
   <div class="hero">
-    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.6" dir="ltr">JetClash v1.0.6 <span>→</span></a>
+    <a class="release" href="https://github.com/ultimatevegance/jetclash/releases/tag/v1.0.7" dir="ltr">JetClash v1.0.7 <span>→</span></a>
     <h1>流量走哪條路，由你決定</h1>
     <p>以 Rust 和 GPUI 打造的原生桌面代理用戶端。切換節點、追蹤即時連線，一鍵檢查目前路徑能否連上 Claude 和 ChatGPT。</p>
     <div class="actions">
-      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-v1.0.6-macos-arm64.dmg">
+      <a class="primary" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-v1.0.7-macos-arm64.dmg">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
         <span>下載 macOS 版<small dir="ltr">Apple Silicon · DMG</small></span>
       </a>
@@ -69,7 +69,7 @@
       <button data-shot="home" data-caption="即時流量預設以曲線顯示。切換為長條圖後，同一時間的下載在上、上傳在下。也可在這裡開關系統代理與 TUN。" aria-pressed="true">概覽</button>
       <button data-shot="ai" data-caption="比較 IPv4 和 IPv6 出口，檢查 Claude 和 ChatGPT 的網頁、登入服務及 API。圖中的 IP 健康分數為範例。圓環越滿，風險越低。分數無法預測帳號是否受限。" aria-pressed="false">AI 環境檢測</button>
       <button data-shot="media" data-caption="一次查看 13 項服務，篩選異常後可逐項重測。部分服務僅能辨識出口地區，能否播放也取決於帳號權限。" aria-pressed="false">影音服務</button>
-      <button data-shot="profiles" data-caption="管理訂閱連結、節點 URI 清單與本機 YAML，提供三段用量色彩進度條、排程更新與增強功能。" aria-pressed="false">設定檔</button>
+      <button data-shot="profiles" data-caption="可將使用中的訂閱置頂，查看剩餘流量和到期時間。搜尋後只更新符合條件的訂閱。" aria-pressed="false">設定檔</button>
       <button data-shot="proxies" data-caption="可折疊群組卡片與雙欄檢視，支援平行延遲測試、逾時自動重試、星號收藏與搜尋篩選。" aria-pressed="false">節點</button>
       <button data-shot="connections" data-caption="檢視每條連線命中的規則、完整代理鏈與即時流量，或直接從清單列建立本機規則。" aria-pressed="false">連線</button>
       <button data-shot="traffic" data-caption="用折線圖查看速率變化，從長條圖找出用量高峰，用環圈圖比較占比。依應用程式、目的地、代理鏈或通訊協定分組，點選明細即可查看相關連線。" aria-pressed="false">流量統計</button>
@@ -134,7 +134,7 @@
   <section id="rule-changes">
     <div>
       <h2>更新規則清單會有哪些變化？</h2>
-      <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.6/docs/rule-library.md">規則庫指南 ↗</a>
+      <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.7/docs/rule-library.md">規則庫指南 ↗</a>
     </div>
     <div>
       <ol>
@@ -148,12 +148,12 @@
     </div>
   </section>
   <section id="download">
-    <div><h2>下載用戶端</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a><br><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/SHA256SUMS.txt.sig" dir="ltr">SHA256SUMS.txt.sig ↗ (Ed25519)</a></div>
+    <div><h2>下載用戶端</h2><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/SHA256SUMS.txt" dir="ltr">SHA256SUMS.txt ↗</a><br><a href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/SHA256SUMS.txt.sig" dir="ltr">SHA256SUMS.txt.sig ↗ (Ed25519)</a></div>
     <div>
-      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-v1.0.6-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-v1.0.6-macos-arm64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">需要 Visual C++ v14 執行階段（x64）</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-v1.0.6-windows-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">需要 glibc 2.38 或更新版本</small></strong><a aria-label="Linux amd64 DEB" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-v1.0.6-linux-amd64.deb">DEB</a><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-v1.0.6-linux-x86_64.zip">ZIP</a></div>
-      <div class="row" dir="ltr"><strong>Mihomo · GeoData <span>GPL-3.0 · CC BY-SA 4.0</span><small dir="ltr">JetClash-engine-sources.tar.gz</small></strong><a aria-label="JetClash-engine-sources.tar.gz" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.6/JetClash-engine-sources.tar.gz">tar.gz</a></div>
+      <div class="row" dir="ltr"><strong>macOS <span>Apple Silicon</span></strong><a aria-label="macOS Apple Silicon DMG" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-v1.0.7-macos-arm64.dmg">DMG</a><a aria-label="macOS Apple Silicon ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-v1.0.7-macos-arm64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Windows <span>x86_64</span><small dir="ltr">需要 Visual C++ v14 執行階段（x64）</small></strong><a aria-label="Windows x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-v1.0.7-windows-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Linux <span>x86_64</span><small dir="ltr">需要 glibc 2.38 或更新版本</small></strong><a aria-label="Linux amd64 DEB" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-v1.0.7-linux-amd64.deb">DEB</a><a aria-label="Linux x86_64 ZIP" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-v1.0.7-linux-x86_64.zip">ZIP</a></div>
+      <div class="row" dir="ltr"><strong>Mihomo · GeoData <span>GPL-3.0 · CC BY-SA 4.0</span><small dir="ltr">JetClash-engine-sources.tar.gz</small></strong><a aria-label="JetClash-engine-sources.tar.gz" href="https://github.com/ultimatevegance/jetclash/releases/download/v1.0.7/JetClash-engine-sources.tar.gz">tar.gz</a></div>
       <p>macOS 版僅支援配備 Apple Silicon（M 系列晶片）的 Mac。Windows 和 Linux 版需要支援 x86-64-v2 的處理器。</p><p>macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。 核對來源和 SHA-256 後，將應用程式放到 <bdi dir="ltr">/Applications/JetClash.app</bdi>。macOS 13 以上的 TUN 服務需另外授權。手動替換前請關閉 TUN 並結束應用程式，之後修復服務並重新授權。</p><p>新安裝預設在啟動時檢查更新。從 v1.0.6 發起應用程式內更新時，符合條件且可寫入的 macOS 應用程式和 Linux ZIP 解壓版可在重新啟動後恢復原有連線狀態。Windows 會驗證並儲存 ZIP 供手動安裝。v1.0.3 及更早版本需先手動升級一次。更新不會自動安裝。</p>
     </div>
   </section>
@@ -172,7 +172,7 @@
   <a href="#top" dir="ltr">JetClash ↑</a>
   <div class="footer-links" dir="ltr">
     <a href="https://github.com/ultimatevegance/jetclash/releases">Releases ↗</a>
-    <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.6/LICENSE">GPL-3.0 ↗</a>
+    <a href="https://github.com/ultimatevegance/jetclash/blob/v1.0.7/LICENSE">GPL-3.0 ↗</a>
     <a href="https://github.com/ultimatevegance/jetclash/issues">GitHub Issues ↗</a>
   </div>
 </footer>

@@ -10,7 +10,7 @@ SRC = ROOT / "website"
 BASE = "https://ultimatevegance.github.io/jetclash/"
 REPO = "https://github.com/ultimatevegance/jetclash"
 # Published release version advertised on the static website.
-VERSION = "v1.0.6"
+VERSION = "v1.0.7"
 # Only installer names carry the tag. Source, checksum and signature names are stable.
 INSTALLERS = (
     "macos-arm64.dmg", "macos-arm64.zip",
