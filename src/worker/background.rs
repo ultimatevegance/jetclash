@@ -313,6 +313,7 @@ impl Worker {
             }
             _ => {}
         }
+        let applying = matches!(result, Ok(Output::Updated(..)));
         let result = result.and_then(|output| {
             match output {
                 Output::Adapter(instance, observed) => {
@@ -398,10 +399,13 @@ impl Worker {
         {
             self.emit(Event::RetryImport(ticket));
         }
-        if result.is_err()
+        if let Err(error) = &result
             && let Kind::Update(id, _) = kind
         {
-            self.emit(Event::RefreshFailed(id, now()));
+            self.emit(Event::RefreshFailed(
+                id,
+                RefreshFailure::new(error, applying),
+            ));
         }
         if !self.complete_batch_item(kind, result.is_ok()) && (!kind.recurring() || result.is_err())
         {

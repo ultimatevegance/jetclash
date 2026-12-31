@@ -834,7 +834,7 @@ impl Render for JetClash {
             .on_action(cx.listener(|app, _: &Reload, _, cx| {
                 if !app.modal() {
                     if app.page == Watch::Profiles {
-                        app.refresh_profiles(None, cx);
+                        app.refresh_visible(false, cx);
                     } else {
                         app.send(Command::Refresh, cx);
                     }

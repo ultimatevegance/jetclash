@@ -1,11 +1,13 @@
 mod manage;
 mod status;
 mod subscription;
+mod toolbar;
+pub(super) use toolbar::Panel;
 
 use super::dialog::{Form, Label};
 use super::*;
 use anyhow::ensure;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::{base::TestSupportExt, component::tooltip::Tooltip};
 use jetclash::{
     data::Profile,
     display::bytes,
@@ -20,21 +22,25 @@ fn flow() -> Div {
     row().when(i18n::rtl(), |s| s.flex_row_reverse())
 }
 
-fn local_metadata(kind: &str, updated: u64) -> String {
+fn local_metadata(kind: &str, updated: u64, time: u64) -> String {
     match subscription::date(updated) {
-        Some(modified) => format!("{kind}  ·  {} {modified}", t("Modified")),
+        Some(_) => format!(
+            "{kind}  ·  {} {}",
+            t("Modified"),
+            subscription::relative_time(updated, time)
+        ),
         None => kind.to_owned(),
     }
 }
 
 #[cfg(test)]
 mod metadata_tests {
-    use super::{local_metadata, t, timestamp};
+    use super::{local_metadata, subscription, timestamp};
 
     #[test]
     fn missing_or_invalid_modification_omits_label_and_separator() {
         for at in [0, i64::MAX as u64, u64::MAX] {
-            assert_eq!(local_metadata("Local", at), "Local");
+            assert_eq!(local_metadata("Local", at, 1_700_000_000), "Local");
         }
     }
 
@@ -42,12 +48,12 @@ mod metadata_tests {
     fn known_modification_uses_local_time() {
         for at in [1, 1_700_000_000] {
             assert_eq!(
-                local_metadata("Local", at),
-                format!(
-                    "Local  ·  {} {}",
-                    t("Modified"),
-                    timestamp(at, "%Y-%m-%d %H:%M")
-                )
+                subscription::date(at).unwrap(),
+                timestamp(at, "%Y-%m-%d %H:%M")
+            );
+            assert_eq!(
+                local_metadata("Local", at, at + 300),
+                "Local  ·  Modified 5 min ago"
             );
         }
     }
@@ -478,12 +484,6 @@ impl JetClash {
         let Ok(profile) = self.state.profile(id) else {
             return;
         };
-        let pos = self
-            .state
-            .profiles
-            .iter()
-            .position(|p| p.id == id)
-            .unwrap_or_default();
         match action {
             "refresh-direct" => self.refresh_profiles_with(Some(id), Command::UpdateDirect(id, self.state.clone()), cx),
             "refresh-system" => self.refresh_profiles_with(Some(id), Command::UpdateSystem(id, self.state.clone()), cx),
@@ -508,8 +508,12 @@ impl JetClash {
             "share" if profile.source.is_some() => self.open_share(id, w, cx),
             "website" => self.open_website(id, w, cx),
             "structured" => self.open_structured(id, w, cx),
-            "up" => self.send(Command::Move(id, pos.saturating_sub(1)), cx),
-            "down" => self.send(Command::Move(id, pos + 1), cx),
+            "up" | "down" => {
+                let (previous, next) = self.profile_neighbors(id,cx);
+                if let Some(target) = if action == "up" {previous} else {next} {
+                    self.send(Command::MoveOnto(self.state.clone(),id,target),cx);
+                }
+            }
             "validate" => self.send(Command::Validate(id), cx),
             "duplicate" => self.send(Command::Duplicate(id), cx),
             "preview" => self.send(Command::Preview(id), cx),
@@ -534,7 +538,8 @@ impl JetClash {
     ) -> Div {
         let id = profile.id;
         let active = self.state.active == id;
-        let selected = self.profile_menu == Some(id);
+        let selected = self.profile_menu == Some(Panel::Row(id));
+        let pinned = self.pinned(profile);
         let remote = profile.source.is_some();
         let busy = self.refresh_busy(id);
         let selection = cx
@@ -547,39 +552,61 @@ impl JetClash {
             (t("Local profile"), Icon::File)
         };
         let failed = self.refresh_failed.get(&id).copied();
-        let mut meta = if remote {
+        let time = jetclash::data::now();
+        let failure = failed.filter(|_| remote && !busy);
+        let mut meta = if let Some(failure) = failure {
+            subscription::failure_text(failure, time)
+        } else if remote {
             kind.to_owned()
         } else {
-            local_metadata(kind, profile.updated)
+            local_metadata(kind, profile.updated, time)
         };
-        if remote
-            && !busy
-            && let Some(at) = failed
+        if failure.is_none()
+            && let Some(note) = safe_label(&profile.description)
         {
-            meta = t("Refresh failed").to_owned();
-            if let Some(date) = subscription::date(at) {
-                meta.push_str(&format!("  ·  {date}"));
-            }
-        } else if let Some(note) = safe_label(&profile.description) {
             meta.push_str(&format!("  ·  {note}"));
         }
+        let exact = failure
+            .map(|f| f.at)
+            .or_else(|| (!remote).then_some(profile.updated))
+            .and_then(subscription::date);
+        let tooltip = exact
+            .map(|at| format!("{meta}  ·  {at}"))
+            .unwrap_or_else(|| meta.clone());
         let name = display_name(profile);
         let header = flow()
             .gap(px(8.))
-            .when(selection.is_none() && self.state.profiles.len() > 1, |s| {
+            .when(selection.is_none() && pinned, |s| {
                 s.child(
-                    center()
-                        .id(("profile-drag", index))
-                        .test_support()
-                        .size(px(28.))
-                        .flex_shrink_0()
-                        .cursor_grab()
-                        .child(icon(Icon::List, 16., p.muted))
-                        .on_drag(manage::Drag(id, self.state.clone()), move |_, _, _, cx| {
-                            cx.new(|_| manage::Preview(name.clone(), p))
-                        }),
+                    tool(
+                        ("unpin", index),
+                        t("Unpin active subscription"),
+                        Icon::Pin,
+                        p,
+                    )
+                    .size(px(28.))
+                    .on_click(cx.listener(|app, _, _, cx| app.toggle_pin(cx))),
                 )
             })
+            .when(
+                selection.is_none() && !pinned && self.state.profiles.len() > 1,
+                |s| {
+                    s.child(
+                        center()
+                            .id(("profile-drag", index))
+                            .opacity(0.)
+                            .group_hover("profile-card", |s| s.opacity(1.))
+                            .test_support()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .cursor_grab()
+                            .child(icon(Icon::List, 16., p.muted))
+                            .on_drag(manage::Drag(id, self.state.clone()), move |_, _, _, cx| {
+                                cx.new(|_| manage::Preview(name.clone(), p))
+                            }),
+                    )
+                },
+            )
             .when(selection.is_some() && !active, |s| {
                 s.child(
                     tool(
@@ -615,16 +642,12 @@ impl JetClash {
                             .when(active, |s| s.child(badge(t("profile::Active"), p.blue, p))),
                     )
                     .child(
-                        text(
-                            meta,
-                            12.,
-                            if remote && failed.is_some() && !busy {
-                                p.red
-                            } else {
-                                p.dim
-                            },
-                        )
-                        .truncate(),
+                        text(meta, 12., if failure.is_some() { p.red } else { p.dim })
+                            .truncate()
+                            .id(("profile-meta", index))
+                            .role(Role::Group)
+                            .aria_label(tooltip.clone())
+                            .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx)),
                     ),
             );
         let button = |key: Label, label: Label, glyph| {
@@ -643,8 +666,9 @@ impl JetClash {
             })
             .when(remote, |s| {
                 s.child(subscription::refresh(
-                    Some((index, id)),
-                    busy,
+                    self,
+                    index,
+                    id,
                     failed.is_some(),
                     p,
                     cx,
@@ -661,7 +685,7 @@ impl JetClash {
                 tool(("expand", index), t("More actions"), Icon::Dots, p)
                     .when(selected, |s| s.bg(p.tint))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.profile_menu = (!selected).then_some(id);
+                        app.profile_menu = (!selected).then_some(Panel::Row(id));
                         cx.notify();
                     })),
             );
@@ -682,17 +706,52 @@ impl JetClash {
                 s.border_color(p.blue.alpha(0.4))
             })
             .child(heading)
+            .when(failure.is_some(), |s| {
+                s.child(
+                    flow()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(icon(Icon::Info, 15., p.muted))
+                        .child(text(t("Previous profile kept."), 12., p.dim))
+                        .when(
+                            self.profile_menu == Some(Panel::Routes(id))
+                                && !self.refreshing_all()
+                                && selection.is_none(),
+                            |s| {
+                                s.child(spacer())
+                                    .child(subscription::routes(self, id, p, cx))
+                            },
+                        ),
+                )
+            })
             .when_some(profile.source.as_ref(), |s, source| {
-                s.child(subscription::details(profile, source, failed, width, p))
+                s.child(subscription::details(
+                    profile,
+                    source,
+                    failed.map(|f| f.at),
+                    width,
+                    p,
+                ))
             });
         div().w_full().pb(px(12.)).child(
             line.id(("profile-row", index))
-                .drag_over::<manage::Drag>(move |s, _, _, _| s.bg(p.tint).border_color(p.blue))
-                .on_drop(cx.listener(move |app, from: &manage::Drag, _, cx| {
-                    if id != from.0 && Arc::ptr_eq(&from.1, &app.state) && !app.modal() {
-                        app.send(Command::MoveOnto(from.1.clone(), from.0, id), cx);
-                    }
-                })),
+                .group("profile-card")
+                .when(!pinned, |line| {
+                    line.drag_over::<manage::Drag>(move |s, _, _, _| {
+                        s.bg(p.tint).border_color(p.blue)
+                    })
+                    .on_drop(cx.listener(
+                        move |app, from: &manage::Drag, _, cx| {
+                            if id != from.0
+                                && Arc::ptr_eq(&from.1, &app.state)
+                                && !app.modal()
+                                && app.state.profile(from.0).is_ok_and(|p| !app.pinned(p))
+                            {
+                                app.send(Command::MoveOnto(from.1.clone(), from.0, id), cx);
+                            }
+                        },
+                    ))
+                }),
         )
     }
     fn profile_actions(&self, id: Uuid, width: f32, p: Palette, cx: &Context<Self>) -> Div {
@@ -727,8 +786,8 @@ impl JetClash {
         let Ok(profile) = self.state.profile(id) else {
             return div();
         };
-        let first = self.state.profiles.first().is_some_and(|p| p.id == id);
-        let last = self.state.profiles.last().is_some_and(|p| p.id == id);
+        let (previous, next) = self.profile_neighbors(id, cx);
+        let only_profile = self.state.profiles.len() == 1;
         let can_refresh =
             profile.source.is_some() && !self.refresh_busy(id) && !self.refreshing_all();
         let has_script = !self.state.global.script.trim().is_empty()
@@ -770,9 +829,9 @@ impl JetClash {
                                     && !matches!(*key,"script-logs" if !has_script)
                                     && !matches!(*key,"website" if width >= 720. || website(profile).is_none())
                                     && !matches!(*key,"yaml"|"edit" if width >= 640.)
-                                    && !matches!(*key,"up" if first)
-                                    && !matches!(*key,"down" if last)
-                                    && !(*key == "delete" && first && last)
+                                    && !matches!(*key,"up" if previous.is_none())
+                                    && !matches!(*key,"down" if next.is_none())
+                                    && !(*key == "delete" && only_profile)
                             })
                             .map(|(key, label, glyph)| {
                                 let color = if key == "delete" { p.red } else { p.dim };
@@ -798,17 +857,7 @@ impl JetClash {
             )
     }
     pub(super) fn profiles_page(&self, p: Palette, width: f32, cx: &mut Context<Self>) -> Div {
-        let matcher = self.matcher(cx);
-        let list: Vec<_> = self
-            .state
-            .profiles
-            .iter()
-            .enumerate()
-            .filter_map(|(i, pr)| {
-                (matcher.matches(&pr.name) || matcher.matches(&pr.description)).then_some(i)
-            })
-            .collect();
-        let remote = self.state.profiles.iter().any(|p| p.source.is_some());
+        let list = self.visible_profiles(cx);
         if self.profiles_list.item_count() != list.len() {
             self.profiles_list.reset(list.len());
         }
@@ -818,56 +867,7 @@ impl JetClash {
             .min_h_0()
             .min_w_0()
             .gap(px(12.))
-            .child(batch.unwrap_or_else(|| {
-                flow()
-                    .flex_wrap()
-                    .gap(px(9.))
-                    .flex_shrink_0()
-                    .child(strong(
-                        format!("{}  {}", t("All profiles"), list.len()),
-                        14.,
-                        p.dim,
-                    ))
-                    .child(spacer())
-                    .when(
-                        list.iter()
-                            .any(|&i| self.state.profiles[i].id != self.state.active),
-                        |s| {
-                            let visible = list.clone();
-                            s.child(
-                                action(
-                                    "profile-manage",
-                                    t("multi::Select"),
-                                    Some(Icon::CheckCircle),
-                                    false,
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    move |app, _, _, cx| app.begin_selection(visible.clone(), cx),
-                                )),
-                            )
-                        },
-                    )
-                    .child(
-                        action(
-                            "edit-global",
-                            t("global::Enhancements"),
-                            Some(Icon::Brackets),
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|app, _, w, cx| app.enhancement(None, w, cx))),
-                    )
-                    .when(remote, |s| {
-                        s.child(subscription::refresh(
-                            None,
-                            self.refreshing_all(),
-                            false,
-                            p,
-                            cx,
-                        ))
-                    })
-            }));
+            .child(batch.unwrap_or_else(|| self.profiles_toolbar(&list, p, cx)));
         if list.is_empty() {
             return page.child(empty(
                 Icon::Search,
@@ -876,9 +876,12 @@ impl JetClash {
                 p,
             ));
         }
-        let shown = self
-            .profile_menu
-            .filter(|id| list.iter().any(|&i| self.state.profiles[i].id == *id));
+        let shown = match self.profile_menu {
+            Some(Panel::Row(id)) if list.iter().any(|&i| self.state.profiles[i].id == id) => {
+                Some(id)
+            }
+            _ => None,
+        };
         let state = self.state.clone();
         let view = cx.entity();
         page = page.child(

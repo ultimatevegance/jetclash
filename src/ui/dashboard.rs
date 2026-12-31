@@ -943,7 +943,7 @@ impl JetClash {
             None => t("Active profile").into(),
         };
         let id = profile.id;
-        let busy = self.updating.contains(&id);
+        let busy = self.refresh_busy(id) || self.refreshing_all();
         let failed = self.refresh_failed.contains_key(&id);
         let inner_radius = (p.radius.card - 8.).max(p.radius.row);
         let action = tile(
@@ -1024,9 +1024,16 @@ impl JetClash {
     // traffic window when its time range changes without a new observation.
     pub(super) fn refresh_clocks(&mut self, w: &Window, cx: &mut Context<Self>) {
         let shifted = self.advance_statistics();
+        let profile_tick = if self.page == Watch::Profiles {
+            let minute = jetclash::data::now() / 60;
+            std::mem::replace(&mut self.profiles_minute, minute) != minute
+        } else {
+            false
+        };
         if !self.suspended
             && w.is_visible()
-            && ((self.page == Watch::Traffic && shifted)
+            && (profile_tick
+                || (self.page == Watch::Traffic && shifted)
                 || (self.home.displayed_uptime.get().is_some()
                     && self.home.displayed_uptime.get() != uptime(&self.core, Instant::now())))
         {

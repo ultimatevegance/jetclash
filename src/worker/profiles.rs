@@ -10,12 +10,56 @@ enum Once {
     System,
 }
 
+/// Only carry a fixed message or an HTTP status into the persistent row.
+/// Provider errors can contain subscription URLs, credentials and YAML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshReason {
+    Message(&'static str),
+    Http(u16),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RefreshFailure {
+    pub at: u64,
+    pub reason: RefreshReason,
+}
+
+impl RefreshFailure {
+    pub(super) fn new(error: &anyhow::Error, applying: bool) -> Self {
+        use RefreshReason::{Http, Message};
+        use jetclash_subscription::TransferError;
+        let reason = match error.downcast_ref::<TransferError>() {
+            Some(TransferError::Timeout) => Message(msgid!("Timeout")),
+            Some(TransferError::Request) => Message(msgid!("HTTP request failed")),
+            Some(TransferError::Body) => Message(msgid!("Could not read subscription")),
+            Some(TransferError::Status(code)) => Http(*code),
+            None => match error.to_string().as_str() {
+                "Start Mihomo before updating" => Message(msgid!("Start Mihomo before updating")),
+                "Mihomo port changed" => Message(msgid!("Mihomo port changed")),
+                "Subscription changed during refresh" => {
+                    Message(msgid!("Subscription changed during refresh"))
+                }
+                "Cannot inspect system proxy"
+                | "A manual system proxy is required"
+                | "Required system proxy unavailable" => {
+                    Message(msgid!("Required system proxy unavailable"))
+                }
+                _ if applying => Message(msgid!("Could not apply subscription")),
+                _ => Message(msgid!("Refresh failed")),
+            },
+        };
+        Self { at: now(), reason }
+    }
+}
+
 // Retain one immutable snapshot and a cursor rather than enqueueing a closure
 // and a cloned profile for every subscription. The active profile runs last:
 // its hot reload can invalidate transfers using the previous proxy route.
 pub(super) struct Batch {
     ticket: u64,
     snapshot: Arc<State>,
+    targets: Option<HashSet<Uuid>>,
+    total: usize,
     cursor: usize,
     running: HashSet<Uuid>,
     failed: usize,
@@ -246,28 +290,10 @@ impl Worker {
             Update(Some(id)) => {
                 return self.update_profile(ticket, id, None);
             }
-            Update(None) => {
-                ensure!(
-                    self.batch.is_none()
-                        && !self
-                            .active
-                            .iter()
-                            .any(|(kind, _)| matches!(kind, Kind::Update(..))),
-                    msgid!("Subscription update in progress")
-                );
-                ensure!(
-                    self.state.profiles.iter().any(|p| p.source.is_some()),
-                    msgid!("No remote profiles")
-                );
-                self.batch = Some(Batch {
-                    ticket,
-                    snapshot: self.state.clone(),
-                    cursor: 0,
-                    running: HashSet::new(),
-                    failed: 0,
-                });
-                self.pump_batch();
-                return Ok(Dispatch::Deferred);
+            Update(None) => return self.begin_batch(ticket, None),
+            UpdateSelected(snapshot, targets) => {
+                self.require_current(&snapshot)?;
+                return self.begin_batch(ticket, Some(targets));
             }
             Enhance(scope, edits) => {
                 let mut next = (*self.state).clone();
@@ -466,6 +492,40 @@ impl Worker {
             self.done(batch.ticket, Err(anyhow!(msgid!("Batch cancelled"))));
         }
     }
+    fn begin_batch(&mut self, ticket: u64, targets: Option<HashSet<Uuid>>) -> Result<Dispatch> {
+        ensure!(
+            self.batch.is_none()
+                && !self
+                    .active
+                    .iter()
+                    .any(|(kind, _)| matches!(kind, Kind::Update(..))),
+            msgid!("Subscription update in progress")
+        );
+        let total = self
+            .state
+            .profiles
+            .iter()
+            .filter(|p| {
+                p.source.is_some() && targets.as_ref().is_none_or(|ids| ids.contains(&p.id))
+            })
+            .count();
+        ensure!(
+            targets.as_ref().is_none_or(|ids| ids.len() == total),
+            msgid!("Profiles changed, try again")
+        );
+        ensure!(total > 0, msgid!("No remote profiles"));
+        self.batch = Some(Batch {
+            ticket,
+            snapshot: self.state.clone(),
+            targets,
+            total,
+            cursor: 0,
+            running: HashSet::new(),
+            failed: 0,
+        });
+        self.pump_batch();
+        Ok(Dispatch::Deferred)
+    }
     pub(super) fn complete_batch_item(&mut self, kind: Kind, success: bool) -> bool {
         let Some(batch) = &mut self.batch else {
             return false;
@@ -503,21 +563,42 @@ impl Worker {
                 } else {
                     Err(anyhow!("{} profile updates failed", batch.failed))
                 };
+                self.emit(Event::RefreshSummary {
+                    ticket: batch.ticket,
+                    succeeded: batch.total - batch.failed,
+                    failed: batch.failed,
+                });
                 self.done(batch.ticket, result);
                 return;
             };
-            if item.source.is_none() {
+            if item.source.is_none()
+                || batch
+                    .targets
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&item.id))
+            {
                 continue;
             }
-            if self
+            if !self
                 .state
                 .profile(item.id)
                 .is_ok_and(|live| live.source == item.source && Arc::ptr_eq(&live.yaml, &item.yaml))
-                && self.update_profile(0, item.id, None).is_ok()
             {
-                batch.running.insert(item.id);
-            } else {
+                // Never tag a replacement source as the one that failed.
                 batch.failed += 1;
+                continue;
+            }
+            match self.update_profile(0, item.id, None) {
+                Ok(_) => {
+                    batch.running.insert(item.id);
+                }
+                Err(error) => {
+                    batch.failed += 1;
+                    self.emit(Event::RefreshFailed(
+                        item.id,
+                        RefreshFailure::new(&error, false),
+                    ));
+                }
             }
         }
         self.batch = Some(batch);
@@ -823,6 +904,73 @@ mod tests {
             assert!(self.worker.refresh_cancel.is_empty() && self.worker.batch.is_none());
             Ok(std::iter::from_fn(|| self.events.try_recv().ok()).collect())
         }
+    }
+
+    #[test]
+    fn refresh_errors_keep_only_actionable_non_sensitive_details() {
+        use jetclash_subscription::TransferError;
+        for (error, expected) in [
+            (TransferError::Timeout, RefreshReason::Message("Timeout")),
+            (TransferError::Status(403), RefreshReason::Http(403)),
+            (
+                TransferError::Body,
+                RefreshReason::Message("Could not read subscription"),
+            ),
+        ] {
+            let error =
+                anyhow::Error::new(error).context("https://example.invalid/private?key=secret");
+            assert_eq!(RefreshFailure::new(&error, false).reason, expected);
+        }
+        let err = anyhow!("provider content: private values");
+        assert_eq!(
+            RefreshFailure::new(&err, true).reason,
+            RefreshReason::Message("Could not apply subscription")
+        );
+        assert_eq!(
+            RefreshFailure::new(&err, false).reason,
+            RefreshReason::Message("Refresh failed")
+        );
+    }
+
+    #[test]
+    fn scoped_batch_excludes_hidden_profiles_and_rejects_stale_or_local_ids() -> Result<()> {
+        let mut q = Queue::new(true)?;
+        let local = q.worker.state.profiles[0].id;
+        let mut visible = q.worker.state.active().clone();
+        visible.id = Uuid::new_v4();
+        let id = visible.id;
+        visible.source.as_mut().unwrap().url.push_str("/other");
+        let stale = q.worker.state.clone();
+        Arc::make_mut(&mut q.worker.state).profiles.push(visible);
+        let snapshot = q.worker.state.clone();
+        for cmd in [
+            Command::UpdateSelected(stale, HashSet::from([q.id])),
+            Command::UpdateSelected(snapshot.clone(), HashSet::new()),
+            Command::UpdateSelected(snapshot.clone(), HashSet::from([id, local])),
+            Command::UpdateSelected(snapshot.clone(), HashSet::from([Uuid::new_v4()])),
+        ] {
+            assert!(q.worker.handle(3, cmd).is_err());
+        }
+        assert!(q.jobs.is_empty());
+        q.worker
+            .handle(4, Command::UpdateSelected(snapshot, HashSet::from([id])))?;
+        assert!(q.worker.updating(id) && !q.worker.updating(q.id));
+        q.worker.finish(
+            0,
+            0,
+            Kind::Update(id, false),
+            false,
+            Err(jetclash_subscription::TransferError::Status(503).into()),
+        );
+        assert!(q.worker.batch.is_none());
+        assert_eq!(q.jobs.len(), 1);
+        let events: Vec<_> = std::iter::from_fn(|| q.events.try_recv().ok()).collect();
+        assert!(matches!(&events[..], [
+            Event::Updating(a,true), Event::Updating(b,false),
+            Event::RefreshFailed(c, RefreshFailure{reason:RefreshReason::Http(503),..}),
+            Event::RefreshSummary{ticket:4,succeeded:0,failed:1}, Event::Done(4, Err(_))
+        ] if *a == id && *b == id && *c == id));
+        Ok(())
     }
 
     #[test]

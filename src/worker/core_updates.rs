@@ -732,8 +732,19 @@ mod tests {
                 Err(anyhow!("download failed")),
             );
             assert!(matches!(&events[..],[
-                Event::Updating(a,true),Event::Updating(b,false),Event::RefreshFailed(c,at),_
-            ] if *a==id && *b==id && *c==id && (before..=now()).contains(at)));
+                Event::Updating(a,true),Event::Updating(b,false),Event::RefreshFailed(c,failure),..
+            ] if *a==id && *b==id && *c==id && (before..=now()).contains(&failure.at)));
+            assert_eq!(events.len(), if batch { 5 } else { 4 });
+            if batch {
+                assert!(matches!(
+                    events[3],
+                    Event::RefreshSummary {
+                        ticket: 2,
+                        succeeded: 0,
+                        failed: 1
+                    }
+                ));
+            }
             if ticket == 0 {
                 assert!(matches!(events.last(), Some(Event::Error(_))));
             } else {

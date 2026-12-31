@@ -318,6 +318,9 @@ pub struct Preferences {
     pub glass: u8,
     pub window_blur: bool,
     pub compact: bool,
+    /// A presentation preference only. The stored profile order stays manual.
+    #[serde(skip_serializing_if = "pin_is_default")]
+    pub pin_active_subscription: bool,
     pub start_page: String,
     pub background: bool,
     pub silent: bool,
@@ -387,6 +390,30 @@ fn legacy_accent() -> String {
     "126AEB".into()
 }
 
+// Keep the default readable by older builds that reject unknown fields.
+fn pin_is_default(enabled: &bool) -> bool {
+    *enabled
+}
+
+#[test]
+fn active_pin_defaults_on_and_remembers_opt_out() {
+    let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+    assert!(prefs.pin_active_subscription);
+    assert!(
+        serde_json::to_value(&prefs)
+            .unwrap()
+            .get("pin_active_subscription")
+            .is_none()
+    );
+    prefs.pin_active_subscription = false;
+    let saved = serde_json::to_value(prefs).unwrap();
+    assert!(
+        !serde_json::from_value::<Preferences>(saved)
+            .unwrap()
+            .pin_active_subscription
+    );
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -400,6 +427,7 @@ impl Default for Preferences {
             glass: 28,
             window_blur: true,
             compact: false,
+            pin_active_subscription: true,
             start_page: "home".into(),
             background: true,
             silent: false,

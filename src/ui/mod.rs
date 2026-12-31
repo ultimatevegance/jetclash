@@ -64,6 +64,13 @@ pub struct Session {
     pub resuming_update: bool,
 }
 
+#[derive(Clone, Copy)]
+enum RefreshJob {
+    Single(Uuid),
+    Batch,
+    Finished { succeeded: usize, failed: usize },
+}
+
 pub struct JetClash {
     root: PathBuf,
     state: Arc<State>,
@@ -85,9 +92,10 @@ pub struct JetClash {
     revision: u64,
     testing: bool,
     updating: HashSet<Uuid>,
-    refresh_failed: HashMap<Uuid, u64>,
-    refresh_tickets: HashMap<u64, Option<Uuid>>,
+    refresh_failed: HashMap<Uuid, jetclash::worker::RefreshFailure>,
+    refresh_tickets: HashMap<u64, RefreshJob>,
     profiles_list: ListState,
+    profiles_minute: u64,
     probes: HashMap<u64, Probe>,
     backups: [Vec<Entry>; 2],
     webdav: bool,
@@ -119,7 +127,7 @@ pub struct JetClash {
     proxies: proxies::Proxies,
     inspect: inspect::Inspector,
     diagnostics: tests::Diagnostics,
-    profile_menu: Option<Uuid>,
+    profile_menu: Option<profiles::Panel>,
 }
 
 impl JetClash {
@@ -162,6 +170,10 @@ impl JetClash {
         .detach();
         cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                if app.page == Watch::Profiles {
+                    app.profile_menu = None;
+                    app.profiles_list.reset(0);
+                }
                 app.revision = app.revision.wrapping_add(1);
                 cx.notify();
             }
@@ -251,6 +263,7 @@ impl JetClash {
             updating: HashSet::new(),
             refresh_failed: HashMap::new(),
             refresh_tickets: HashMap::new(),
+            profiles_minute: 0,
             profiles_list: ListState::new(0, ListAlignment::Top, px(160.)),
             probes: HashMap::new(),
             backups: Default::default(),
@@ -439,7 +452,12 @@ impl JetClash {
         self.dispatch(cmd, cx);
     }
     fn refreshing_all(&self) -> bool {
-        self.refresh_tickets.values().any(Option::is_none)
+        self.refresh_tickets
+            .values()
+            .any(|job| !matches!(job, RefreshJob::Single(_)))
+    }
+    fn any_refresh_busy(&self) -> bool {
+        !self.updating.is_empty() || !self.refresh_tickets.is_empty()
     }
     fn refresh_profiles(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
         self.refresh_profiles_with(id, Command::Update(id), cx);
@@ -462,13 +480,12 @@ impl JetClash {
                         .is_ok_and(|profile| profile.source.is_some())
             }
             None => {
-                !self.updating.is_empty()
-                    || !self.refresh_tickets.is_empty()
-                    || !self.state.profiles.iter().any(|p| p.source.is_some())
+                self.any_refresh_busy() || !self.state.profiles.iter().any(|p| p.source.is_some())
             }
         };
         if !blocked && let Some(ticket) = self.dispatch(command, cx) {
-            self.refresh_tickets.insert(ticket, id);
+            self.refresh_tickets
+                .insert(ticket, id.map_or(RefreshJob::Batch, RefreshJob::Single));
         }
     }
     fn prefs(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Preferences)) {
@@ -592,6 +609,13 @@ impl JetClash {
             Event::UpdateTun(status) => self.update_tun_status(status, w, cx),
             Event::State(state) => {
                 let old = std::mem::replace(&mut self.state, state);
+                if old.preferences.pin_active_subscription
+                    != self.state.preferences.pin_active_subscription
+                    || (self.state.preferences.pin_active_subscription
+                        && old.active != self.state.active)
+                {
+                    self.profiles_list.reset(0);
+                }
                 self.inspect.library_state_changed(&self.state);
                 let profile_changed = old.active != self.state.active
                     || old.network.mode != self.state.network.mode
@@ -821,14 +845,26 @@ impl JetClash {
             Event::RetryImport(ticket) => self.offer_import_retry(ticket, cx),
             Event::Updating(id, busy) => {
                 if busy {
+                    if self.profile_menu == Some(profiles::Panel::Routes(id)) {
+                        self.profile_menu = None;
+                    }
                     self.updating.insert(id);
                     self.refresh_failed.remove(&id);
                 } else {
                     self.updating.remove(&id);
                 }
             }
-            Event::RefreshFailed(id, time) => {
-                self.refresh_failed.insert(id, time);
+            Event::RefreshFailed(id, failure) => {
+                self.refresh_failed.insert(id, failure);
+            }
+            Event::RefreshSummary {
+                ticket,
+                succeeded,
+                failed,
+            } => {
+                if let Some(job @ RefreshJob::Batch) = self.refresh_tickets.get_mut(&ticket) {
+                    *job = RefreshJob::Finished { succeeded, failed };
+                }
             }
             Event::Ip(_) | Event::Media(_) | Event::Sites(_) | Event::Ai(_) => {
                 self.diagnostics.stage(event);
@@ -910,9 +946,6 @@ impl JetClash {
                 }
                 self.finish_providers(ticket, &outcome, cx);
                 let refreshed = self.refresh_tickets.remove(&ticket);
-                if refreshed.is_some() && outcome.is_ok() {
-                    self.notify(t("Subscriptions refreshed").into(), false, cx);
-                }
                 let probe = self.probes.remove(&ticket);
                 if let Some(Probe::Via(path, test)) = &probe
                     && self.diagnostics.finish(
@@ -953,13 +986,22 @@ impl JetClash {
                         self.dialog_state_changed(w, cx);
                     }
                 }
-                match outcome {
+                match (refreshed, outcome) {
+                    (Some(RefreshJob::Finished { succeeded, failed }), _) => {
+                        let message = t("Updated {ok} · Failed {failed}")
+                            .replace("{ok}", &succeeded.to_string())
+                            .replace("{failed}", &failed.to_string());
+                        self.notify(message, failed != 0, cx);
+                    }
+                    (Some(_), Ok(())) => {
+                        self.notify(t("Subscriptions refreshed").into(), false, cx)
+                    }
                     // A faster selection replaced this queued request. Its
                     // successor owns the success or error shown to the user.
-                    Err(reason) if reason == jetclash::worker::PROFILE_SUPERSEDED => {}
-                    Err(reason) => self.notify(reason, true, cx),
-                    Ok(()) if submitted => self.close_dialog(w, cx),
-                    Ok(()) if !visible => return false,
+                    (_, Err(reason)) if reason == jetclash::worker::PROFILE_SUPERSEDED => {}
+                    (_, Err(reason)) => self.notify(reason, true, cx),
+                    (_, Ok(())) if submitted => self.close_dialog(w, cx),
+                    (_, Ok(())) if !visible => return false,
                     _ => {}
                 }
             }

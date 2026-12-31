@@ -18,6 +18,7 @@ pub use activation::SUPERSEDED as PROFILE_SUPERSEDED;
 pub use app_update::{UpdateLease, UpdateSession};
 pub use core_updates::{CoreProgress, CoreTarget, InstallPhase};
 pub use impact::{RuleChange, RuleImpact};
+pub use profiles::{RefreshFailure, RefreshReason};
 
 use crate::{
     controller::{Connections, Group, Provider, RuleTable},
@@ -214,6 +215,8 @@ pub enum Command {
     Duplicate(Uuid),
     Move(Uuid, usize),
     Update(Option<Uuid>),
+    /// A filtered or retry-only batch must still refer to the displayed sources.
+    UpdateSelected(Arc<State>, HashSet<Uuid>),
     UpdateDirect(Uuid, Arc<State>),
     UpdateMihomo(Uuid, Arc<State>, u16),
     UpdateSystem(Uuid, Arc<State>),
@@ -274,8 +277,13 @@ pub enum Event {
     Testing(bool),
     Updating(Uuid, bool),
     RetryImport(u64),
-    /// Terminal failure for a still-current subscription, in Unix seconds.
-    RefreshFailed(Uuid, u64),
+    /// Failure time and a safe reason for a still-current subscription.
+    RefreshFailed(Uuid, RefreshFailure),
+    RefreshSummary {
+        ticket: u64,
+        succeeded: usize,
+        failed: usize,
+    },
     Ip(IpInfo),
     Ai(Vec<ai::Finding>),
     Media(Vec<Check>),

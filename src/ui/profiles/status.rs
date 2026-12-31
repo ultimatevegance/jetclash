@@ -19,9 +19,11 @@ impl Quota {
 // Keep the text truthful around the two boundaries even for very large counters.
 pub(super) fn percent(used: u64, total: u64) -> String {
     let total = u128::from(total);
-    let tenths = u128::from(used) * 1000 / total;
+    let scaled = u128::from(used) * 1000;
+    let tenths = (scaled + total / 2) / total;
     match tenths {
-        0 if used > 0 => "<0.1%".into(),
+        _ if used > 0 && scaled < total => "<0.1%".into(),
+        1000 if u128::from(used) < total => "99.9%".into(),
         1000 if u128::from(used) > total => ">100%".into(),
         n if n % 10 == 0 => format!("{}%", n / 10),
         n => format!("{}.{}%", n / 10, n % 10),
@@ -68,6 +70,8 @@ mod tests {
     fn percent_does_not_round_away_overages_or_tiny_usage() {
         assert_eq!(percent(0, 5), "0%");
         assert_eq!(percent(1, u64::MAX), "<0.1%");
+        assert_eq!(percent(9, 10000), "<0.1%");
+        assert_eq!(percent(704 * (1u64 << 30) / 10, 200 << 30), "35.2%");
         assert_eq!(percent(1, 8), "12.5%");
         assert_eq!(percent(u64::MAX - 1, u64::MAX), "99.9%");
         assert_eq!(percent(4, 4), "100%");

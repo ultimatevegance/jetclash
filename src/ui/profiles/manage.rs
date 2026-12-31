@@ -101,7 +101,7 @@ impl JetClash {
             || self
                 .refresh_tickets
                 .values()
-                .any(|target| *target == Some(id))
+                .any(|job| matches!(job, RefreshJob::Single(target) if *target == id))
     }
 
     pub(super) fn begin_selection(&mut self, visible: Vec<usize>, cx: &mut Context<Self>) {

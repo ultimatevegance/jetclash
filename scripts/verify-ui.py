@@ -11,6 +11,7 @@ exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
 starting the core or any test servers. It never clicks Install or a release URL.
 --tray-icon-only checks built-in tray icons, colors, previews and persistence offline.
+--profiles-only checks pinned order, partial failure, retry and filtered refresh on loopback.
 --diagnostics-only exercises offline IP and media fixtures and six local sites.
 --ai-only checks both AI services with fixed addresses and no provider traffic.
 """
@@ -1828,6 +1829,109 @@ def app_update_only(language, output):
     print("Offline app update and public IP visibility passed.")
 
 
+def profiles_only(language, output):
+    class Feeds(Profiles):
+        def do_GET(self):
+            self.server.requests.append(self.path)
+            if self.path == "/studio" and self.server.unavailable:
+                self.send_error(503)
+                return
+            self.server.ready.wait(6)
+            self.path = "/profile"
+            super().do_GET()
+
+    def position(app, index):
+        return app.element(f"expand-{index}")["bounds"]["y"]
+
+    with (tempfile.TemporaryDirectory(dir=output) as temp,
+          FixtureServer((LOCAL, 0), Feeds) as server):
+        home = Path(temp)
+        server.count, server.paths, server.requests = 0, [], []
+        server.profile = (ROOT / "assets/local.yaml").read_bytes()
+        server.fail, server.unavailable = False, True
+        server.ready = threading.Event()
+        server.ready.set()
+        now = int(time.time())
+        profiles = []
+        for name in ("Local", "Studio", "Travel"):
+            source = None if not profiles else dict(
+                url=f"http://{LOCAL}:{server.server_port}/{name.lower()}", interval=0, timeout_secs=10,
+                refreshed=now - 300, usage=dict(upload=0, download=704 * 2**30 // 10,
+                                                total=200 * 2**30, expire=now + 2 * 86400))
+            profiles.append(dict(id=str(uuid.uuid4()), name=name, updated=now - 7200,
+                                 yaml=server.profile.decode(), source=source))
+        seed = dict(format=1, profiles=profiles, active=profiles[1]["id"],
+                    network=dict(allow_lan=False, tun=False, dns_enabled=False),
+                    preferences=dict(start_core=False, auto_restart=False, hotkeys_enabled=False,
+                                     check_app_on_launch=False, auto_check_update=False,
+                                     home_ip=False, home_sites=False, test_sites=[]))
+        state = home / "state.json"
+        state.write_text(json.dumps(seed))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with Driver(home, language, output) as app:
+                app.click("profiles")
+                app.wait_visible("unpin-1")
+                assert position(app, 1) < position(app, 0) < position(app, 2)
+                app.click("profile-tools")
+                app.element("edit-global")
+                app.shot("profiles-pinned")
+                app.click("profile-tools")
+                app.click("update-all")
+                app.wait_visible("retry-failed")
+                assert app.element("driver-notice")["label"].count("1") == 2
+                assert server.requests == ["/travel", "/studio"]
+                saved = json.loads(state.read_text())["profiles"][1]
+                assert saved["source"]["usage"] == profiles[1]["source"]["usage"]
+                app.dismiss()
+                app.click("retry-via-1")
+                app.element("refresh-direct")
+                app.shot("profiles-retry")
+                app.click("retry-via-1")
+                server.unavailable = False
+                app.click("retry-failed")
+                app.wait_visible("update-all")
+                app.element("retry-via-1", False)
+                app.element("retry-failed", False)
+                assert server.requests == ["/travel", "/studio", "/studio"]
+                app.dismiss()
+                app.run("key cmd-f" if sys.platform == "darwin" else "key ctrl-f")
+                app.run("type Travel")
+                app.run("wait 200")
+                app.element("expand-1", False)
+                app.element("expand-2")
+                server.ready.clear()
+                app.run("key cmd-r" if sys.platform == "darwin" else "key ctrl-r")
+                app.wait_visible("profiles-busy")
+                app.element("update-all", False)
+                server.ready.set()
+                app.wait_visible("update-all")
+                assert server.requests == ["/travel", "/studio", "/studio", "/travel"]
+                app.dismiss()
+                app.click("clear-query")
+                app.click("activate-2")
+                app.wait_visible("unpin-2")
+                assert position(app, 2) < position(app, 0) < position(app, 1)
+                app.click("unpin-2")
+                app.run("wait 320")
+                assert position(app, 0) < position(app, 1) < position(app, 2)
+                app.element("unpin-2", False)
+                # The handle appears only when the pointer is on this card.
+                bounds = app.element("expand-2")["bounds"]
+                app.run(f"move {bounds['x'] + 5} {bounds['y'] + 5}")
+                app.wait_visible("profile-drag-2")
+            with Driver(home, language, output) as app:
+                app.click("profiles")
+                app.wait_visible("expand-2")
+                assert position(app, 0) < position(app, 1) < position(app, 2)
+                assert not app.preferences()["pin_active_subscription"]
+                stored = json.loads(state.read_text())["profiles"]
+                assert [p["id"] for p in stored] == [p["id"] for p in profiles]
+        finally:
+            server.ready.set()
+            server.shutdown()
+
+
 def tray_icon_only(language, output):
     styles = ("fly_cat", "purple_jet", "paper_plane", "paw")
     colors = ("mono", "colored", "status")
@@ -2100,6 +2204,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--tray-icon-only", action="store_true",
                        help="Only test offline tray icon choices, previews and persistence")
+    modes.add_argument("--profiles-only", action="store_true",
+                       help="Only test profile ordering and loopback subscription refresh")
     modes.add_argument("--app-update-only", action="store_true",
                         help="Only exercise offline app updates and IP visibility across two launches")
     modes.add_argument("--traffic-only", action="store_true",
@@ -2131,6 +2237,10 @@ def main():
         app_update_only(args.lang, output)
         return
     output.mkdir(parents=True, exist_ok=True)
+    if args.profiles_only:
+        profiles_only(args.lang, output)
+        finish_screenshots(output)
+        return
     if args.tray_icon_only:
         tray_icon_only(args.lang, output)
         return
