@@ -94,7 +94,7 @@ impl Status {
     // Work in 18 pt menu-bar coordinates. Use signed distances to keep the
     // edges antialiased over one physical pixel at each platform's resolution.
     pub(super) fn render(self, base: &[u8], edge: u32, ink: Ink) -> Vec<u8> {
-        let mut rgba = self.paint(base, edge, ink);
+        let mut rgba = self.paint(base, edge, ink, cfg!(target_os = "macos"));
         // AppKit supplies foreground contrast for templates. Other desktops
         // have no template API, so outline black artwork for dark taskbars.
         if ink == Ink::Mono && !cfg!(target_os = "macos") {
@@ -103,18 +103,17 @@ impl Status {
         rgba
     }
 
-    fn paint(self, base: &[u8], edge: u32, ink: Ink) -> Vec<u8> {
+    fn paint(self, base: &[u8], edge: u32, ink: Ink, appkit: bool) -> Vec<u8> {
         let mut rgba = base.to_vec();
         let mono = ink == Ink::Mono;
-        let adaptive = cfg!(target_os = "macos") && matches!(ink, Ink::Status(_));
-        let silhouette = matches!(ink, Ink::Mono | Ink::Tinted) || adaptive;
+        let silhouette = ink != Ink::Original;
         if matches!(ink, Ink::Mono | Ink::Status(_)) {
             for pixel in rgba.as_chunks_mut::<4>().0 {
                 pixel[..3].fill(0);
             }
             // AppKit tints the glyph separately from the colored marks.
             // Other hosts can put a dark taskbar underneath a light app.
-            if !mono && !adaptive {
+            if !mono && !appkit {
                 outline(&mut rgba, edge as usize);
             }
         } else if ink == Ink::Tinted && self.routing != Routing::Stopped {
@@ -171,8 +170,8 @@ impl Status {
             } else {
                 coverage(outer)
             };
-            // On macOS silhouettes, carve clean negative space between the
-            // artwork and the badge. Full-color artwork gets a navy keyline.
+            // Keep the gap and the center of a hollow dot transparent on
+            // every silhouette. Only full-color artwork needs a navy keyline.
             let original = pixel[3] as f32 / 255. * (1. - surround);
             let alpha = original + if silhouette { fill } else { surround };
             if !mono && alpha > 0. {
@@ -282,6 +281,13 @@ mod tests {
 
     #[test]
     fn every_preset_uses_the_same_center_dot_and_survives_16px_scaling() {
+        // Exercise the template, outlined and inverted paths on every host.
+        for dark_taskbar in [None, Some(false), Some(true)] {
+            check_presets(dark_taskbar);
+        }
+    }
+
+    fn check_presets(dark_taskbar: Option<bool>) {
         for style in TrayStyle::ALL {
             for edge in [32, 36, 48] {
                 let base = super::super::pixels(style.template_png(), edge).unwrap();
@@ -290,11 +296,13 @@ mod tests {
                 let mut seen = std::collections::HashSet::new();
                 for mode in ["rule", "global", "direct"] {
                     let draw = |routing| {
-                        Status {
+                        let ink = Ink::Status(style);
+                        let pixels = Status {
                             mode: ProxyMode::parse(mode),
                             routing,
                         }
-                        .render(&base, edge, Ink::Status(style))
+                        .paint(&base, edge, ink, dark_taskbar.is_none());
+                        on_taskbar(pixels, ink, dark_taskbar.unwrap_or(false))
                     };
                     assert_eq!(draw(Routing::System), draw(Routing::Tun));
                     assert_eq!(draw(Routing::System), draw(Routing::Both));
@@ -304,6 +312,9 @@ mod tests {
                         let filled = alpha == 255
                             && u32::from_be_bytes([0, r, g, b]) == tray_mode_color(mode);
                         assert_eq!(filled, route == Routing::System, "{style:?} {edge} {mode}");
+                        if route == Routing::Local {
+                            assert_eq!(alpha, 0, "{style:?} {edge} {mode} {dark_taskbar:?}");
+                        }
                         let small = image::imageops::resize(
                             &icon,
                             16,
@@ -314,7 +325,10 @@ mod tests {
                             .pixels()
                             .map(|p| (p[3] > 127, p[0] > 125, p[1] > 128, p[2] > 180))
                             .collect();
-                        assert!(seen.insert(mask), "{style:?} {edge} {mode} {route:?}");
+                        assert!(
+                            seen.insert(mask),
+                            "{style:?} {edge} {mode} {route:?} {dark_taskbar:?}"
+                        );
                     }
                 }
             }
