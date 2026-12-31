@@ -15,7 +15,7 @@ System proxy and authorized TUN|Toggle desktop system proxy without repeated pro
 Check a route before switching|Preview latency in the menu bar and check your exit IP, sites and AI services. JetClash saves the latest results locally and shows them until a new test finishes.
 Port forwarding, backups and themes|Pin local TCP/UDP forwards to specific nodes, create secret-free local or WebDAV backups and choose from 13 languages and 9 themes.
 What changes when a rule list updates?|Before updating a GitHub rule list, see which active destinations enter or leave the list. Earlier rules can still take priority.|Open a new connection after applying the update. Compare the matched rule and every proxy hop, undo the change or share just the counts.|Rule library guide
-Downloads|The macOS app requires an Apple Silicon Mac (M-series chip). Windows and Linux require an x86-64-v2 CPU.|The macOS app is ad-hoc signed and has not been notarized by Apple.
+Downloads|Intel Macs and the Windows and Linux builds require an x86-64-v2 CPU.|The macOS app is ad-hoc signed and has not been notarized by Apple.
 Requires the Visual C++ v14 runtime (x64)|Requires glibc 2.38 or later
 How do I get started?|Import a trusted profile or subscription, start the core if needed, then select a proxy. Copy the address at the bottom of Overview into your app’s HTTP or SOCKS5 proxy settings, or enable the system proxy for supported apps. On Linux, system proxy integration supports GNOME (D-Bus session, dconf and system Python with GIO) and KDE Plasma (D-Bus session and kreadconfig/kwriteconfig).
 Are subscriptions included?|JetClash manages your own profiles. It supplies neither subscriptions nor proxy servers.
@@ -40,7 +40,7 @@ macOS · Windows · Linux|13 种语言 · 9 套主题 · 开源|为日常速度�
 切换前先看线路表现|展开菜单栏里的代理组就能预览延迟。在网络检测中查看出口 IP、站点延迟和 AI 服务响应。最近结果保存在本机，重测完成后再更新。
 端口转发、备份与多主题|支持固定节点的本地 TCP/UDP 端口转发、自动剔除密钥的本地与 WebDAV 备份，以及 13 种语言和 9 套精选配色。
 更新规则列表会有哪些变化？|更新 GitHub 上的规则列表前，先看看当前连接的哪些目标地址会被加入或移出列表。排在前面的规则仍可能优先生效。|应用更新后，新建一条连接。对比命中的规则和途经的每个节点，也可以撤销更改，或只分享变更数量。|规则库指南
-下载客户端|macOS 版仅支持搭载 Apple Silicon（M 系列芯片）的 Mac。Windows 和 Linux 版需要支持 x86-64-v2 的处理器。|macOS 应用仅使用临时签名（ad-hoc），未经 Apple 公证。
+下载客户端|Intel Mac、Windows 和 Linux 版本需要支持 x86-64-v2 的处理器。|macOS 应用仅使用临时签名（ad-hoc），未经 Apple 公证。
 需要 Visual C++ v14 运行库（x64）|需要 glibc 2.38 或更高版本
 如何开始使用？|导入可信的配置文件或订阅。如果内核尚未运行，先启动内核，再选择节点。复制“概览”底部的地址，在应用中设置 HTTP 或 SOCKS5 代理。如果应用遵循系统代理设置，也可以开启系统代理。Linux 上的系统代理支持 GNOME（D-Bus 会话总线、dconf 和支持 GIO 的系统 Python）与 KDE Plasma（D-Bus 会话总线及 kreadconfig/kwriteconfig）。
 包含订阅吗？|JetClash 管理你自己的配置，不提供订阅或代理节点。
@@ -65,7 +65,7 @@ macOS · Windows · Linux|13 種語言 · 9 套主題 · 開放原始碼|為日�
 切換前先看連線狀況|展開選單列的代理群組即可預覽延遲。網路診斷可查看出口 IP、網站延遲和 AI 服務回應。上次結果會保留在本機，直到重測完成。
 連接埠轉發、備份與主題|支援綁定節點的本機 TCP/UDP 轉發、不含金鑰的本機與 WebDAV 備份，以及 13 種語言與 9 套主題。
 更新規則清單會有哪些變化？|更新 GitHub 上的規則清單前，先看看目前連線的哪些目的位址會加入或移出清單。排在前面的規則仍可能優先套用。|套用更新後，建立新連線。比對符合的規則和途經的每個節點，也可以復原變更，或只分享變更筆數。|規則庫指南
-下載用戶端|macOS 版僅支援配備 Apple Silicon（M 系列晶片）的 Mac。Windows 和 Linux 版需要支援 x86-64-v2 的處理器。|macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。
+下載用戶端|Intel Mac、Windows 和 Linux 版本需要支援 x86-64-v2 的處理器。|macOS 應用程式僅使用臨時簽章（ad-hoc），未經 Apple 公證。
 需要 Visual C++ v14 執行階段（x64）|需要 glibc 2.38 或更新版本
 如何開始使用？|匯入可信任的設定檔或訂閱。若核心尚未執行，先啟動核心，再選擇節點。複製「概覽」底部的位址，在應用程式中設定 HTTP 或 SOCKS5 代理。若應用程式支援，也可以開啟系統代理。Linux 的系統代理支援 GNOME（D-Bus 工作階段匯流排、dconf 和支援 GIO 的系統 Python）與 KDE Plasma（D-Bus 工作階段匯流排及 kreadconfig/kwriteconfig）。
 包含訂閱嗎？|JetClash 管理你自己的設定檔，不提供訂閱或代理節點。
@@ -90,7 +90,7 @@ Rust と GPUI のネイティブ性能|GPU で直接描画するため起動が�
 切り替える前に接続を確認|メニューバーで遅延を確認し、出口 IP、サイト、AI サービスをテストできます。前回の結果は端末に保存され、再テストが完了するまで表示されます。
 ポート転送・バックアップ・テーマ|ノード指定のローカル TCP/UDP 転送、シークレット除外のローカル／WebDAV バックアップ、13 言語・9 テーマに対応。
 ルールリストを更新すると何が変わりますか？|GitHub のルールリストを更新する前に、現在の接続先のうち、リストに追加されるものと除外されるものを確認できます。上位のルールが優先される場合もあります。|更新を適用したら、新しい接続を開始します。適用されたルールと経由した各プロキシを比較し、変更を元に戻したり、件数だけを共有したりできます。|ルールライブラリガイド
-ダウンロード|macOS 版には Apple Silicon（M シリーズ）搭載の Mac が必要です。Windows 版と Linux 版には x86-64-v2 対応の CPU が必要です。|macOS アプリはアドホック署名のみで、Apple の公証を受けていません。
+ダウンロード|Intel Mac、Windows、Linux 版には x86-64-v2 対応の CPU が必要です。|macOS アプリはアドホック署名のみで、Apple の公証を受けていません。
 Visual C++ v14 ランタイム（x64）が必要です|glibc 2.38 以降が必要です
 最初に何をすればいいですか？|信頼できるプロファイルまたはサブスクリプションを取り込み、必要に応じてコアを起動してからプロキシを選びます。「概要」下部のアドレスをアプリの HTTP または SOCKS5 プロキシに設定します。対応アプリではシステムプロキシも使えます。Linux でのシステムプロキシ連携は GNOME（D-Bus セッション、dconf、GIO 対応のシステム Python）および KDE Plasma（D-Bus セッションと kreadconfig/kwriteconfig）に対応しています。
 サブスクリプションは付属しますか？|JetClash はご自身の設定を管理するためのアプリです。サブスクリプションやプロキシサーバーは提供していません。
@@ -115,7 +115,7 @@ macOS · Windows · Linux|13개 언어 · 9개 테마 · 오픈 소스|일상의
 전환 전에 경로 확인|메뉴 막대에서 지연 시간을 확인하고 출구 IP, 사이트, AI 서비스를 검사하세요. 최근 결과는 기기에 저장되며 재검사가 끝나면 갱신됩니다.
 포트 포워딩, 백업 및 테마|특정 노드에 고정하는 로컬 TCP/UDP 포워딩, 비밀키를 제외한 로컬·WebDAV 백업, 13개 언어와 9개 테마를 제공합니다.
 규칙 목록을 업데이트하면 무엇이 바뀌나요?|GitHub의 규칙 목록을 업데이트하기 전에 현재 연결된 대상 중 어떤 대상이 목록에 추가되거나 목록에서 빠지는지 확인하세요. 앞에 있는 규칙이 여전히 우선할 수 있습니다.|업데이트를 적용한 후 새로 연결하세요. 적용된 규칙과 경유한 각 프록시를 비교하고, 변경을 취소하거나 건수만 공유할 수 있습니다.|규칙 라이브러리 가이드
-다운로드|macOS 버전은 Apple Silicon(M 시리즈) 탑재 Mac에서만 실행됩니다. Windows 및 Linux 버전에는 x86-64-v2를 지원하는 CPU가 필요합니다.|macOS 앱은 임시 서명(ad-hoc)만 적용되었으며 Apple의 공증을 받지 않았습니다.
+다운로드|Intel Mac, Windows 및 Linux 버전에는 x86-64-v2를 지원하는 CPU가 필요합니다.|macOS 앱은 임시 서명(ad-hoc)만 적용되었으며 Apple의 공증을 받지 않았습니다.
 Visual C++ v14 런타임(x64) 필요|glibc 2.38 이상 필요
 어떻게 시작하나요?|신뢰할 수 있는 프로필이나 구독을 가져오고 필요하면 코어를 시작한 다음 프록시를 선택하세요. 개요 하단 주소를 앱의 HTTP 또는 SOCKS5 프록시 설정에 복사하거나 지원되는 앱에서 시스템 프록시를 켜세요. Linux에서 시스템 프록시는 GNOME(D-Bus 세션, dconf 및 GIO 지원 시스템 Python)과 KDE Plasma(D-Bus 세션 및 kreadconfig/kwriteconfig)를 지원합니다.
 구독이 포함되나요?|JetClash는 사용자의 설정을 관리합니다. 구독이나 프록시 서버는 제공하지 않습니다.
@@ -140,7 +140,7 @@ Systemproxy und autorisiertes TUN|Schalte den Systemproxy ohne wiederholte Abfra
 Vor dem Wechsel die Route prüfen|Sieh die Latenz in der Menüleiste und teste Ausgangs-IP, Websites und KI-Dienste. Die letzten Ergebnisse bleiben lokal gespeichert und sichtbar, bis der nächste Test fertig ist.
 Portweiterleitung, Backups und Designs|Hefte lokale TCP/UDP-Weiterleitungen an feste Knoten, erstelle geheimnisfreie lokale oder WebDAV-Backups und wähle aus 13 Sprachen und 9 Designs.
 Was ändert sich beim Aktualisieren einer Regelliste?|Prüfe vor dem Update einer Regelliste auf GitHub, welche Ziele aktiver Verbindungen zur Liste hinzukommen oder wegfallen. Weiter oben stehende Regeln können weiterhin Vorrang haben.|Öffne nach dem Update eine neue Verbindung. Vergleiche die angewandte Regel und alle Proxys auf der Route, mache die Änderung rückgängig oder teile nur die Zahlen.|Leitfaden zur Regelbibliothek
-Downloads|Die macOS-Version erfordert einen Mac mit Apple Silicon (M-Serie). Die Versionen für Windows und Linux benötigen eine CPU mit x86-64-v2-Unterstützung.|Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert.
+Downloads|Die Versionen für Intel-Macs, Windows und Linux erfordern eine CPU mit x86-64-v2.|Die macOS-App hat eine Ad-hoc-Signatur und wurde von Apple nicht notarisiert.
 Erfordert die Visual C++ v14-Laufzeit (x64)|Erfordert glibc 2.38 oder neuer
 Wie fange ich an?|Importiere ein vertrauenswürdiges Profil oder Abo, starte bei Bedarf den Kern und wähle einen Proxy. Kopiere die Adresse unten in der Übersicht in die HTTP- oder SOCKS5-Proxy-Einstellungen deiner App. Unterstützt sie den Systemproxy, kannst du auch diesen aktivieren. Unter Linux werden GNOME (D-Bus-Sitzung, dconf und System-Python mit GIO) sowie KDE Plasma (D-Bus-Sitzung und kreadconfig/kwriteconfig) unterstützt.
 Ist ein Abo enthalten?|JetClash verwaltet deine eigenen Profile. Abos und Proxyserver musst du selbst mitbringen.
@@ -165,7 +165,7 @@ Proxy del sistema y TUN autorizado|Activa el proxy del sistema sin avisos repeti
 Comprueba la ruta antes de cambiar|Consulta la latencia en la barra de menús y prueba la IP de salida, los sitios y los servicios de IA. Los últimos resultados se guardan en el dispositivo hasta que termina la nueva prueba.
 Reenvío de puertos, copias y temas|Fija reenvíos locales TCP/UDP a nodos concretos, guarda copias locales o WebDAV sin secretos y elige entre 13 idiomas y 9 temas.
 ¿Qué cambia al actualizar una lista de reglas?|Antes de actualizar una lista de reglas de GitHub, consulta qué destinos de las conexiones activas entran o salen de la lista. Las reglas anteriores pueden seguir teniendo prioridad.|Abre una conexión nueva tras aplicar la actualización. Compara la regla aplicada y cada proxy de la ruta, deshaz el cambio o comparte solo las cifras.|Guía de la biblioteca de reglas
-Descargas|La versión para macOS requiere un Mac con Apple Silicon (serie M). Las versiones para Windows y Linux requieren un procesador compatible con x86-64-v2.|La aplicación para macOS tiene una firma ad hoc y no ha sido notarizada por Apple.
+Descargas|Las versiones para Mac con Intel, Windows y Linux requieren un procesador compatible con x86-64-v2.|La aplicación para macOS tiene una firma ad hoc y no ha sido notarizada por Apple.
 Requiere el entorno de ejecución de Visual C++ v14 (x64)|Requiere glibc 2.38 o posterior
 ¿Cómo empiezo?|Importa un perfil o una suscripción de confianza, inicia el núcleo si es necesario y elige un proxy. Copia la dirección que aparece al pie de Resumen en los ajustes del proxy HTTP o SOCKS5 de tu aplicación, o activa el proxy del sistema si la aplicación lo admite. En Linux, esta integración admite GNOME (sesión de D-Bus, dconf y Python del sistema con GIO) y KDE Plasma (sesión de D-Bus y kreadconfig/kwriteconfig).
 ¿Incluye suscripciones?|JetClash gestiona tus propios perfiles. No ofrece suscripciones ni servidores proxy.
@@ -190,7 +190,7 @@ macOS · Windows · Linux|13 языков · 9 тем · Открытый код
 Проверка маршрута до переключения|Смотрите задержку в строке меню и проверяйте выходной IP, сайты и сервисы ИИ. Последние результаты хранятся на устройстве и видны до завершения новой проверки.
 Проброс портов, резервные копии и темы|Локальный проброс TCP/UDP на выбранный узел, локальные и WebDAV-копии без контроллерного ключа, 13 языков и 9 тем оформления.
 Что изменится при обновлении списка правил?|Перед обновлением списка правил с GitHub проверьте, какие адреса назначения активных соединений добавятся в список или исчезнут из него. Правила выше по списку по-прежнему могут иметь приоритет.|После обновления откройте новое соединение. Сравните сработавшее правило и все прокси на маршруте, отмените изменение или поделитесь только числом добавленных и удалённых адресов.|Руководство по библиотеке правил
-Загрузки|Для версии под macOS нужен Mac с чипом Apple Silicon серии M. Для версий под Windows и Linux нужен процессор с поддержкой x86-64-v2.|У приложения для macOS подпись ad hoc. Оно не проходило нотариальную проверку Apple.
+Загрузки|Версиям для Mac с Intel, Windows и Linux нужен процессор с поддержкой x86-64-v2.|У приложения для macOS подпись ad hoc. Оно не проходило нотариальную проверку Apple.
 Нужна среда выполнения Visual C++ v14 (x64)|Нужна glibc 2.38 или новее
 С чего начать?|Импортируйте профиль или подписку из надёжного источника, при необходимости запустите ядро и выберите прокси. Скопируйте адрес внизу раздела «Обзор» в настройки HTTP- или SOCKS5-прокси приложения. Если приложение поддерживает системный прокси, можно включить его. В Linux поддерживаются GNOME (сеанс D-Bus, dconf и системный Python с GIO) и KDE Plasma (сеанс D-Bus и kreadconfig/kwriteconfig).
 Подписки входят в комплект?|JetClash управляет вашими профилями и не предоставляет подписки или прокси-серверы.
@@ -215,7 +215,7 @@ Proksi sistem dan TUN resmi|Aktifkan proksi sistem tanpa permintaan berulang, at
 Periksa rute sebelum beralih|Lihat latensi di bilah menu dan uji IP keluar, situs, serta layanan AI. Hasil terakhir disimpan di perangkat dan tetap terlihat sampai pengujian baru selesai.
 Penerusan port, cadangan, dan tema|Tautkan penerusan TCP/UDP lokal ke simpul tertentu, buat cadangan lokal atau WebDAV tanpa rahasia, serta pilih dari 13 bahasa dan 9 tema.
 Apa yang berubah saat daftar aturan diperbarui?|Sebelum memperbarui daftar aturan dari GitHub, lihat tujuan koneksi aktif yang akan masuk atau keluar dari daftar. Aturan di urutan sebelumnya masih bisa diprioritaskan.|Buka koneksi baru setelah menerapkan pembaruan. Bandingkan aturan yang cocok dan setiap proksi yang dilalui, batalkan perubahan, atau bagikan jumlahnya saja.|Panduan pustaka aturan
-Unduhan|Versi macOS memerlukan Mac dengan chip Apple Silicon (seri M). Versi Windows dan Linux memerlukan prosesor yang mendukung x86-64-v2.|Aplikasi macOS menggunakan tanda tangan ad hoc dan belum melalui notarisasi Apple.
+Unduhan|Versi untuk Mac Intel, Windows, dan Linux memerlukan prosesor yang mendukung x86-64-v2.|Aplikasi macOS menggunakan tanda tangan ad hoc dan belum melalui notarisasi Apple.
 Memerlukan runtime Visual C++ v14 (x64)|Memerlukan glibc 2.38 atau yang lebih baru
 Bagaimana cara memulai?|Impor profil atau langganan tepercaya, jalankan inti jika perlu, lalu pilih proksi. Salin alamat di bagian bawah Ringkasan ke setelan proksi HTTP atau SOCKS5 aplikasi Anda, atau aktifkan proksi sistem jika didukung aplikasi. Di Linux, integrasi proksi sistem mendukung GNOME (sesi D-Bus, dconf, dan Python sistem dengan GIO) serta KDE Plasma (sesi D-Bus dan kreadconfig/kwriteconfig).
 Apakah sudah termasuk langganan?|JetClash mengelola profil milik Anda. JetClash tidak menyediakan langganan atau server proksi.
@@ -240,7 +240,7 @@ Sistem proxy’si ve yetkili TUN|Tekrarlanan izin pencereleri olmadan sistem pro
 Değiştirmeden önce rotayı sınayın|Menü çubuğunda gecikmeyi görün. Çıkış IP’sini, siteleri ve yapay zekâ hizmetlerini sınayın. Son sonuçlar cihazda saklanır ve yeni test tamamlanana kadar görünür.
 Port yönlendirme, yedekleme ve temalar|Yerel TCP/UDP yönlendirmelerini belirli düğümlere sabitleyin, gizli anahtar içermeyen yerel veya WebDAV yedekleri alın ve 13 dil ile 9 tema arasından seçin.
 Kural listesi güncellendiğinde ne değişir?|GitHub’daki bir kural listesini güncellemeden önce etkin bağlantıların hedeflerinden hangilerinin listeye ekleneceğini veya listeden çıkarılacağını görün. Önceki kurallar hâlâ öncelikli olabilir.|Güncellemeyi uyguladıktan sonra yeni bir bağlantı açın. Eşleşen kuralı ve rotadaki her proxy’yi karşılaştırın, değişikliği geri alın veya yalnızca sayıları paylaşın.|Kural kitaplığı kılavuzu
-İndirmeler|macOS sürümü için Apple Silicon (M serisi) çipli bir Mac gerekir. Windows ve Linux sürümleri için x86-64-v2 destekli bir işlemci gerekir.|macOS uygulaması ad hoc imzalıdır ve Apple’ın noter onayından geçmemiştir.
+İndirmeler|Intel işlemcili Mac, Windows ve Linux sürümleri için x86-64-v2 destekli işlemci gerekir.|macOS uygulaması ad hoc imzalıdır ve Apple’ın noter onayından geçmemiştir.
 Visual C++ v14 (x64) çalışma zamanı gerekir|glibc 2.38 veya üzeri gerekir
 Nasıl başlarım?|Güvenilir bir profil veya abonelik içe aktarın, gerekirse çekirdeği başlatın ve bir proxy seçin. Genel bakış’ın altındaki adresi uygulamanızın HTTP veya SOCKS5 proxy ayarlarına kopyalayın ya da uygulama destekliyorsa sistem proxy’sini açın. Linux’ta sistem proxy’si GNOME (D-Bus oturumu, dconf ve GIO destekli sistem Python’u) ile KDE Plasma’yı (D-Bus oturumu ve kreadconfig/kwriteconfig) destekler.
 Abonelik dahil mi?|JetClash kendi profillerinizi yönetir. Abonelik veya proxy sunucusu sağlamaz.
@@ -265,7 +265,7 @@ macOS · Windows · Linux|13 لغة · 9 سمات · مفتوح المصدر|م�
 تحقّق من المسار قبل التبديل|اعرض زمن الاستجابة في شريط القوائم وافحص عنوان IP الخارجي والمواقع وخدمات الذكاء الاصطناعي. تُحفظ النتائج الأخيرة على الجهاز وتظل ظاهرة حتى يكتمل الفحص الجديد.
 إعادة توجيه المنافذ والنسخ الاحتياطي|ثبّت إعادة توجيه TCP/UDP المحلية على عقد محددة، وأنشئ نسخًا محلية أو عبر WebDAV دون تضمين المفتاح السري، مع 13 لغة و9 سمات.
 ما الذي يتغيّر عند تحديث قائمة القواعد؟|قبل تحديث قائمة قواعد من GitHub، راجع وجهات الاتصالات النشطة التي ستُضاف إلى القائمة أو تُحذف منها. قد تظل الأولوية للقواعد السابقة.|افتح اتصالًا جديدًا بعد تطبيق التحديث. قارن القاعدة المطابقة وكل وكيل مرّ به الاتصال، أو تراجع عن التغيير، أو شارك الأعداد فقط.|دليل مكتبة القواعد
-التنزيلات|يتطلب إصدار macOS جهاز Mac مزودًا بشريحة Apple Silicon من سلسلة M. ويتطلب إصدارا Windows وLinux معالجًا يدعم x86-64-v2.|يحمل تطبيق macOS توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
+التنزيلات|تتطلب إصدارات أجهزة Mac بمعالجات Intel وإصدارات Windows وLinux معالجًا يدعم x86-64-v2.|يحمل تطبيق macOS توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
 يتطلب بيئة تشغيل Visual C++ v14 (x64)|يتطلب glibc 2.38 أو أحدث
 كيف أبدأ؟|استورد ملف إعداد أو اشتراكًا موثوقًا، وشغّل النواة عند الحاجة، ثم اختر وكيلًا. انسخ العنوان أسفل «نظرة عامة» إلى إعدادات وكيل HTTP أو SOCKS5 في تطبيقك، أو فعّل وكيل النظام إذا كان التطبيق يدعمه. يدعم تكامل وكيل النظام على Linux بيئة GNOME (جلسة D-Bus وdconf وPython النظام مع GIO) وKDE Plasma (جلسة D-Bus وkreadconfig/kwriteconfig).
 هل يتضمن التطبيق اشتراكات؟|يدير JetClash ملفات الإعداد الخاصة بك ولا يوفّر اشتراكات أو خوادم وكيلة.
@@ -290,7 +290,7 @@ macOS · Windows · Linux|۱۳ زبان · ۹ پوسته · متن‌باز|سا
 بررسی مسیر پیش از تغییر|تأخیر را در نوار منو ببینید و IP خروجی، سایت‌ها و سرویس‌های هوش مصنوعی را بررسی کنید. آخرین نتایج روی دستگاه ذخیره می‌شوند و تا پایان آزمون جدید نمایش داده می‌شوند.
 هدایت پورت، پشتیبان‌گیری و پوسته‌ها|هدایت محلی TCP/UDP را به گرهٔ دلخواه متصل کنید، پشتیبان محلی یا WebDAV بدون کلید محرمانه بگیرید و از میان ۱۳ زبان و ۹ پوسته انتخاب کنید.
 با به‌روزرسانی فهرست قوانین چه چیزی تغییر می‌کند؟|پیش از به‌روزرسانی فهرست قوانین از GitHub، ببینید کدام مقصدهای اتصال‌های فعال به فهرست اضافه یا از آن حذف می‌شوند. قوانین قبلی ممکن است همچنان اولویت داشته باشند.|پس از اعمال به‌روزرسانی، اتصال جدیدی برقرار کنید. قانون اعمال‌شده و تک‌تک پراکسی‌های مسیر را مقایسه کنید، تغییر را لغو کنید یا فقط تعداد موارد را به اشتراک بگذارید.|راهنمای کتابخانهٔ قوانین
-دانلودها|نسخهٔ macOS به مک مجهز به تراشهٔ Apple Silicon از سری M نیاز دارد. نسخه‌های Windows و Linux به پردازنده‌ای با پشتیبانی از x86-64-v2 نیاز دارند.|برنامهٔ macOS امضای محلی (ad hoc) دارد و فرایند تأیید رسمی اپل را طی نکرده است.
+دانلودها|نسخه‌های مخصوص مک با پردازندهٔ Intel و نسخه‌های Windows و Linux به پردازنده‌ای با پشتیبانی از x86-64-v2 نیاز دارند.|برنامهٔ macOS امضای محلی (ad hoc) دارد و فرایند تأیید رسمی اپل را طی نکرده است.
 به محیط اجرای Visual C++ v14 (x64) نیاز دارد|به glibc 2.38 یا جدیدتر نیاز دارد
 چطور شروع کنم؟|یک پروفایل یا اشتراک معتبر وارد کنید، در صورت نیاز هسته را اجرا کنید و یک پروکسی انتخاب کنید. نشانی پایین «نمای کلی» را در تنظیمات پروکسی HTTP یا SOCKS5 برنامه کپی کنید یا اگر برنامه پشتیبانی می‌کند، پروکسی سیستم را روشن کنید. در Linux تنظیم پروکسی سیستم از GNOME (نشست D-Bus، ‏dconf و پایتون سیستم با GIO) و KDE Plasma (نشست D-Bus و kreadconfig/kwriteconfig) پشتیبانی می‌کند.
 آیا اشتراک هم ارائه می‌شود؟|JetClash پروفایل‌های خودتان را مدیریت می‌کند و اشتراک یا سرور پراکسی ارائه نمی‌دهد.
@@ -315,7 +315,7 @@ macOS · Windows · Linux|13 тел · 9 тема · Ачык код|Көндә�
 Алыштырганчы маршрутны тикшерегез|Меню юлында тоткарлыкны карагыз, чыгу IP адресын, сайтларны һәм ЯИ хезмәтләрен тикшерегез. Соңгы нәтиҗәләр җайланмада саклана һәм яңа тикшерү тәмамланганчы күренә.
 Порт күчерү, резерв күчермә һәм темалар|Җирле TCP/UDP күчерүләрен аерым төенгә беркетегез, серсүзсез җирле яки WebDAV күчермәләр саклагыз, 13 тел һәм 9 темадан сайлагыз.
 Кагыйдәләр исемлеген яңарткач нәрсә үзгәрә?|GitHub’тагы кагыйдәләр исемлеген яңартканчы, хәзерге тоташуларның кайсы адреслары исемлеккә өстәләчәген яки аннан төшереп калдырылачагын карагыз. Алдарак торган кагыйдәләр һаман да өстенлекле булырга мөмкин.|Яңартуны куллангач, яңа тоташу ачыгыз. Кулланылган кагыйдәне һәм тоташу юлындагы һәр проксины чагыштырыгыз, үзгәрешне кире кагыгыз яки саннарны гына уртаклашыгыз.|Кагыйдәләр китапханәсе буенча кулланма
-Йөкләүләр|macOS өчен Apple Silicon (M сериясе) чиплы Mac кирәк. Windows һәм Linux өчен x86-64-v2 технологиясен хуплый торган процессор кирәк.|macOS кушымтасына ad hoc имзасы куелган. Ул Apple тарафыннан нотариаль тикшерү узмаган.
+Йөкләүләр|Intel процессорлы Mac, Windows һәм Linux өчен чыгарылышларга x86-64-v2 технологиясен хуплый торган процессор кирәк.|macOS кушымтасына ad hoc имзасы куелган. Ул Apple тарафыннан нотариаль тикшерү узмаган.
 Visual C++ v14 (x64) башкару мохите кирәк|glibc 2.38 яки яңарак версия кирәк
 Ничек башларга?|Ышанычлы профиль яки язылу өстәгез, кирәк булса, төшне эшләтеп җибәрегез, аннары прокси сайлагыз. «Күзәтү» битенең астындагы адресны кушымтадагы HTTP яки SOCKS5 прокси көйләүләренә күчерегез яки, кушымта хупласа, система проксиен кабызыгыз. Linux системасында GNOME (D-Bus сеансы, dconf һәм GIO белән система Python’ы) һәм KDE Plasma (D-Bus сеансы һәм kreadconfig/kwriteconfig) хуплана.
 Язылу да биреләме?|JetClash үз профильләрегез белән идарә итә. Ул язылулар яки прокси-серверлар бирми.

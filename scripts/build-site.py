@@ -13,19 +13,15 @@ REPO = "https://github.com/ultimatevegance/jetclash"
 VERSION = "v1.0.7"
 # Only installer names carry the tag. Source, checksum and signature names are stable.
 INSTALLERS = (
-    "macos-arm64.dmg", "macos-arm64.zip",
+    "macos-arm64.dmg", "macos-arm64.zip", "macos-x86_64.dmg", "macos-x86_64.zip",
     "windows-x86_64.zip", "linux-x86_64.zip", "linux-amd64.deb",
 )
 
 
 def release_panels(text):
     for suffix in INSTALLERS:
-        text = text.replace(f"$release/JetClash-{suffix}", f"$release/JetClash-$version-{suffix}")
-    return text.replace(
-        "SHA256SUMS.txt ↗</a>",
-        'SHA256SUMS.txt ↗</a><br><a href="$release/SHA256SUMS.txt.sig" dir="ltr">'
-        'SHA256SUMS.txt.sig ↗ (Ed25519)</a>'
-    ).replace("<p>$signing</p>", "<p>$signing $mac_setup</p><p>$updates</p>")
+        text = text.replace(f"/JetClash-{suffix}", f"/JetClash-$version-{suffix}")
+    return text
 
 
 # Release-only installation and update guidance, omitted from development previews.
@@ -138,6 +134,7 @@ def pages():
             languages[lang][1], **status[lang], lang=lang, dir="rtl" if lang in ("ar", "fa") else "ltr",
             prefix=prefix, canonical=f"{BASE}{lang}/", base=BASE, repo=REPO, version=VERSION or "",
             release=f"{REPO}/releases/download/{VERSION}" if VERSION else "",
+            intel=f"{REPO}/releases/download/{VERSION}-intel" if VERSION else "",
             mode=mode, ref=VERSION or "main", links=links, options=options, fallback=fallback,
             shot="zh" if lang.startswith("zh") else "en")
         if VERSION:

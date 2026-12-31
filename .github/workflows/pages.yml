@@ -43,7 +43,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-      - name: Require all eight downloads for a release, or a validated preview
+      - name: Require both complete release inventories or a validated preview
         id: downloads
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ultimatevegance/jetclash'
         run: |

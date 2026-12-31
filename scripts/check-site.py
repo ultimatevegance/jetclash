@@ -20,14 +20,20 @@ BASE = build["BASE"]
 LANGS = "en zh-CN zh-TW ja ko de es ru id tr ar fa tt".split()
 SHOTS = "home ai media profiles proxies connections traffic impact".split()
 VERSION = build["VERSION"]
-DOWNLOAD = f'{build["REPO"]}/releases/download/{VERSION}/' if VERSION else None
 RELEASE = run_path(str(Path(__file__).with_name("release-assets.py")))
-FILES = set()
+DOWNLOADS = {}
+LINKS = set()
 if VERSION:
-    FILES = {f"JetClash-{VERSION}-{suffix}" for suffix in build["INSTALLERS"]}
-    FILES.update({"JetClash-engine-sources.tar.gz", "SHA256SUMS.txt", "SHA256SUMS.txt.sig"})
-    assert len(FILES) == 8
-    assert FILES == set(RELEASE["ASSETS"]) | {RELEASE["SUMS"], RELEASE["SIGNATURE"]}
+    verification = {RELEASE["SUMS"], RELEASE["SIGNATURE"]}
+    for tag, files in ((VERSION, RELEASE["PRIMARY_ASSETS"]), (VERSION + "-intel", RELEASE["INTEL_ASSETS"])):
+        DOWNLOADS[tag] = {f'{build["REPO"]}/releases/download/{tag}/{name}' for name in files | verification}
+    assert [len(group) for group in DOWNLOADS.values()] == [8, 5]
+    # The two source archives are identical. Link to the primary copy once.
+    LINKS = set.union(*DOWNLOADS.values()) - {
+        f'{build["REPO"]}/releases/download/{VERSION}-intel/JetClash-engine-sources.tar.gz'
+    }
+    assert {f"JetClash-{VERSION}-{suffix}" for suffix in build["INSTALLERS"]} == (
+        RELEASE["ASSETS"] - {"JetClash-engine-sources.tar.gz"})
 PREVIEW_FORBIDDEN = re.compile(
     r"/releases(?:[/?#]|$)|v[0-9]+\.[0-9]+\.[0-9]+|JetClash-(?:macos|windows|linux|engine-sources)|SHA256SUMS\.txt",
     re.IGNORECASE,
@@ -37,10 +43,17 @@ PREVIEW_FORBIDDEN = re.compile(
 def missing_downloads(releases):
     if not VERSION:
         return set()
-    available = {asset["browser_download_url"] for release in releases
-                 if release["tag_name"] == VERSION and not release["draft"] and not release["prerelease"]
-                 for asset in release["assets"] if asset["state"] == "uploaded" and asset["size"] > 0}
-    return {DOWNLOAD + name for name in FILES} - available
+    missing = set()
+    for tag, expected in DOWNLOADS.items():
+        matches = [r for r in releases if r["tag_name"] == tag and not r["draft"] and not r["prerelease"]]
+        if len(matches) != 1:
+            missing.update(expected)
+            continue
+        assets = matches[0]["assets"]
+        available = {a["browser_download_url"] for a in assets if a["state"] == "uploaded" and a["size"] > 0}
+        if available != expected or len(assets) != len(expected):
+            missing.update(expected - available or {tag + " (unexpected asset inventory)"})
+    return missing
 
 
 class Page(HTMLParser):
@@ -85,14 +98,14 @@ class Page(HTMLParser):
                     else:
                         assert tag == "a" and (url == build["REPO"] or url.startswith(build["REPO"] + "/"))
                         if "/releases/download/" in url:
-                            assert DOWNLOAD and url.startswith(DOWNLOAD), url
-                            downloads.add(url[len(DOWNLOAD):])
+                            assert url in LINKS, url
+                            downloads.add(url)
                 else:
                     file = (self.path.parent / url).resolve()
                     if file.is_dir():
                         file = file / "index.html"
                     assert SITE in file.parents and file.is_file(), file
-        assert downloads == FILES, downloads
+        assert downloads == LINKS, downloads
 
 
 def static():
@@ -122,7 +135,7 @@ def static():
         if not VERSION:
             assert not PREVIEW_FORBIDDEN.search(unquote(unescape(html))), path
             assert f'class="primary" href="{build["REPO"]}"' in html
-        required = (VERSION, "Apple Silicon", "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38",
+        required = (VERSION, "Apple Silicon", "Intel", "x86-64-v2", "Visual C++ v14", "x64", "glibc 2.38",
                     f"JetClash-{VERSION}-linux-amd64.deb", "JetClash-engine-sources.tar.gz",
                     "SHA256SUMS.txt.sig", "Ed25519", "/Applications/JetClash.app",
                     "GPL-3.0", "CC BY-SA 4.0") if VERSION else ()
