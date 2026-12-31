@@ -1365,13 +1365,11 @@ impl JetClash {
             ..self.tray_metadata(p)
         };
         if let Some(handle) = &mut self.desktop.handle {
-            if let Err(err) = handle.update(&self.desktop.state) {
-                return self.notify(err.to_string(), true, cx);
-            }
+            let updated = handle.update(&self.desktop.state);
             // Install the reopen command before switching to accessory mode.
             // No tray (including the offline driver) leaves the Dock alone.
             #[cfg(target_os = "macos")]
-            if self.desktop.dock_hidden != self.desktop.state.dock_hidden {
+            if updated.is_ok() && self.desktop.dock_hidden != self.desktop.state.dock_hidden {
                 let focused = cx.active_window();
                 self.desktop.dock_hidden = self.desktop.state.dock_hidden;
                 cx.set_activation_policy(if self.desktop.dock_hidden {
@@ -1388,6 +1386,9 @@ impl JetClash {
                         let _ = window.update(cx, |_, w, cx| show_window(w, cx));
                     });
                 }
+            }
+            if let Err(err) = updated {
+                self.notify(err.to_string(), true, cx);
             }
         }
     }
