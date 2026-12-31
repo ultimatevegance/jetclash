@@ -547,7 +547,16 @@ impl JetClash {
                     setting!("notifications", Info, t("Notification position"), "");
                 }
                 Section::Desktop => {
-                    setting!("tray", Tray, t("Tray menu and click action"), "");
+                    let click = edit::tray_click_actions(&pref.tray_event)
+                        .into_iter()
+                        .find(|(key, _)| *key == pref.tray_event)
+                        .map_or(t("Default"), |(_, label)| label);
+                    setting!(
+                        "tray",
+                        Tray,
+                        t("Customize menu"),
+                        format!("{} · {click}", t("Click action"))
+                    );
                     #[cfg(target_os = "macos")]
                     {
                         setting!(

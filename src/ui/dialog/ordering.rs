@@ -1,5 +1,5 @@
 use super::*;
-use jetclash_desktop::DEFAULT_TRAY_MENU;
+use jetclash_desktop::{DEFAULT_TRAY_MENU, MenuPreviewRow, tray_key};
 
 impl Form {
     pub(in crate::ui) fn sidebar_order(mut self, prefs: &Preferences) -> Self {
@@ -11,11 +11,172 @@ impl Form {
     pub(in crate::ui) fn tray_order(mut self, prefs: &Preferences) -> Self {
         self.fields.push((
             "menu",
-            t("Tray menu"),
+            t("Menu items"),
             Spec::Ordering(List::tray(&prefs.tray_menu)),
         ));
         self
     }
+}
+
+impl Values {
+    /// Saving and previewing must converge, including an explicit reset to
+    /// the compact native layout. An edited empty list is not a reset.
+    pub(in crate::ui) fn tray_order(&self, saved: &[String]) -> anyhow::Result<Vec<String>> {
+        let order = if self.on("menu") {
+            self.lines("menu")
+        } else {
+            saved.to_vec()
+        };
+        anyhow::ensure!(order.len() <= 128, "{}", t("Show up to 128 tray items."));
+        let default = order.is_empty() && (!self.on("menu") || self.on("reset_menu"));
+        anyhow::ensure!(
+            default
+                || order.iter().any(|id| match tray_key(id) {
+                    "separator" => false,
+                    "proxies" => self.get("groups") != "hidden",
+                    _ => true,
+                }),
+            "{}",
+            t("Show at least one tray command.")
+        );
+        Ok(order)
+    }
+}
+
+impl Dialog {
+    pub(super) fn menu_item_hidden(&self, command: &str) -> bool {
+        self.fields.iter().any(|field| {
+            matches!(&field.widget, Widget::Ordering(list) if list.tray &&
+                list.items.iter().any(|item| tray_key(&item.key) == command && !item.visible))
+        })
+    }
+
+    /// A command can also be hidden by the custom order. Choosing a visible
+    /// display style should reveal it in that same draft, without saving it.
+    pub(super) fn reveal_menu_item(&mut self, command: &str) {
+        for field in &mut self.fields {
+            if let Widget::Ordering(list) = &mut field.widget
+                && list.tray
+                && let Some(item) = list.items.iter_mut().find(|i| tray_key(&i.key) == command)
+                && !item.visible
+            {
+                item.visible = true;
+                list.change = Change::Edited;
+            }
+        }
+    }
+}
+
+pub(super) fn menu_preview(app: &JetClash, d: &Dialog, modal: &Modal, cx: &App) -> Div {
+    let p = modal.p;
+    let short = modal.height < 620.;
+    let v = d.values(cx);
+    let rtl = i18n::rtl();
+    let mut list = col().min_w_0().gap(px(1.)).p(px(8.));
+    let mut labels = Vec::new();
+    let mut compact = false;
+    let mut dock_fallback = false;
+    match v.tray_order(&app.state.preferences.tray_menu) {
+        Ok(menu) => {
+            compact = menu.is_empty();
+            dock_fallback = cfg!(target_os = "macos")
+                && !app.state.preferences.show_in_dock
+                && !compact
+                && !menu.iter().any(|id| tray_key(id) == "dashboard");
+            for entry in app.tray_preview(menu, v.get("groups"), v.on("inline")) {
+                let line = match entry {
+                    MenuPreviewRow::Separator => divider(p).my(px(if short { 2. } else { 4. })),
+                    MenuPreviewRow::Section(title) => {
+                        text(title, 11., p.muted).px(px(8.)).truncate()
+                    }
+                    MenuPreviewRow::Command {
+                        label,
+                        checked,
+                        submenu,
+                        enabled,
+                    } => {
+                        labels.push(label.clone());
+                        row()
+                            .when(rtl, |s| s.flex_row_reverse())
+                            .gap(px(5.))
+                            .px(px(4.))
+                            .h(px(if short { 22. } else { 25. }))
+                            .min_w_0()
+                            .child(
+                                center()
+                                    .w(px(14.))
+                                    .flex_shrink_0()
+                                    .when(checked, |s| s.child(icon(Icon::Check, 13., p.ink))),
+                            )
+                            .child(
+                                text(label, 13., if enabled { p.ink } else { p.muted })
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(rtl, |s| s.text_right()),
+                            )
+                            .when(submenu, |s| {
+                                s.child(icon(
+                                    if rtl { Icon::Left } else { Icon::Right },
+                                    12.,
+                                    p.dim,
+                                ))
+                            })
+                    }
+                };
+                list = list.child(line.flex_shrink_0());
+            }
+        }
+        Err(error) => {
+            labels.push(error.to_string());
+            list = list.child(
+                text(error.to_string(), 13., p.amber)
+                    .whitespace_normal()
+                    .p(px(8.)),
+            );
+        }
+    }
+    col()
+        .gap(px(10.))
+        .min_h_0()
+        .min_w_0()
+        .child(strong(t("Menu preview"), 14., p.ink).when(rtl, |s| s.text_right()))
+        .child(
+            list.id("tray-menu-preview")
+                .test_support()
+                .role(Role::Group)
+                .aria_label(labels.join("\n"))
+                .rounded(px(p.radius.row))
+                .bg(p.surface_alt)
+                .border_1()
+                .border_color(p.edge)
+                .min_h_0()
+                .overflow_y_scroll(),
+        )
+        .when(compact, |s| {
+            s.child(
+                text(
+                    t("The default menu groups less-used commands under More actions."),
+                    12.,
+                    p.dim,
+                )
+                .whitespace_normal()
+                .flex_shrink_0()
+                .when(rtl, |s| s.text_right()),
+            )
+        })
+        .when(dock_fallback, |s| {
+            s.child(
+                text(
+                    t("Show JetClash stays available while the Dock icon is hidden."),
+                    12.,
+                    p.dim,
+                )
+                .whitespace_normal()
+                .flex_shrink_0()
+                .when(rtl, |s| s.text_right()),
+            )
+        })
 }
 
 fn tray_label(key: &str) -> Label {
@@ -27,6 +188,7 @@ fn tray_label(key: &str) -> Label {
         "profiles" => t("Profiles"),
         "system_proxy" => t("System proxy"),
         "tun_mode" => t("TUN mode"),
+        "tray_speed" if cfg!(target_os = "macos") => t("tray::Show speed in menu bar"),
         "tray_speed" => t("Show speed in tray"),
         "copy_env" => t("Copy environment variables"),
         "close_all_connections" => t("Close all connections"),
@@ -198,6 +360,17 @@ impl List {
                 field.key == "groups"
                     && matches!(&field.widget, Widget::Choice(v, _) if v == "hidden")
             });
+        let suppressed = |item: &Item| groups_hidden && tray_key(&item.key) == "proxies";
+        let tray = self.tray;
+        let commands = self
+            .items
+            .iter()
+            .filter(|i| tray_key(&i.key) != "separator");
+        let visible_count = commands
+            .clone()
+            .filter(|i| i.visible && !suppressed(i))
+            .count();
+        let total = commands.count();
         let edit = move |app: &mut JetClash, op, cx: &mut Context<JetClash>| {
             if let Some(d) = app.active_dialog(id)
                 && let Some(Field {
@@ -211,138 +384,185 @@ impl List {
                 }
                 if matches!(op, Op::ShowGroups(_))
                     && let Some(field) = d.fields.iter_mut().find(|f| f.key == "groups")
-                    && let Widget::Choice(value, _) = &mut field.widget
+                    && let Widget::Choice(value, choices) = &mut field.widget
+                    && let Some(&(submenu, _, _)) = choices.first()
                 {
-                    *value = "default".into();
+                    // Older profiles use an empty string for the submenu.
+                    *value = submenu.into();
                 }
                 d.error = None;
                 cx.notify();
             }
         };
-        body.child(
-            col()
-                .flex_shrink_0()
-                .gap(px(4.))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .child(strong(d.fields[idx].label, 14., p.ink))
-                        .child(spacer())
-                        .child(
-                            action(
-                                format!("{key}-reset"),
-                                t("Restore defaults"),
-                                Some(Icon::Refresh),
-                                false,
-                                p,
-                            )
-                            .on_click(cx.listener(move |app, _, _, cx| edit(app, Op::Reset, cx))),
-                        ),
-                )
-                .child(
-                    text(
-                        t("Drag or press ↑ ↓ to reorder. Space toggles visibility."),
-                        12.,
-                        p.dim,
-                    )
-                    .whitespace_normal(),
-                ),
-        )
-        .children(self.items.iter().enumerate().map(|(at, item)| {
-            let uid = item.id;
-            let suppressed =
-                groups_hidden && matches!(item.key.as_str(), "proxies" | "tray_proxies");
-            let visible = item.visible && !suppressed;
-            let toggle = if suppressed {
-                Op::ShowGroups(uid)
-            } else {
-                Op::Toggle(uid)
-            };
-            let label = item.label;
-            let name = format!("{key}-{uid}");
-            let drag = Drag(id, uid, label);
-            row()
-                .flex_shrink_0()
-                .min_w_0()
-                .gap(px(4.))
-                .rounded(px(p.radius.row))
-                .when(i18n::rtl(), |s| s.flex_row_reverse())
-                .drag_over::<Drag>(move |s, _, _, _| s.bg(p.tint))
-                .on_drop(cx.listener(move |app, source: &Drag, _, cx| {
-                    if source.0 == id {
-                        edit(app, Op::Move(source.1, at), cx)
-                    }
-                }))
-                .child(
-                    center()
-                        .id(format!("{name}-drag"))
-                        .size(px(26.))
-                        .flex_shrink_0()
-                        .cursor_grab()
-                        .child(icon(Icon::List, 14., p.muted))
-                        .on_drag(drag, move |drag, _, _, cx| cx.new(|_| Preview(drag.2, p))),
-                )
-                .child(
-                    p.hit(
-                        format!("{name}-visible"),
-                        format!(
-                            "{} · {}",
-                            label,
-                            if visible { t("Visible") } else { t("Hidden") }
-                        ),
-                    )
-                    .flex_1()
-                    .min_w_0()
-                    .min_h(px(36.))
-                    .gap(px(6.))
-                    .rounded(px(p.radius.row))
-                    .hover(move |s| s.bg(p.hover))
+        body.when(tray, |s| s.gap(px(5.)))
+            .child(
+                col()
+                    .flex_shrink_0()
+                    .when(tray, |s| s.mt(px(5.)).mb(px(3.)))
+                    .gap(px(4.))
                     .child(
-                        text(label, 14., if visible { p.ink } else { p.dim })
-                            .flex_1()
+                        row()
+                            .when(i18n::rtl(), |s| s.flex_row_reverse())
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(strong(d.fields[idx].label, 14., p.ink))
+                            .when(tray, |s| {
+                                s.child(text(format!("{visible_count}/{total}"), 12., p.dim))
+                            })
+                            .child(spacer())
+                            .child(
+                                action(
+                                    format!("{key}-reset"),
+                                    if tray {
+                                        t("Reset list")
+                                    } else {
+                                        t("Restore defaults")
+                                    },
+                                    Some(Icon::Refresh),
+                                    false,
+                                    p,
+                                )
+                                .on_click(
+                                    cx.listener(move |app, _, _, cx| edit(app, Op::Reset, cx)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        text(
+                            t("Drag or press ↑ ↓ to reorder. Space toggles visibility."),
+                            12.,
+                            p.dim,
+                        )
+                        .whitespace_normal(),
+                    ),
+            )
+            .children(self.items.iter().enumerate().map(|(at, item)| {
+                let uid = item.id;
+                let separator = tray && tray_key(&item.key) == "separator";
+                let suppressed = suppressed(item);
+                let visible = item.visible && !suppressed;
+                let toggle = if suppressed {
+                    Op::ShowGroups(uid)
+                } else {
+                    Op::Toggle(uid)
+                };
+                let label = item.label;
+                let name = format!("{key}-{uid}");
+                let drag = Drag(id, uid, label);
+                row()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .rounded(px(p.radius.row))
+                    .when(i18n::rtl(), |s| s.flex_row_reverse())
+                    .drag_over::<Drag>(move |s, _, _, _| s.bg(p.tint))
+                    .on_drop(cx.listener(move |app, source: &Drag, _, cx| {
+                        if source.0 == id {
+                            edit(app, Op::Move(source.1, at), cx)
+                        }
+                    }))
+                    .child(
+                        center()
+                            .id(format!("{name}-drag"))
+                            .test_support()
+                            .role(Role::Group)
+                            .aria_label(label)
+                            .size(px(26.))
+                            .flex_shrink_0()
+                            .cursor_grab()
+                            .child(icon(Icon::List, 14., p.muted))
+                            .on_drag(drag, move |drag, _, _, cx| cx.new(|_| Preview(drag.2, p))),
+                    )
+                    .child(
+                        p.hit(
+                            format!("{name}-visible"),
+                            format!(
+                                "{} · {}",
+                                label,
+                                if visible { t("Visible") } else { t("Hidden") }
+                            ),
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(if separator {
+                            26.
+                        } else if tray {
+                            32.
+                        } else {
+                            36.
+                        }))
+                        .when(tray, |s| s.aria_selected(visible).px(px(5.)))
+                        .when(i18n::rtl(), |s| s.flex_row_reverse())
+                        .gap(px(8.))
+                        .rounded(px(p.radius.row))
+                        .hover(move |s| s.bg(p.hover))
+                        .child(
+                            text(
+                                label,
+                                if separator { 11. } else { 14. },
+                                if !visible || separator {
+                                    p.muted
+                                } else {
+                                    p.ink
+                                },
+                            )
+                            .when(!separator, |s| s.flex_1())
+                            .when(i18n::rtl(), |s| s.text_right())
                             .min_w_0()
                             .whitespace_normal(),
-                    )
-                    .child(switch(visible, p))
-                    .on_key_down(cx.listener(move |app, e: &KeyDownEvent, _, cx| {
-                        let dest = match e.keystroke.key.as_str() {
-                            "up" => at.saturating_sub(1),
-                            "down" => at + 1,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        edit(app, Op::Move(uid, dest), cx)
-                    }))
-                    .on_click(cx.listener(move |app, _, _, cx| edit(app, toggle, cx))),
-                )
-                .children(
-                    [
-                        ("up", Icon::Up, t("Move up"), at.saturating_sub(1)),
-                        ("down", Icon::Down, t("Move down"), at + 1),
-                    ]
-                    .into_iter()
-                    .map(|(dir, glyph, hint, dest)| {
-                        let enabled = at != dest && dest < self.items.len();
-                        tool(
-                            format!("{name}-{dir}"),
-                            format!("{hint} · {label}"),
-                            glyph,
-                            p,
                         )
-                        .when(!enabled, |s| {
-                            s.opacity(0.35).cursor_default().tab_stop(false)
+                        .when(separator, |s| {
+                            s.child(div().flex_1().h(px(1.)).bg(if visible {
+                                p.edge
+                            } else {
+                                p.line
+                            }))
                         })
-                        .when(enabled, |s| {
-                            s.on_click(
-                                cx.listener(move |app, _, _, cx| {
-                                    edit(app, Op::Move(uid, dest), cx)
-                                }),
+                        .when(tray, |s| {
+                            s.child(if visible {
+                                icon(Icon::Eye, 17., p.dim)
+                            } else {
+                                icon(Icon::EyeOff, 17., p.muted)
+                            })
+                        })
+                        .when(!tray, |s| s.child(switch(visible, p)))
+                        .on_key_down(cx.listener(move |app, e: &KeyDownEvent, _, cx| {
+                            let dest = match e.keystroke.key.as_str() {
+                                "up" => at.saturating_sub(1),
+                                "down" => at + 1,
+                                _ => return,
+                            };
+                            cx.stop_propagation();
+                            edit(app, Op::Move(uid, dest), cx)
+                        }))
+                        .on_click(cx.listener(move |app, _, _, cx| edit(app, toggle, cx))),
+                    )
+                    .children(
+                        [
+                            ("up", Icon::Up, t("Move up"), at.saturating_sub(1)),
+                            ("down", Icon::Down, t("Move down"), at + 1),
+                        ]
+                        .into_iter()
+                        .map(|(dir, glyph, hint, dest)| {
+                            let enabled = at != dest && dest < self.items.len();
+                            tool(
+                                format!("{name}-{dir}"),
+                                format!("{hint} · {label}"),
+                                glyph,
+                                p,
                             )
-                        })
-                    }),
-                )
-        }))
+                            .when(separator, |s| s.h(px(26.)))
+                            .when(!enabled, |s| {
+                                s.opacity(0.35).cursor_default().tab_stop(false)
+                            })
+                            .when(enabled, |s| {
+                                s.on_click(cx.listener(move |app, _, _, cx| {
+                                    edit(app, Op::Move(uid, dest), cx)
+                                }))
+                            })
+                        }),
+                    )
+            }))
     }
 }
 
@@ -397,6 +617,26 @@ mod tests {
                 && reset.lines("order").is_empty()
                 && reset.lines("hidden_pages").is_empty()
         );
+    }
+
+    #[test]
+    fn empty_or_suppressed_custom_menu_is_distinct_from_a_reset() {
+        let mut draft = Values::default();
+        assert!(draft.tray_order(&[]).unwrap().is_empty());
+        draft.text.insert("groups", "hidden".into());
+        assert!(draft.tray_order(&["tray_proxies".into()]).is_err());
+        draft.flags.insert("menu", true);
+        for invalid in ["", "separator", "tray_separator\nproxies"] {
+            draft.text.insert("menu", invalid.into());
+            assert!(draft.tray_order(&["exit".into()]).is_err());
+        }
+        draft.text.insert("menu", "tray_speed".into());
+        assert_eq!(draft.tray_order(&[]).unwrap(), ["tray_speed"]);
+        draft.text.insert("menu", "exit\n".repeat(129));
+        assert!(draft.tray_order(&[]).is_err());
+        draft.text.remove("menu");
+        draft.flags.insert("reset_menu", true);
+        assert!(draft.tray_order(&["exit".into()]).unwrap().is_empty());
     }
 
     #[test]

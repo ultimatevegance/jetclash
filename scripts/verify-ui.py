@@ -11,6 +11,7 @@ exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
 starting the core or any test servers. It never clicks Install or a release URL.
 --tray-icon-only checks single-choice tray icons, previews and persistence offline.
+--tray-menu-only checks live menu drafts, visibility, reordering and relaunch offline.
 --profiles-only checks pinned order, partial failure, retry and filtered refresh on loopback.
 --diagnostics-only exercises offline IP and media fixtures and six local sites.
 --ai-only checks both AI services with fixed addresses and no provider traffic.
@@ -1932,6 +1933,92 @@ def profiles_only(language, output):
             server.shutdown()
 
 
+def tray_menu_only(language, output):
+    tr = {} if language == "en" else json.loads(
+        (ROOT / f"crates/i18n/locales/{language}.json").read_text())
+    more = tr.get("More actions", "More actions")
+    show = tr.get("Show JetClash", "Show JetClash")
+    modes = [tr.get(key, key) for key in ("Rule", "Global", "Direct")]
+
+    def preview(app):
+        app.run("wait 120")
+        return app.wait_visible("tray-menu-preview")["label"].splitlines()
+
+    def open_menu(app):
+        app.click("settings")
+        app.click("section-4")
+        app.click("tray")
+        app.run("wait 300")
+        return preview(app)
+
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        home = Path(temp)
+        local = dict(id=str(uuid.uuid4()), name="Offline", source=None, updated=0,
+                     yaml=(ROOT / "assets/local.yaml").read_text())
+        seed = dict(format=1, profiles=[local], active=local["id"],
+                    network=dict(allow_lan=False, tun=False, dns_enabled=False),
+                    preferences=dict(start_core=False, auto_restart=False, hotkeys_enabled=False,
+                                     check_app_on_launch=False, auto_check_update=False,
+                                     home_ip=False, home_sites=False, test_sites=[], tray_menu=[]))
+        (home / "state.json").write_text(json.dumps(seed))
+        with Driver(home, language, output) as app:
+            initial = open_menu(app)
+            assert show in initial and more in initial, initial
+            assert app.element("event-0" if sys.platform == "darwin" else "event-1")["selected"]
+            app.shot("tray-menu-default")
+            app.click("groups-2")
+            assert not app.element("menu-5-visible")["selected"]
+            app.click("menu-5-visible")
+            assert app.element("groups-0")["selected"]
+            app.click("menu-3-visible")
+            hidden = preview(app)
+            assert more not in hidden and not any("Offline" in s for s in hidden), hidden
+            app.click("flag-2")
+            assert all(mode in preview(app) for mode in modes)
+            app.cancel()
+            assert app.preferences()["tray_menu"] == []
+            app.click("tray")
+            assert preview(app) == initial
+            app.run("wait 240")
+            origin = app.element("menu-3-drag")["bounds"]
+            target = app.element("menu-2-drag")["bounds"]
+            x = origin["x"] + origin["width"] / 2
+            y = origin["y"] + origin["height"] / 2
+            to_y = target["y"] + target["height"] / 2
+            app.run(f"drag {x} {y} {x} {to_y} steps=12")
+            assert "Offline" in preview(app)[1]
+            app.click("menu-3-visible")
+            assert not any("Offline" in s for s in preview(app))
+            app.run("key space")
+            assert "Offline" in preview(app)[1]
+            app.run("key down")
+            assert "Offline" in preview(app)[2]
+            app.click("menu-2-down")
+            app.click("menu-0-visible")
+            app.click("flag-2")
+            edited = preview(app)
+            assert show not in edited and "Offline" in edited[0], edited
+            assert edited[1:4] == modes, edited
+            app.shot("tray-menu-draft")
+            app.save()
+            saved = app.preferences()
+            assert saved["tray_menu"][:3] == ["separator", "profiles", "outbound_modes"]
+            assert saved["tray_inline_outbound_modes"] and not saved.get("tray_event")
+
+        with Driver(home, language, output) as app:
+            assert open_menu(app) == edited
+            app.click("menu-reset")
+            assert more in preview(app)
+            app.click("flag-2")
+            assert preview(app) == initial
+            app.run("resize 820 560")
+            app.shot("tray-menu-narrow")
+            app.save()
+            assert app.preferences()["tray_menu"] == []
+            assert not app.preferences()["tray_inline_outbound_modes"]
+    print(f"Offline tray menu checks passed. Screenshots: {output.relative_to(ROOT)}")
+
+
 def tray_icon_only(language, output):
     styles = ("fly_cat", "purple_jet", "paper_plane", "paw", "rocket", "cat")
     translations = {} if language == "en" else json.loads(
@@ -2239,6 +2326,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--tray-icon-only", action="store_true",
                        help="Only test offline tray icon choices, previews and persistence")
+    modes.add_argument("--tray-menu-only", action="store_true",
+                       help="Only test offline tray menu customization and persistence")
     modes.add_argument("--profiles-only", action="store_true",
                        help="Only test profile ordering and loopback subscription refresh")
     modes.add_argument("--app-update-only", action="store_true",
@@ -2274,6 +2363,10 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     if args.profiles_only:
         profiles_only(args.lang, output)
+        finish_screenshots(output)
+        return
+    if args.tray_menu_only:
+        tray_menu_only(args.lang, output)
         finish_screenshots(output)
         return
     if args.tray_icon_only:

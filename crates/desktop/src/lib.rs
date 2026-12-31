@@ -132,7 +132,7 @@ pub struct State {
     pub tray_proxy_groups_display_mode: String,
 }
 
-pub use tray::{DEFAULT_TRAY_MENU, tray_key, tray_mode_color};
+pub use tray::{DEFAULT_TRAY_MENU, MenuPreviewRow, tray_key, tray_mode_color};
 
 /// Editable functions in the order used by Clash Verge Rev's hotkey viewer.
 /// Each tuple is (settings ID, English msgid). System shortcuts

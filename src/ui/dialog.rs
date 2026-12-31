@@ -1447,6 +1447,7 @@ impl JetClash {
                     .text_size(px(14.)),
             ),
             Widget::Flag(on) => {
+                let inline_modes = field.key == "inline";
                 return slot.child(
                     p.hit(("flag", idx), field.label)
                         .role(Role::Switch)
@@ -1467,15 +1468,23 @@ impl JetClash {
                                 }) = d.fields.get_mut(idx)
                             {
                                 *v = !*v;
+                                if inline_modes && *v {
+                                    d.reveal_menu_item("outbound_modes");
+                                }
                                 cx.notify();
                             }
                         })),
                 );
             }
             Widget::Choice(selected, options) => {
+                let selected = if field.key == "groups" && d.menu_item_hidden("proxies") {
+                    "hidden"
+                } else {
+                    selected.as_str()
+                };
                 let hint = options
                     .iter()
-                    .find(|(key, ..)| selected == key)
+                    .find(|(key, ..)| selected == *key)
                     .and_then(|(_, _, hint)| *hint);
                 let buttons = options.iter().enumerate().map(|(n, &(key, name, _))| {
                     segment((field.key, n), name, selected == key, p)
@@ -1499,6 +1508,12 @@ impl JetClash {
                                     d.error = None;
                                 }
                                 *v = key.into();
+                                if *field_key == "groups" {
+                                    if key != "hidden" {
+                                        d.reveal_menu_item("proxies");
+                                    }
+                                    d.error = None;
+                                }
                                 cx.notify();
                             }
                         }))
@@ -1698,6 +1713,10 @@ impl JetClash {
             return div();
         };
         let quick = matches!(d.purpose, Purpose::Quick(_));
+        let tray_editor = d
+            .fields
+            .iter()
+            .any(|f| f.key == "menu" && matches!(f.widget, Widget::Ordering(_)));
         let info = matches!(d.purpose, Purpose::Inspect(_) | Purpose::About);
         let id = d.id;
         let prompt = matches!(
@@ -1713,7 +1732,7 @@ impl JetClash {
             p,
             width,
             height,
-            if d.wide() {
+            if tray_editor || d.wide() {
                 850.
             } else if prompt {
                 472.
@@ -1926,8 +1945,41 @@ impl JetClash {
                     }))
                 }),
         );
+        let mut preview = tray_editor.then(|| ordering::menu_preview(self, d, &modal, cx));
+        if modal.content_width() < 640.
+            && let Some(pane) = preview.take()
+        {
+            body = body.child(pane.flex_shrink_0().mt(px(10.)));
+        }
+        let scroll = ScrollBounce::new(
+            "dialog-scroll",
+            &d.scroll,
+            body.id("dialog-content")
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&d.scroll),
+        )
+        .enabled(false);
+        let content = if let Some(preview) = preview {
+            row()
+                .items_stretch()
+                .min_h_0()
+                .flex_1()
+                .gap(px(20.))
+                .when(i18n::rtl(), |s| s.flex_row_reverse())
+                .child(col().flex_1().min_w_0().min_h_0().child(scroll))
+                .child(
+                    preview
+                        .w(px((modal.content_width() * 0.36).min(286.)))
+                        .flex_shrink_0(),
+                )
+                .into_any_element()
+        } else {
+            scroll.into_any_element()
+        };
         let frame = modal
             .frame()
+            .when(tray_editor, |s| s.h(px(modal.height.min(780.))))
             .child(
                 modal
                     .header(d.icon, title, prompt)
@@ -1944,17 +1996,7 @@ impl JetClash {
                         )
                     }),
             )
-            .child(
-                ScrollBounce::new(
-                    "dialog-scroll",
-                    &d.scroll,
-                    body.id("dialog-content")
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&d.scroll),
-                )
-                .enabled(false),
-            )
+            .child(content)
             .when_some(d.error.clone(), |s, msg| {
                 s.child(
                     div()

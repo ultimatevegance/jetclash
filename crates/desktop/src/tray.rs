@@ -209,6 +209,48 @@ enum Row {
     Separator,
 }
 
+/// A non-interactive summary of the top level. Never expose action IDs to
+/// the editor or replace the active menu before the user saves.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MenuPreviewRow {
+    Command {
+        label: String,
+        checked: bool,
+        submenu: bool,
+        enabled: bool,
+    },
+    Section(String),
+    Separator,
+}
+
+impl State {
+    pub fn menu_preview(&self) -> Vec<MenuPreviewRow> {
+        layout::arrange(rows(self), self)
+            .into_iter()
+            .map(|row| match row {
+                Row::Separator => MenuPreviewRow::Separator,
+                Row::Note(note) => MenuPreviewRow::Section(note.label()),
+                Row::Item(label, _, checked, enabled) => MenuPreviewRow::Command {
+                    label,
+                    checked: checked.unwrap_or(false),
+                    submenu: false,
+                    enabled,
+                },
+                Row::Branch(label, enabled, children) => MenuPreviewRow::Command {
+                    label: match layout::branch(self, &children) {
+                        Some(layout::Branch::Group { name, .. }) => name,
+                        Some(layout::Branch::Pair(title, value)) => format!("{title} · {value}"),
+                        None => label,
+                    },
+                    checked: false,
+                    submenu: true,
+                    enabled,
+                },
+            })
+            .collect()
+    }
+}
+
 fn item(label: &str, action: Action) -> Row {
     Row::Item(label.into(), action, None, true)
 }
@@ -1507,6 +1549,41 @@ mod tests {
                 .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn preview_follows_native_order_separators_checks_and_compact_default() {
+        let mut s = State {
+            running: true,
+            mode: "global".into(),
+            ..State::default()
+        };
+        assert!(s.menu_preview().iter().any(|row| matches!(
+            row, MenuPreviewRow::Command { label, submenu: true, .. } if label == "More actions"
+        )));
+        s.tray_menu = [
+            "tray_exit",
+            "separator",
+            "separator",
+            "proxies",
+            "outbound_modes",
+            "separator",
+        ]
+        .map(String::from)
+        .into();
+        s.tray_proxy_groups_display_mode = "hidden".into();
+        s.tray_inline_outbound_modes = true;
+        assert!(matches!(s.menu_preview().as_slice(), [
+            MenuPreviewRow::Command { label: first, .. },
+            MenuPreviewRow::Separator,
+            MenuPreviewRow::Command { checked: false, .. },
+            MenuPreviewRow::Command { label: selected, checked: true, submenu: false, .. },
+            MenuPreviewRow::Command { checked: false, .. },
+        ] if first == "Quit JetClash" && selected == "Global"));
+        s.dock_hidden = true;
+        assert!(matches!(s.menu_preview().first(),
+            Some(MenuPreviewRow::Command { label, enabled: true, .. }) if label == "Show JetClash"
+        ));
     }
 
     #[test]

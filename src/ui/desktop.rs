@@ -1198,6 +1198,82 @@ impl JetClash {
             self.notify(e.to_string(), true, cx);
         }
     }
+    fn tray_metadata(&self, p: &Preferences) -> TrayState {
+        TrayState {
+            update_available: self.app_update.offer().is_some(),
+            switch_failed: self.desktop.switches.warning(),
+            running: self.core.running,
+            core_started_at: self.core.started_at,
+            core_warning: dashboard::core_warning(&self.core),
+            restart_blocked: self.core.tun
+                || self.core.tun_unknown
+                || self.core.control_unavailable,
+            lightweight: self.desktop.lightweight,
+            system: self.core.system,
+            tun: tun::active(&self.core),
+            tun_unknown: tun::unknown(&self.core),
+            mode: self.state.network.mode.as_str().into(),
+            tray_speed: p.tray_speed,
+            tray_mode_label: cfg!(target_os = "macos") && p.tray_mode_label,
+            dock_hidden: cfg!(target_os = "macos") && !p.show_in_dock,
+            tray_style: p.tray_style,
+            tray_color: TrayColor::Status,
+            language: i18n::language().into(),
+            active: self.state.active.to_string(),
+            tray_menu: p.tray_menu.clone(),
+            tray_event: p.tray_event.clone(),
+            tray_inline_outbound_modes: p.tray_inline_outbound_modes,
+            tray_proxy_groups_display_mode: p.tray_proxy_groups_display_mode.clone(),
+            speed: self.tray_speed(),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn tray_preview(
+        &self,
+        menu: Vec<String>,
+        groups: &str,
+        inline_modes: bool,
+    ) -> Vec<jetclash_desktop::MenuPreviewRow> {
+        let prefs = &self.state.preferences;
+        let mut draft = self.tray_metadata(prefs);
+        draft.tray_menu = menu;
+        draft.tray_proxy_groups_display_mode = groups.to_owned();
+        draft.tray_inline_outbound_modes = inline_modes;
+        // Only the active profile and group headings appear at the top level.
+        // Keep node names, test results and action handlers out of the preview.
+        draft.profiles.push((
+            draft.active.clone(),
+            profiles::display_name(self.state.active()),
+        ));
+        if groups != "hidden" {
+            let hidden = hidden_groups(&self.groups, prefs.show_hidden_groups);
+            let mut remaining = 350;
+            for g in tray_groups(
+                &self.groups,
+                self.state.network.mode,
+                prefs.show_hidden_groups,
+            ) {
+                if remaining == 0 || draft.groups.len() == 50 {
+                    draft.more_groups = g.nodes.iter().any(|n| visible_node(n, &hidden));
+                    if draft.more_groups {
+                        break;
+                    }
+                    continue;
+                }
+                if !tray_choices(g, &hidden, &mut remaining).0.is_empty() {
+                    draft
+                        .groups
+                        .push((g.name.clone(), String::new(), vec![String::new()]));
+                    if groups != "inline" {
+                        break;
+                    }
+                }
+            }
+        }
+        draft.menu_preview()
+    }
+
     pub(super) fn sync_desktop(&mut self, cx: &mut Context<Self>) {
         if self.desktop.handle.is_none() {
             return;
@@ -1270,26 +1346,6 @@ impl JetClash {
             groups.push((g.name.clone(), now, nodes));
         }
         self.desktop.state = TrayState {
-            update_available: self.app_update.offer().is_some(),
-            switch_failed: self.desktop.switches.warning(),
-            running: self.core.running,
-            core_started_at: self.core.started_at,
-            core_warning: dashboard::core_warning(&self.core),
-            restart_blocked: self.core.tun
-                || self.core.tun_unknown
-                || self.core.control_unavailable,
-            lightweight: self.desktop.lightweight,
-            system: self.core.system,
-            tun: tun::active(&self.core),
-            tun_unknown: tun::unknown(&self.core),
-            mode: self.state.network.mode.as_str().into(),
-            tray_speed: p.tray_speed,
-            tray_mode_label: cfg!(target_os = "macos") && p.tray_mode_label,
-            dock_hidden: cfg!(target_os = "macos") && !p.show_in_dock,
-            tray_style: p.tray_style,
-            tray_color: TrayColor::Status,
-            language: i18n::language().into(),
-            active: self.state.active.to_string(),
             profiles: self
                 .state
                 .profiles
@@ -1306,11 +1362,7 @@ impl JetClash {
             more_groups: menu_groups
                 .flat_map(|g| &g.nodes)
                 .any(|n| visible_node(n, &hidden)),
-            tray_menu: p.tray_menu.clone(),
-            tray_event: p.tray_event.clone(),
-            tray_inline_outbound_modes: p.tray_inline_outbound_modes,
-            tray_proxy_groups_display_mode: p.tray_proxy_groups_display_mode.clone(),
-            speed: self.tray_speed(),
+            ..self.tray_metadata(p)
         };
         if let Some(handle) = &mut self.desktop.handle {
             if let Err(err) = handle.update(&self.desktop.state) {

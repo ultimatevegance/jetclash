@@ -2,6 +2,29 @@ use super::*;
 use jetclash_desktop::HOTKEYS;
 mod network;
 
+// Empty follows the platform. Show the effective action once and preserve
+// the automatic setting on unrelated edits.
+pub(super) fn tray_click_actions(saved: &str) -> [(Label, Label); 5] {
+    let automatic = saved.is_empty();
+    let menu = if automatic && cfg!(target_os = "macos") {
+        ""
+    } else {
+        "tray_menu"
+    };
+    let window = if automatic && !cfg!(target_os = "macos") {
+        ""
+    } else {
+        "main_window"
+    };
+    [
+        (menu, t("Open menu")),
+        (window, t("Show window")),
+        ("system_proxy", t("Toggle proxy")),
+        ("tun_mode", t("Toggle TUN")),
+        ("disabled", t("Do nothing")),
+    ]
+}
+
 fn port(v: &Values, key: Label) -> anyhow::Result<Option<u16>> {
     if v.get(key).trim().is_empty() {
         Ok(None)
@@ -151,9 +174,8 @@ impl JetClash {
                 form
             }
             "tray"=>{
-                Form::new(t("Customize tray"),Icon::Tray)
-                    .choice("event",t("Click action"),&pref.tray_event,vec![
-                        ("",t("Default")),("tray_menu",t("Menu")),("main_window",t("Show window")),("system_proxy",t("Toggle proxy")),("tun_mode",t("TUN mode")),("disabled",t("Do nothing"))])
+                Form::new(t("Customize menu"),Icon::Tray)
+                    .choice("event",t("Click action"),&pref.tray_event,tray_click_actions(&pref.tray_event).into())
                     .choice("groups",t("display::Proxy groups"),&pref.tray_proxy_groups_display_mode,
                         vec![(if pref.tray_proxy_groups_display_mode.is_empty(){""}else{"default"},t("Submenu")),("inline",t("Inline")),("hidden",t("Hidden"))])
                     .flag("inline",t("Show modes inline"),pref.tray_inline_outbound_modes)
@@ -318,23 +340,7 @@ fn edit_prefs(mut p: Preferences, key: Label, v: &Values, dark: bool) -> anyhow:
             }
         }
         "tray" => {
-            if v.on("menu") {
-                let menu = v.lines("menu");
-                ensure!(menu.len() <= 128, "{}", t("Show up to 128 tray items."));
-                ensure!(
-                    v.on("reset_menu")
-                        || menu.iter().any(|id| {
-                            match id.strip_prefix("tray_").unwrap_or(id) {
-                                "separator" => false,
-                                "proxies" => v.get("groups") != "hidden",
-                                _ => true,
-                            }
-                        }),
-                    "{}",
-                    t("Show at least one tray command.")
-                );
-                p.tray_menu = menu;
-            }
+            p.tray_menu = v.tray_order(&p.tray_menu)?;
             p.tray_event = v.get("event").into();
             p.tray_proxy_groups_display_mode = v.get("groups").into();
             p.tray_inline_outbound_modes = v.on("inline");
