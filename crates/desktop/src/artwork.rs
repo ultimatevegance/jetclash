@@ -9,6 +9,8 @@ pub enum TrayStyle {
     PurpleJet,
     PaperPlane,
     Paw,
+    Rocket,
+    Cat,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,13 +19,21 @@ pub enum TrayColor {
     /// Monochrome glyph and marks, using AppKit templates on macOS.
     Mono,
     /// Monochrome glyph with colored mode and routing marks.
-    #[cfg_attr(target_os = "macos", default)]
+    #[default]
     Status,
-    #[cfg_attr(not(target_os = "macos"), default)]
     Colored,
 }
 
 impl TrayStyle {
+    pub const ALL: [Self; 6] = [
+        Self::FlyCat,
+        Self::PurpleJet,
+        Self::PaperPlane,
+        Self::Paw,
+        Self::Rocket,
+        Self::Cat,
+    ];
+
     pub(crate) fn png(self, color: TrayColor) -> &'static [u8] {
         match color {
             TrayColor::Mono | TrayColor::Status => self.template_png(),
@@ -39,6 +49,8 @@ impl TrayStyle {
                 include_bytes!("../../../assets/tray/paper-plane-template.png")
             }
             Self::Paw => include_bytes!("../../../assets/tray/paw-template.png"),
+            Self::Rocket => include_bytes!("../../../assets/tray/rocket-template.png"),
+            Self::Cat => include_bytes!("../../../assets/tray/cat-template.png"),
             Self::FlyCat => include_bytes!("../../../assets/tray-template.png"),
         }
     }
@@ -49,6 +61,8 @@ impl TrayStyle {
             Self::PurpleJet => include_bytes!("../../../assets/tray/purple-jet.png"),
             Self::PaperPlane => include_bytes!("../../../assets/tray/paper-plane.png"),
             Self::Paw => include_bytes!("../../../assets/tray/paw.png"),
+            Self::Rocket => include_bytes!("../../../assets/tray/rocket.png"),
+            Self::Cat => include_bytes!("../../../assets/tray/cat.png"),
             #[cfg(target_os = "macos")]
             Self::FlyCat => include_bytes!("../../../assets/tray/flycat.png"),
             #[cfg(not(target_os = "macos"))]
@@ -71,6 +85,8 @@ mod tests {
                 (TrayStyle::PurpleJet, "purple_jet"),
                 (TrayStyle::PaperPlane, "paper_plane"),
                 (TrayStyle::Paw, "paw"),
+                (TrayStyle::Rocket, "rocket"),
+                (TrayStyle::Cat, "cat"),
             ] {
                 assert_eq!(serde_json::to_value(style).unwrap(), name);
                 let bytes = style.png(color);

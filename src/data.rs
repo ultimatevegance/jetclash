@@ -328,7 +328,10 @@ pub struct Preferences {
     pub close_on_switch: bool,
     pub auto_select_parent: bool,
     pub tray_speed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tray_mode_label: bool,
     pub tray_style: jetclash_desktop::TrayStyle,
+    /// Round-trip the old preference for backups. New icons always share one mode dot.
     pub tray_color: jetclash_desktop::TrayColor,
     pub tray_menu: Vec<String>,
     pub tray_event: String,
@@ -435,6 +438,7 @@ impl Default for Preferences {
             close_on_switch: false,
             auto_select_parent: false,
             tray_speed: false,
+            tray_mode_label: false,
             tray_style: Default::default(),
             tray_color: Default::default(),
             show_memory: true,
@@ -1226,17 +1230,20 @@ mod tests {
 
         let legacy: Preferences = serde_json::from_str(r#"{"tray_speed":true}"#)?;
         assert!(legacy.tray_speed);
+        assert!(!legacy.tray_mode_label);
         assert_eq!(legacy.tray_style, TrayStyle::FlyCat);
         assert_eq!(legacy.tray_color, TrayColor::default());
         let dir = tempfile::tempdir()?;
         let (store, mut state) = Store::open(dir.path().into())?;
         state.preferences.tray_style = TrayStyle::Paw;
         state.preferences.tray_color = TrayColor::Mono;
+        state.preferences.tray_mode_label = true;
         store.save(&state)?;
         drop(store);
         let (store, mut restored) = Store::open(dir.path().into())?;
         assert_eq!(restored.preferences.tray_style, TrayStyle::Paw);
         assert_eq!(restored.preferences.tray_color, TrayColor::Mono);
+        assert!(restored.preferences.tray_mode_label);
         assert!(
             serde_json::to_value(&restored.preferences)?
                 .get("tray_custom")

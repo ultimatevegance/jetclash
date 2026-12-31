@@ -2,9 +2,9 @@
 //! AppKit presentation for native menu items. The menu library still owns
 //! keyboard navigation, selection state and all action IDs.
 
-use super::{Row, display_name, latency, layout};
+use super::{Row, Status, display_name, latency, layout, status::Routing};
 use crate::{Action, LatencyTone, State, TrayLatency};
-use layout::{Branch, language};
+use layout::{Branch, caption, captions, language, summary};
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName,
@@ -23,7 +23,9 @@ unsafe extern "C" {
     fn jc_menu_watch_group(root: Object, menu: Object, identifier: usize);
     fn jc_menu_tracking(root: Object) -> bool;
     fn jc_menu_take_preview(root: Object) -> usize;
-    fn jc_menu_header(item: Object, status: Object, warning: bool, elapsed: f64);
+    fn jc_menu_header(item: Object, name: Object, status: Object, detail: Object, elapsed: f64);
+    fn jc_menu_bar_caption(line: Object, name: Object, labels: Object);
+    fn jc_menu_bar_adapt(item: Object);
     fn jc_menu_pair(item: Object, name: Object, value: Object);
     fn jc_menu_group(item: Object, name: Object, selection: Object, reading: Object);
     fn jc_menu_node(item: Object, name: Object, reading: Object, tone: i32);
@@ -111,6 +113,14 @@ fn native<T>(obj: &T) -> Object {
     std::ptr::from_ref(obj).cast()
 }
 
+pub(super) fn adapt_status_icon(icon: &TrayIcon) {
+    if let Some(item) = icon.ns_status_item() {
+        // The status item lives on the main thread. AppKit owns the new
+        // image and resolves its foreground again for each menu bar.
+        unsafe { jc_menu_bar_adapt(native(&*item)) };
+    }
+}
+
 fn string(text: &str) -> Retained<NSString> {
     NSString::from_str(text)
 }
@@ -158,17 +168,7 @@ fn style_update_item(item: &NSMenuItem, name: &str) {
 pub(super) fn style_command(item: &NSMenuItem, state: &State, action: &Action, text: &str) {
     let lang = language(state);
     match action {
-        Action::Show if layout::is_header(state, action, text) => {
-            let status = layout::core_status(state);
-            unsafe {
-                jc_menu_header(
-                    native(item),
-                    native(&*string(status)),
-                    state.core_warning.is_some(),
-                    layout::elapsed(state).map_or(-1.0, |d| d.as_secs_f64()),
-                )
-            }
-        }
+        Action::Show if layout::is_header(state, action, text) => style_header(item, state),
         Action::TestGroup(..) => unsafe { jc_menu_test(native(item), native(&*string(text))) },
         Action::CheckUpdates if state.update_available => {
             style_update_item(item, lang.tr("Check for Updates"));
@@ -259,15 +259,49 @@ pub(super) fn last_menu_item(ns_menu_ptr: *mut c_void) -> Option<Retained<NSMenu
     menu.itemAtIndex(count - 1)
 }
 
-/// `traffic` emits at most four characters per number, including a decimal
-/// point or a rounded 1024. Reserve a second column for the unit (B/s..EB/s).
+fn detail(state: &State) -> String {
+    let mut text = summary(state);
+    if state.running
+        && !matches!(
+            Status::from(state).routing,
+            Routing::Warning | Routing::Local
+        )
+    {
+        text.push('\n');
+        text.push_str(layout::core_status(state));
+    }
+    text
+}
+
+pub(super) fn style_header(item: &NSMenuItem, state: &State) {
+    let name = language(state).tr("Show JetClash");
+    let elapsed = layout::elapsed(state).map_or(-1.0, |d| d.as_secs_f64());
+    // All strings are borrowed. Tracking copies the tooltip for its clock.
+    unsafe {
+        jc_menu_header(
+            native(item),
+            native(&*string(name)),
+            native(&*string(&summary(state))),
+            native(&*string(&detail(state))),
+            elapsed,
+        );
+    }
+}
+
+/// Each complete rate fits in nine characters. Keep the arrow next to
+/// its value even at zero and reserve a fixed slot for each direction.
 pub(super) fn format_inline_speed(speed: &str) -> String {
     let trimmed = speed.trim();
+    if trimmed.is_empty() {
+        return format!(" ↓{:<9}  ↑{:<9}", "—", "—");
+    }
     if let Some((down, up)) = trimmed.strip_prefix('↓').and_then(|s| s.split_once('↑'))
         && let Some((rx, rx_unit)) = down.trim().split_once(' ')
         && let Some((tx, tx_unit)) = up.trim().split_once(' ')
     {
-        return format!(" ↓{rx:>4} {rx_unit:>4}  ↑{tx:>4} {tx_unit:>4}");
+        let down = format!("{rx} {rx_unit}");
+        let up = format!("{tx} {tx_unit}");
+        return format!(" ↓{down:<9}  ↑{up:<9}");
     }
     format!(" {trimmed}")
 }
@@ -275,21 +309,137 @@ pub(super) fn format_inline_speed(speed: &str) -> String {
 // Digit-only monospacing still lets punctuation, spaces and the unit shift
 // the status item. Apply the same fixed-pitch font to the complete label.
 fn speed_title(speed: &str) -> Retained<NSAttributedString> {
-    let font = NSFont::monospacedSystemFontOfSize_weight(12.0, unsafe { NSFontWeightMedium });
+    let font = NSFont::monospacedSystemFontOfSize_weight(11.0, unsafe { NSFontWeightMedium });
     attr_segment(&format_inline_speed(speed), &font, None)
 }
 
-pub(super) fn set_speed_title(icon: &TrayIcon, speed: &str) {
-    if speed.trim().is_empty() {
-        icon.set_title(None::<&str>);
-        return;
+/// The caption is measured only when language or status changes. Rate
+/// ticks append to a copy and leave both menu routes and tooltip untouched.
+#[derive(Default)]
+pub(super) struct Bar {
+    label: Option<Retained<NSMutableAttributedString>>,
+    show_speed: bool,
+}
+
+impl Bar {
+    fn new(state: &State) -> Self {
+        let label = state.tray_mode_label.then(|| {
+            let line = NSMutableAttributedString::new();
+            let name = string(caption(state));
+            let labels = string(&captions(state).join("\n"));
+            // The helper appends to our new mutable string and retains no arguments.
+            unsafe { jc_menu_bar_caption(native(&*line), native(&*name), native(&*labels)) };
+            line
+        });
+        Self {
+            label,
+            show_speed: state.tray_speed,
+        }
     }
-    icon.set_attributed_title(Some(&speed_title(speed)));
+
+    fn title(&self, speed: &str) -> Retained<NSMutableAttributedString> {
+        let title = NSMutableAttributedString::new();
+        if let Some(label) = &self.label {
+            title.appendAttributedString(label);
+        }
+        if self.show_speed {
+            title.appendAttributedString(&speed_title(speed));
+        }
+        title
+    }
+
+    pub(super) fn publish(&self, icon: &TrayIcon, speed: &str) {
+        if !self.show_speed && self.label.is_none() {
+            icon.set_title(None::<&str>);
+        } else {
+            icon.set_attributed_title(Some(&self.title(speed)));
+        }
+    }
+
+    pub(super) fn update(&mut self, icon: &TrayIcon, state: &State) -> anyhow::Result<()> {
+        let mut tooltip = format!("JetClash · {}", detail(state));
+        if state.tray_speed && state.running {
+            let lang = language(state);
+            tooltip.push_str(&format!(
+                "\n↓ {}   ↑ {}",
+                lang.tr("Download speed"),
+                lang.tr("Upload speed")
+            ));
+        }
+        icon.set_tooltip(Some(tooltip))?;
+        *self = Self::new(state);
+        self.publish(icon, &state.speed);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::format_inline_speed;
+    use super::{Bar, State, caption, captions, detail, format_inline_speed, summary};
+
+    #[test]
+    fn captions_and_rates_have_stable_native_widths_in_every_language() {
+        use objc2_app_kit::NSAttributedStringNSStringDrawing;
+        for lang in jetclash_i18n::LANGUAGES {
+            for tray_speed in [false, true] {
+                let mut state = State {
+                    tray_speed,
+                    tray_mode_label: true,
+                    language: lang.tag.into(),
+                    ..State::default()
+                };
+                let width = Bar::new(&state).title("").size().width;
+                assert!(width > 0.);
+                for (i, mode) in ["rule", "GLOBAL", "direct", "off", "warning"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    state.mode = mode.into();
+                    state.running = i < 3;
+                    state.switch_failed = i == 4;
+                    assert_eq!(caption(&state), captions(&state)[i]);
+                    let bar = Bar::new(&state);
+                    for speed in ["", " ↓0 B/s ↑0 B/s", " ↓1024 GB/s ↑1.85 MB/s"] {
+                        let title = bar.title(speed);
+                        let text = title.string().to_string();
+                        assert!(text.contains(caption(&state)));
+                        assert_eq!(text.contains('↓') && text.contains('↑'), tray_speed);
+                        assert!(
+                            (title.size().width - width).abs() < 0.01,
+                            "{} {text:?} {} vs {width}",
+                            lang.tag,
+                            title.size().width
+                        );
+                    }
+                }
+            }
+        }
+        let compact = Bar::new(&State::default());
+        assert_eq!(compact.title(" ↓0 B/s ↑0 B/s").length(), 0);
+    }
+
+    #[test]
+    fn route_is_explicit_and_unconfirmed_states_take_priority() {
+        let mut state = State {
+            running: true,
+            mode: "direct".into(),
+            ..State::default()
+        };
+        assert_eq!(summary(&state), "Direct · Core only");
+        state.system = true;
+        assert_eq!(summary(&state), "Direct · System proxy");
+        state.tun = true;
+        assert_eq!(detail(&state), "Direct · System proxy + TUN\nCore running");
+        state.system = false;
+        assert_eq!(summary(&state), "Direct · TUN");
+        state.running = false;
+        assert_eq!(summary(&state), "Core stopped");
+        state.tun_unknown = true;
+        assert_eq!(caption(&state), "Alert");
+        assert_eq!(detail(&state), "Retry TUN cleanup");
+        state.core_warning = Some("Proxy recovery needed");
+        assert_eq!(detail(&state), "Proxy recovery needed");
+    }
 
     #[test]
     fn inline_speed_formats_download_and_upload_on_one_line() {
@@ -299,7 +449,7 @@ mod tests {
         );
         assert_eq!(
             format_inline_speed(" ↓0 B/s ↑0 B/s"),
-            " ↓   0  B/s  ↑   0  B/s"
+            " ↓0 B/s      ↑0 B/s    "
         );
         assert_eq!(format_inline_speed(" 42 KB/s"), " 42 KB/s");
         assert_eq!(format_inline_speed("↑5 B/s ↓"), " ↑5 B/s ↓");

@@ -10,29 +10,56 @@ mod layout;
 #[cfg(target_os = "macos")]
 mod macos_style;
 mod status;
+pub use status::tray_mode_color;
 use status::{Ink, Status};
 
 impl TrayStyle {
-    /// Settings sample with Rule mode and system proxy enabled. Only AppKit
-    /// templates need a simulated foreground; other icons already include it.
+    /// Unselected options show only the silhouette. Only the chosen preset
+    /// previews the mode dot, so the legend cannot look like a second picker.
+    pub fn silhouette(self, dark: bool) -> Result<std::sync::Arc<[u8]>> {
+        let mut rgba = pixels(self.template_png(), 36)?;
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel[..3].fill(if dark { 255 } else { 0 });
+        }
+        Self::preview_image(rgba)
+    }
+
     pub fn settings_preview(self, color: TrayColor, dark: bool) -> Result<std::sync::Arc<[u8]>> {
+        self.mode_preview(color, dark, "rule")
+    }
+
+    /// Sample only. The active system proxy here never changes real routing.
+    pub fn mode_preview(
+        self,
+        color: TrayColor,
+        dark: bool,
+        mode: &str,
+    ) -> Result<std::sync::Arc<[u8]>> {
         const EDGE: u32 = 36;
         let state = State {
             tray_style: self,
             tray_color: color,
             running: true,
             system: true,
-            mode: "rule".into(),
+            mode: mode.into(),
             ..State::default()
         };
         let art = Artwork::new(&state, None, EDGE)?;
         let mut rgba = art.render(EDGE);
-        if dark && art.template() {
+        if dark && cfg!(target_os = "macos") && matches!(art.ink, Ink::Mono | Ink::Status(_)) {
             for pixel in rgba.as_chunks_mut::<4>().0 {
-                pixel[..3].fill(255);
+                if pixel[..3] == [0; 3] {
+                    pixel[..3].fill(255);
+                }
             }
         }
-        let image = image::RgbaImage::from_raw(EDGE, EDGE, rgba)
+        #[cfg(windows)]
+        let rgba = status::on_taskbar(rgba, art.ink, dark);
+        Self::preview_image(rgba)
+    }
+
+    fn preview_image(rgba: Vec<u8>) -> Result<std::sync::Arc<[u8]>> {
+        let image = image::RgbaImage::from_raw(36, 36, rgba)
             .ok_or_else(|| anyhow::anyhow!("Invalid tray preview dimensions"))?;
         let mut out = Cursor::new(Vec::new());
         image.write_to(&mut out, ImageFormat::Png)?;
@@ -52,7 +79,7 @@ impl Artwork {
     fn ink(state: &State) -> Ink {
         match state.tray_color {
             TrayColor::Mono => Ink::Mono,
-            TrayColor::Status => Ink::Status,
+            TrayColor::Status => Ink::Status(state.tray_style),
             TrayColor::Colored
                 if cfg!(target_os = "macos") && state.tray_style != TrayStyle::PurpleJet =>
             {
@@ -603,6 +630,15 @@ mod native {
 
     const EDGE: u32 = if cfg!(windows) { 32 } else { 36 };
 
+    #[cfg(windows)]
+    fn dark_taskbar() -> bool {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+            .is_ok_and(|light| light == 0)
+    }
+
     fn icon(rgba: Vec<u8>) -> Result<Icon> {
         // AppKit: 36 physical pixels at 18 points, avoiding a resize to
         // the status bar's 22 pt maximum. Windows ignores the scale.
@@ -815,6 +851,7 @@ mod native {
                     let ns_item = macos_style::last_menu_item(parent_ns).filter(|ns| {
                         macos_style::style_command(ns, state, &action, &text);
                         matches!(action, Action::TestGroup(..))
+                            || layout::is_header(state, &action, &text)
                     });
                     // Even a disabled test can become available in the open menu.
                     if enabled
@@ -894,11 +931,17 @@ mod native {
 
     pub(crate) struct Tray {
         icon: TrayIcon,
+        #[cfg(target_os = "macos")]
+        bar: macos_style::Bar,
         artwork: Artwork,
         menus: Menus<Menu>,
         last: Option<State>,
         #[cfg(windows)]
         header: Option<(MenuItem, Option<u64>)>,
+        #[cfg(windows)]
+        dark: bool,
+        #[cfg(windows)]
+        theme_check: std::time::Instant,
     }
 
     impl Tray {
@@ -908,7 +951,12 @@ mod native {
 
         pub(crate) fn new(state: State, png: Option<&[u8]>) -> Result<Self> {
             let artwork = Artwork::new(&state, png, EDGE)?;
-            let initial = icon(artwork.render(EDGE))?;
+            let initial = artwork.render(EDGE);
+            #[cfg(windows)]
+            let dark = dark_taskbar();
+            #[cfg(windows)]
+            let initial = status::on_taskbar(initial, artwork.ink, dark);
+            let initial = icon(initial)?;
             let builder = TrayIconBuilder::new().with_tooltip("JetClash");
             #[cfg(target_os = "macos")]
             let builder = if artwork.template() {
@@ -920,12 +968,22 @@ mod native {
             let builder = builder.with_icon(initial).with_menu_on_left_click(false);
             let mut tray = Self {
                 icon: builder.build()?,
+                #[cfg(target_os = "macos")]
+                bar: macos_style::Bar::default(),
                 artwork,
                 menus: Menus::new(),
                 last: None,
                 #[cfg(windows)]
                 header: None,
+                #[cfg(windows)]
+                dark,
+                #[cfg(windows)]
+                theme_check: std::time::Instant::now(),
             };
+            #[cfg(target_os = "macos")]
+            if state.tray_color == TrayColor::Status {
+                macos_style::adapt_status_icon(&tray.icon);
+            }
             tray.update(&state)?;
             Ok(tray)
         }
@@ -947,22 +1005,57 @@ mod native {
 
         pub(crate) fn update_speed(&mut self, speed: &str) -> Result<()> {
             if let Some(last) = &mut self.last {
+                #[cfg(windows)]
+                if last.speed != speed {
+                    Self::publish_tooltip(&self.icon, last, speed)?;
+                }
                 publish_speed(&mut last.speed, speed, |speed| {
                     #[cfg(target_os = "macos")]
-                    macos_style::set_speed_title(&self.icon, speed);
+                    self.bar.publish(&self.icon, speed);
                     #[cfg(windows)]
-                    self.icon
-                        .set_tooltip(Some(format!("JetClash {}", speed.trim()).trim_end()))?;
+                    let _ = speed;
                     Ok(())
                 })?;
             }
             Ok(())
         }
 
+        #[cfg(windows)]
+        fn publish_tooltip(icon: &TrayIcon, state: &State, speed: &str) -> Result<()> {
+            let status = layout::plain::tooltip(state, speed);
+            Ok(icon.set_tooltip(Some(format!("JetClash · {status}")))?)
+        }
+
         pub(crate) fn update(&mut self, state: &State) -> Result<()> {
             self.artwork.update(state, EDGE, |rgba, template| {
-                Self::publish_icon(&self.icon, rgba, template)
+                #[cfg(windows)]
+                let rgba = status::on_taskbar(rgba, Artwork::ink(state), self.dark);
+                Self::publish_icon(&self.icon, rgba, template)?;
+                #[cfg(target_os = "macos")]
+                if state.tray_color == TrayColor::Status {
+                    macos_style::adapt_status_icon(&self.icon);
+                }
+                Ok(())
             })?;
+            if self.last.as_ref().is_none_or(|last| {
+                last.language != state.language
+                    || Status::from(last) != Status::from(state)
+                    || last.running != state.running
+                    || last.tray_speed != state.tray_speed
+                    || last.tray_mode_label != state.tray_mode_label
+                    || last.core_warning != state.core_warning
+                    || last.switch_failed != state.switch_failed
+                    || last.tun_unknown != state.tun_unknown
+            }) {
+                #[cfg(target_os = "macos")]
+                self.bar.update(&self.icon, state)?;
+                #[cfg(windows)]
+                Self::publish_tooltip(&self.icon, state, &state.speed)?;
+                if let Some(last) = &mut self.last {
+                    last.speed.clone_from(&state.speed);
+                    last.tray_mode_label = state.tray_mode_label;
+                }
+            }
             self.update_speed(&state.speed)?;
             if let Some(last) = &mut self.last {
                 let stable = same_layout(last, state);
@@ -970,6 +1063,15 @@ mod native {
                     return Ok(());
                 }
                 if stable && can_recheck(last, state) {
+                    #[cfg(windows)]
+                    if (last.mode != state.mode
+                        || last.system != state.system
+                        || last.tun != state.tun)
+                        && let Some((item, seconds)) = &mut self.header
+                    {
+                        *seconds = layout::elapsed(state).map(|d| d.as_secs());
+                        item.set_text(layout::plain::header(state, *seconds));
+                    }
                     let relabel = visible(state, "proxies") && last.latencies != state.latencies;
                     let routes = self.menus.latest();
                     #[cfg(target_os = "macos")]
@@ -977,6 +1079,15 @@ mod native {
                         routes.tracking.refresh(last, state);
                     }
                     for route in routes.items.values_mut() {
+                        #[cfg(target_os = "macos")]
+                        if matches!(route.action, Action::Show)
+                            && let Some(item) = &route.ns_item
+                            && (last.mode != state.mode
+                                || last.system != state.system
+                                || last.tun != state.tun)
+                        {
+                            macos_style::style_header(item, state);
+                        }
                         #[cfg(target_os = "macos")]
                         if last.test_busy != state.test_busy
                             && matches!(route.action, Action::TestGroup(..))
@@ -1070,6 +1181,20 @@ mod native {
         }
 
         pub(crate) fn poll(&mut self, actions: &mut Vec<Action>) {
+            #[cfg(windows)]
+            if matches!(self.artwork.ink, Ink::Mono | Ink::Status(_))
+                && self.theme_check.elapsed().as_secs() >= 5
+            {
+                self.theme_check = std::time::Instant::now();
+                let dark = dark_taskbar();
+                if self.dark != dark {
+                    let rgba =
+                        status::on_taskbar(self.artwork.render(EDGE), self.artwork.ink, dark);
+                    if Self::publish_icon(&self.icon, rgba, false).is_ok() {
+                        self.dark = dark;
+                    }
+                }
+            }
             let ids = MenuEvent::receiver().try_iter().map(|event| event.id);
             if let Some(menu) = self.menus.drain(ids, actions) {
                 self.icon.set_menu(Some(Box::new(menu)));
@@ -1138,38 +1263,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_preview_matches_native_rule_and_system_artwork() {
-        for style in [
-            TrayStyle::FlyCat,
-            TrayStyle::PurpleJet,
-            TrayStyle::PaperPlane,
-            TrayStyle::Paw,
-        ] {
-            for color in [TrayColor::Mono, TrayColor::Colored, TrayColor::Status] {
-                let state = State {
-                    tray_style: style,
-                    tray_color: color,
-                    running: true,
-                    system: true,
-                    mode: "rule".into(),
-                    ..State::default()
-                };
-                let art = Artwork::new(&state, None, 36).unwrap();
-                let native = art.render(36);
-                for dark in [false, true] {
-                    let png = style.settings_preview(color, dark).unwrap();
-                    let sample = pixels(&png, 36).unwrap();
-                    if dark && art.template() {
-                        assert!(sample.as_chunks::<4>().0.iter().all(|p| p[..3] == [255; 3]));
-                        assert!(
-                            sample
+    fn all_mode_previews_match_the_native_icon_and_preserve_colored_marks() {
+        for mode in ["rule", "global", "direct"] {
+            for style in TrayStyle::ALL {
+                for color in [TrayColor::Mono, TrayColor::Colored, TrayColor::Status] {
+                    let state = State {
+                        tray_style: style,
+                        tray_color: color,
+                        running: true,
+                        system: true,
+                        mode: mode.into(),
+                        ..State::default()
+                    };
+                    let art = Artwork::new(&state, None, 36).unwrap();
+                    let native = art.render(36);
+                    for dark in [false, true] {
+                        let png = style.mode_preview(color, dark, mode).unwrap();
+                        let sample = pixels(&png, 36).unwrap();
+                        if dark && cfg!(target_os = "macos") && color != TrayColor::Colored {
+                            for (day, night) in native
+                                .as_chunks::<4>()
+                                .0
                                 .iter()
-                                .skip(3)
-                                .step_by(4)
-                                .eq(native.iter().skip(3).step_by(4))
-                        );
-                    } else {
-                        assert_eq!(sample, native);
+                                .zip(sample.as_chunks::<4>().0)
+                            {
+                                assert_eq!(day[3], night[3]);
+                                if day[..3] == [0; 3] {
+                                    assert_eq!(night[..3], [255; 3]);
+                                } else {
+                                    assert_eq!(day, night);
+                                }
+                            }
+                        } else if cfg!(windows) {
+                            assert_eq!(sample, status::on_taskbar(native.clone(), art.ink, dark));
+                        } else {
+                            assert_eq!(sample, native);
+                        }
                     }
                 }
             }
@@ -1260,14 +1389,7 @@ mod tests {
             tun: true,
             ..State::default()
         };
-        assert_eq!(
-            state.tray_color,
-            if cfg!(target_os = "macos") {
-                TrayColor::Status
-            } else {
-                TrayColor::Colored
-            }
-        );
+        assert_eq!(state.tray_color, TrayColor::Status);
         state.tray_color = TrayColor::Colored;
         let initial = state.clone();
         let mut art = Artwork::new(&state, None, 36).unwrap();
@@ -1299,13 +1421,8 @@ mod tests {
     }
 
     #[test]
-    fn switching_color_keeps_the_image_and_all_routing_marks() {
-        for tray_style in [
-            TrayStyle::FlyCat,
-            TrayStyle::PurpleJet,
-            TrayStyle::PaperPlane,
-            TrayStyle::Paw,
-        ] {
+    fn switching_color_keeps_the_image_and_single_mode_badge() {
+        for tray_style in TrayStyle::ALL {
             let mut state = State {
                 tray_style,
                 tray_color: TrayColor::Colored,
@@ -1329,8 +1446,8 @@ mod tests {
                     (true, false, false, false, "global"),
                     (true, false, false, false, "direct"),
                     (true, true, false, false, "rule"),
-                    (true, false, true, false, "rule"),
-                    (true, true, true, false, "rule"),
+                    (true, false, true, false, "global"),
+                    (true, true, true, false, "direct"),
                     (true, true, true, true, "rule"),
                 ] {
                     state.running = running;
@@ -1351,17 +1468,21 @@ mod tests {
                                 .any(|p| p[3] > 128 && (p[0] != p[1] || p[1] != p[2]));
                             assert_eq!(chromatic, color != TrayColor::Mono);
                             if color == TrayColor::Status {
-                                // The two colored marks are confined to opposite corners.
+                                // Color is confined to the center of each glyph.
+                                let (cx, cy) = tray_style.dot_center();
                                 let body = rgba.as_chunks::<4>().0.iter().enumerate().filter_map(
                                     |(i, p)| {
-                                        let (x, y) = (i % 36, i / 36);
-                                        (!(x < 15 && y < 15 || x >= 18 && y >= 18) && p[3] > 64)
-                                            .then_some(p)
+                                        let x = (i % 36) as f32 / 2. + 0.25;
+                                        let y = (i / 36) as f32 / 2. + 0.25;
+                                        ((x - cx).hypot(y - cy) > 4.25 && p[3] > 64).then_some(p)
                                     },
                                 );
                                 assert!(body.clone().all(|p| p[0] == p[1] && p[1] == p[2]));
                                 assert!(body.clone().any(|p| p[0] < 64));
-                                assert!(body.clone().any(|p| p[0] > 192));
+                                assert_eq!(
+                                    body.clone().any(|p| p[0] > 192),
+                                    !cfg!(target_os = "macos")
+                                );
                             }
                             assert!(seen.insert(rgba), "{tray_style:?}: {mode}");
                             Ok(())

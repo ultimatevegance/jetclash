@@ -49,7 +49,12 @@ static void tracking(NSMenu *root) {
 
 static void compactMenu(NSMenu *root) {
     NSMenuItem *header = [root addItemWithTitle:@"Show JetClash" action:nil keyEquivalent:@""];
-    jc_menu_header(header, @"Core running", false, 90);
+    jc_menu_header(header, @"Show JetClash", @"Global · System proxy + TUN", @"Global · System proxy + TUN\nCore running", 90);
+    assert([header.attributedTitle.string containsString:@"System proxy + TUN"]);
+    assert([header.accessibilityLabel hasPrefix:@"Show JetClash"]);
+    jc_menu_header(header, @"Show JetClash", @"Rule · Core only", @"Rule · Core only", 90);
+    assert([header.attributedTitle.string containsString:@"Core only"]);
+    assert(![header.attributedTitle.string containsString:@"Global"]);
     [root addItem:NSMenuItem.separatorItem];
     [root addItemWithTitle:@"Stop core" action:nil keyEquivalent:@""];
     NSMenuItem *mode = [root addItemWithTitle:@"Proxy mode" action:nil keyEquivalent:@""];
@@ -153,15 +158,48 @@ static void liveNodeWidths(void) {
     assert([nodes itemAtIndex:2].state == NSControlStateValueOn);
 }
 
+static NSBitmapImageRep *canvas(void) {
+    return [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:36 pixelsHigh:36
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+        bytesPerRow:0 bitsPerPixel:0];
+}
+
+static void statusAppearance(void) {
+    NSBitmapImageRep *art = canvas();
+    NSUInteger body[] = {0, 0, 0, 255}, badge[] = {30, 220, 148, 255};
+    for (NSInteger y = 0; y < 36; y++) {
+        for (NSInteger x = 0; x < 28; x++)
+            [art setPixel:(x < 16 ? body : badge) atX:x y:y];
+    }
+    NSImage *source = [[NSImage alloc] initWithSize:NSMakeSize(18, 18)];
+    [source addRepresentation:art];
+    NSImage *image = adaptiveStatusIcon(source);
+    for (NSAppearanceName name in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAppearanceNameAqua]) {
+        NSBitmapImageRep *rep = canvas();
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+        [[NSAppearance appearanceNamed:name] performAsCurrentDrawingAppearance:^{
+            [image drawInRect:NSMakeRect(0, 0, 36, 36)];
+        }];
+        [NSGraphicsContext restoreGraphicsState];
+        NSColor *glyph = [rep colorAtX:9 y:16], *dot = [rep colorAtX:22 y:16];
+        assert(glyph.alphaComponent > .7);
+        assert([name isEqual:NSAppearanceNameAqua] ? glyph.redComponent < .2 : glyph.redComponent > .8);
+        assert(dot.greenComponent > .7 && dot.redComponent < .3 && dot.alphaComponent > .9);
+        assert([rep colorAtX:32 y:16].alphaComponent < .01);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        statusAppearance();
         NSMenu *root = [[NSMenu alloc] initWithTitle:@"JetClash"];
         root.autoenablesItems = NO;
         tracking(root);
         compactMenu(root);
         liveNodeWidths();
-        puts("PASS: native checks, compact widths, preview cancellation and in-place readings");
+        puts("PASS: system appearance, native checks, compact widths, preview cancellation and in-place readings");
     }
     return 0;
 }

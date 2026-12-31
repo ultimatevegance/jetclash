@@ -2,6 +2,7 @@
 //! Shared presentation for native tray menus. A branch is identified
 //! from its actions, never by parsing translated titles or subscription text.
 
+use super::status::{ProxyMode, Routing};
 use super::*;
 use jetclash_i18n::Language;
 use std::collections::HashSet;
@@ -13,7 +14,7 @@ pub(super) fn language(state: &State) -> &'static Language {
 }
 
 pub(super) fn elapsed(state: &State) -> Option<Duration> {
-    if !state.running || state.core_warning.is_some() {
+    if !state.running || Status::from(state).routing == Routing::Warning {
         return None;
     }
     Instant::now().checked_duration_since(state.core_started_at?)
@@ -27,6 +28,55 @@ pub(super) fn core_status(state: &State) -> &'static str {
             "Core stopped"
         })
     })
+}
+
+pub(super) fn captions(state: &State) -> [&'static str; 5] {
+    let lang = language(state);
+    [
+        lang.tr("Rule"),
+        lang.tr("Global"),
+        lang.tr("Direct"),
+        lang.tr(jetclash_i18n::msgid!("tray", "Off")),
+        lang.tr(jetclash_i18n::msgid!("tray", "Alert")),
+    ]
+}
+
+pub(super) fn caption(state: &State) -> &'static str {
+    let status = Status::from(state);
+    let labels = captions(state);
+    match (status.routing, status.mode) {
+        (Routing::Warning, _) => labels[4],
+        (Routing::Stopped, _) => labels[3],
+        (_, ProxyMode::Rule) => labels[0],
+        (_, ProxyMode::Global) => labels[1],
+        (_, ProxyMode::Direct) => labels[2],
+    }
+}
+
+pub(super) fn summary(state: &State) -> String {
+    let lang = language(state);
+    let route = match Status::from(state).routing {
+        Routing::Warning => {
+            return state
+                .core_warning
+                .unwrap_or_else(|| {
+                    if state.tun_unknown {
+                        lang.tr("Retry TUN cleanup")
+                    } else {
+                        lang.tr("Switch failed. Open JetClash")
+                    }
+                })
+                .to_owned();
+        }
+        Routing::Stopped => return core_status(state).into(),
+        Routing::Local => lang
+            .tr(jetclash_i18n::msgid!("tray", "Core only"))
+            .to_owned(),
+        Routing::System => lang.tr("System proxy").to_owned(),
+        Routing::Tun => "TUN".to_owned(),
+        Routing::Both => format!("{} + TUN", lang.tr("System proxy")),
+    };
+    format!("{} · {route}", caption(state))
 }
 
 pub(super) fn is_header(state: &State, action: &Action, text: &str) -> bool {
@@ -120,13 +170,22 @@ pub(super) fn untested(state: &State) -> &'static str {
 pub(super) mod plain {
     use super::*;
 
+    pub(in crate::tray) fn tooltip(state: &State, speed: &str) -> String {
+        let mut text = summary(state);
+        if state.running && state.tray_speed && !speed.trim().is_empty() {
+            text.push('\n');
+            text.push_str(speed.trim());
+        }
+        text
+    }
+
     // Escape user text first. Only our own separator may create a column.
     pub(super) fn pair(left: &str, right: &str) -> String {
         format!("{}\t{}", label(left), label(right))
     }
 
     pub(in crate::tray) fn header(state: &State, seconds: Option<u64>) -> String {
-        let mut status = core_status(state).to_owned();
+        let mut status = summary(state);
         if let Some(s) = seconds {
             use std::fmt::Write;
             let _ = write!(status, "  {:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
@@ -392,6 +451,36 @@ mod tests {
         state.core_started_at = Some(now);
         assert!(!same_layout(&healthy, &state));
         assert!(elapsed(&state) < elapsed(&healthy));
+    }
+
+    #[test]
+    fn header_and_tooltip_share_the_route_without_leaking_profile_names() {
+        let mut state = State {
+            running: true,
+            tun: true,
+            system: true,
+            mode: "global".into(),
+            profiles: vec![("id".into(), "private".into())],
+            ..State::default()
+        };
+        let speed = " ↓9 MB/s ↑1 KB/s";
+        assert_eq!(plain::tooltip(&state, speed), "Global · System proxy + TUN");
+        assert_eq!(
+            plain::header(&state, None),
+            "JetClash\tGlobal · System proxy + TUN"
+        );
+        state.tray_speed = true;
+        assert_eq!(
+            plain::tooltip(&state, speed),
+            "Global · System proxy + TUN\n↓9 MB/s ↑1 KB/s"
+        );
+        state.running = false;
+        assert_eq!(plain::tooltip(&state, speed), "Core stopped");
+        state.switch_failed = true;
+        assert_eq!(
+            plain::tooltip(&state, speed),
+            "Switch failed. Open JetClash"
+        );
     }
 
     #[test]

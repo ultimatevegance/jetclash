@@ -548,6 +548,22 @@ impl JetClash {
                 }
                 Section::Desktop => {
                     setting!("tray", Tray, t("Tray menu and click action"), "");
+                    #[cfg(target_os = "macos")]
+                    {
+                        setting!(
+                            "tray-mode-label",
+                            Globe,
+                            t("Show mode name in menu bar"),
+                            pref.tray_mode_label
+                        );
+                        setting!(
+                            "speed",
+                            Trend,
+                            t("tray::Show speed in menu bar"),
+                            pref.tray_speed
+                        );
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     setting!("speed", Trend, t("Show speed in tray"), pref.tray_speed);
                     setting!(
                         "hotkeys-enabled",
@@ -765,6 +781,8 @@ impl JetClash {
             "start-core" => self.prefs(cx, |p| p.start_core = !p.start_core),
             "lite" => self.lite(w, cx),
             "speed" => self.prefs(cx, |p| p.tray_speed = !p.tray_speed),
+            #[cfg(target_os = "macos")]
+            "tray-mode-label" => self.prefs(cx, |p| p.tray_mode_label = !p.tray_mode_label),
             "compact" => self.prefs(cx, |p| p.compact = !p.compact),
             "window-blur" => self.prefs(cx, |p| p.window_blur = !p.window_blur),
             "collapsed" => self.prefs(cx, |p| p.collapsed = !p.collapsed),

@@ -98,7 +98,9 @@ pub struct State {
     pub mode: String,
     /// Whether menu-bar speed display is enabled in preferences.
     pub tray_speed: bool,
-    /// Empty hides the macOS menu-bar title.
+    /// On macOS use a mode caption and a single activity mark on the icon.
+    pub tray_mode_label: bool,
+    /// Empty when no live rates are available.
     pub speed: String,
     pub language: String,
     /// (ID, display name), in menu order.
@@ -128,7 +130,7 @@ pub struct State {
     pub tray_proxy_groups_display_mode: String,
 }
 
-pub use tray::{DEFAULT_TRAY_MENU, tray_key};
+pub use tray::{DEFAULT_TRAY_MENU, tray_key, tray_mode_color};
 
 /// Editable functions in the order used by Clash Verge Rev's hotkey viewer.
 /// Each tuple is (settings ID, English msgid). System shortcuts
@@ -284,8 +286,8 @@ impl Desktop {
         self.tray.update(state)
     }
 
-    /// Publish the formatted rate (empty clears it) in the macOS menu bar
-    /// or the Windows/Linux tooltip. Full snapshots also include the rate.
+    /// Publish the formatted rate in the menu bar or tray tooltip. An empty
+    /// sample leaves placeholders in an enabled macOS rate display.
     pub fn update_speed(&mut self, speed: &str) -> Result<()> {
         self.tray.update_speed(speed)
     }

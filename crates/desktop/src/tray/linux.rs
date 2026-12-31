@@ -60,7 +60,7 @@ impl<const MENU: bool> ksni::Tray for Item<MENU> {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: self.title(),
-            description: self.0.speed.clone(),
+            description: layout::plain::tooltip(&self.0.state, &self.0.speed),
             ..Default::default()
         }
     }
@@ -315,7 +315,16 @@ mod tests {
             online: Arc::default(),
         });
         assert_eq!(item.tool_tip().title, "JetClash");
-        assert_eq!(item.tool_tip().description, "↓1 KB/s");
+        assert_eq!(item.tool_tip().description, "Core stopped");
+        let state = Arc::make_mut(&mut item.0.state);
+        state.running = true;
+        state.tray_speed = true;
+        state.system = true;
+        state.mode = "direct".into();
+        assert_eq!(
+            item.tool_tip().description,
+            "Direct · System proxy\n↓1 KB/s"
+        );
         item.activate(0, 0);
         Arc::make_mut(&mut item.0.state).tray_event = "disabled".into();
         item.activate(0, 0);

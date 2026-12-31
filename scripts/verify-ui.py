@@ -10,7 +10,7 @@ the driver with the offline GitHub rule preview and IP lookup fixtures.
 exercises the three charts, search, sorting and related connections.
 --app-update-only runs the offline update preview and IP privacy checks without
 starting the core or any test servers. It never clicks Install or a release URL.
---tray-icon-only checks built-in tray icons, colors, previews and persistence offline.
+--tray-icon-only checks single-choice tray icons, previews and persistence offline.
 --profiles-only checks pinned order, partial failure, retry and filtered refresh on loopback.
 --diagnostics-only exercises offline IP and media fixtures and six local sites.
 --ai-only checks both AI services with fixed addresses and no provider traffic.
@@ -1933,24 +1933,34 @@ def profiles_only(language, output):
 
 
 def tray_icon_only(language, output):
-    styles = ("fly_cat", "purple_jet", "paper_plane", "paw")
-    colors = ("mono", "colored", "status")
+    styles = ("fly_cat", "purple_jet", "paper_plane", "paw", "rocket", "cat")
     translations = {} if language == "en" else json.loads(
         (ROOT / f"crates/i18n/locales/{language}.json").read_text())
-    caption = " · ".join(translations.get(k, k) for k in ("Preview", "Rule", "System proxy"))
+    title = "Menu bar icon" if sys.platform == "darwin" else "Tray icon"
 
     def desktop(app):
         app.click("settings")
         app.click("section-4")
         app.wait_visible("tray-icon-preview")
 
-    def check(app, style, color):
-        assert app.element("tray-icon-preview")["label"] == caption
+    def bar(app, labeled, speed):
+        app.run("wait 220")
+        sample = app.element("tray-status-sample", labeled or speed)
+        sample = sample["label"] if sample else ""
+        assert (translations.get("Rule", "Rule") in sample) == labeled
+        assert ("↓" in sample and "↑" in sample) == speed
+        prefs = app.preferences()
+        assert prefs.get("tray_mode_label", False) == labeled and prefs.get("tray_speed", False) == speed
+
+    def check(app, style):
+        assert app.element("tray-icon-preview")["label"] == translations.get(title, title)
+        for mode in ("Rule", "Global", "Direct"):
+            assert app.element("tray-sample-" + mode.lower())["label"] == translations.get(mode, mode)
         for name in styles:
             key = "tray-style-" + name.replace("_", "-")
             assert app.element(key)["selected"] == (style == name), key
-        for name in colors:
-            assert app.element("tray-color-" + name)["selected"] == (color == name), name
+        for name in ("mono", "colored", "status"):
+            app.element("tray-color-" + name, False)
         for key in ("tray-style-custom", "tray-icon-import", "tray-icon-remove"):
             app.element(key, False)
         deadline = time.monotonic() + 5
@@ -1958,9 +1968,10 @@ def tray_icon_only(language, output):
             prefs = app.preferences()
             saved = prefs.get("tray_style"), prefs.get("tray_color")
             assert "tray_custom" not in prefs
-            if saved == (style, color):
+            # Preserve legacy color data for a downgrade. It is no longer a choice.
+            if saved == (style, "mono"):
                 return
-            assert time.monotonic() < deadline, (saved, style, color)
+            assert time.monotonic() < deadline, (saved, style)
             app.run("wait 100")
 
     with tempfile.TemporaryDirectory(dir=output) as temp:
@@ -1972,39 +1983,46 @@ def tray_icon_only(language, output):
                     preferences=dict(start_core=False, auto_restart=False, hotkeys_enabled=False,
                                      check_app_on_launch=False, auto_check_update=False,
                                      home_ip=False, home_sites=False, test_sites=[],
-                                     tray_style="fly_cat", tray_color="status"))
+                                     tray_style="fly_cat", tray_color="mono"))
         state = home / "state.json"
         state.write_text(json.dumps(seed))
         with Driver(home, language, output) as app:
             desktop(app)
-            color = "status"
-            check(app, "fly_cat", color)
-            for style in ("purple_jet", "fly_cat", "paper_plane", "paw"):
+            check(app, "fly_cat")
+            app.shot("tray-presets")
+            if sys.platform == "darwin":
+                bar(app, False, False)
+                app.click("speed")
+                bar(app, False, True)
+                app.shot("tray-icon-and-speed")
+                app.click("tray-mode-label")
+                bar(app, True, True)
+                app.shot("tray-mode-and-speed")
+                app.click("speed")
+                bar(app, True, False)
+            for style in ("purple_jet", "fly_cat", "paper_plane", "paw", "rocket", "cat"):
                 app.click("tray-style-" + style.replace("_", "-"))
-                check(app, style, color)
-                for color in colors:
-                    app.click("tray-color-" + color)
-                    check(app, style, color)
-                if style == "paper_plane":
-                    app.shot("tray-paper-plane-status")
-            app.click("tray-color-colored")
-            check(app, "paw", "colored")
+                check(app, style)
+                if style == "rocket":
+                    app.shot("tray-rocket")
+            assert json.loads(state.read_text())["network"]["mode"] == "rule"
 
         with Driver(home, language, output) as app:
             desktop(app)
-            check(app, "paw", "colored")
-            app.shot("tray-paw-reopened")
-
+            check(app, "cat")
+            if sys.platform == "darwin":
+                bar(app, True, False)
+                app.click("tray-mode-label")
+                bar(app, False, False)
+            app.shot("tray-cat-reopened")
             app.run("resize 820 560")
-            app.click("tray-color-mono")
-            check(app, "paw", "mono")
-            app.click("tray-style-purple-jet")
-            check(app, "purple_jet", "mono")
-            app.shot("tray-purple-jet-narrow")
+            app.click("tray-style-rocket")
+            check(app, "rocket")
+            app.shot("tray-rocket-narrow")
 
         with Driver(home, language, output) as app:
             desktop(app)
-            check(app, "purple_jet", "mono")
+            check(app, "rocket")
     print(f"Offline tray icon checks passed. Screenshots: {output.relative_to(ROOT)}")
 
 

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::State;
+use super::{State, TrayStyle};
+
+/// Use the same RGB value in the settings legend and the native icon.
+pub fn tray_mode_color(mode: &str) -> u32 {
+    let [r, g, b] = ProxyMode::parse(mode).color();
+    u32::from_be_bytes([0, r, g, b])
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProxyMode {
@@ -49,9 +55,39 @@ pub(super) struct Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ink {
     Mono,
-    Status,
+    Status(TrayStyle),
     Tinted,
     Original,
+}
+
+impl TrayStyle {
+    /// Optical center of each silhouette, in the 18 pt menu-bar coordinate space.
+    /// Keep the indicator clear of faces, wings, tails and the rocket exhaust.
+    pub(super) fn dot_center(self) -> (f32, f32) {
+        match self {
+            Self::FlyCat => (9., 12.75),
+            Self::PurpleJet => (9., 8.5),
+            Self::PaperPlane => (9.75, 10.75),
+            Self::Paw => (9., 12.5),
+            Self::Rocket => (9., 7.75),
+            Self::Cat => (7.1, 12.75),
+        }
+    }
+}
+
+/// Windows uses the taskbar appearance independently of the app. Keep the
+/// contrasting outline, alpha and the status colors intact.
+#[cfg(any(windows, test))]
+pub(super) fn on_taskbar(mut rgba: Vec<u8>, ink: Ink, dark: bool) -> Vec<u8> {
+    if dark && matches!(ink, Ink::Mono | Ink::Status(_)) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            if pixel[0] == pixel[1] && pixel[1] == pixel[2] {
+                let inverse = 255 - pixel[0];
+                pixel[..3].fill(inverse);
+            }
+        }
+    }
+    rgba
 }
 
 impl Status {
@@ -70,14 +106,15 @@ impl Status {
     fn paint(self, base: &[u8], edge: u32, ink: Ink) -> Vec<u8> {
         let mut rgba = base.to_vec();
         let mono = ink == Ink::Mono;
-        let silhouette = matches!(ink, Ink::Mono | Ink::Tinted);
-        if matches!(ink, Ink::Mono | Ink::Status) {
+        let adaptive = cfg!(target_os = "macos") && matches!(ink, Ink::Status(_));
+        let silhouette = matches!(ink, Ink::Mono | Ink::Tinted) || adaptive;
+        if matches!(ink, Ink::Mono | Ink::Status(_)) {
             for pixel in rgba.as_chunks_mut::<4>().0 {
                 pixel[..3].fill(0);
             }
-            // AppKit would recolor the marks on a template. Use a white
-            // keyline around the black glyph before compositing color.
-            if ink == Ink::Status {
+            // AppKit tints the glyph separately from the colored marks.
+            // Other hosts can put a dark taskbar underneath a light app.
+            if !mono && !adaptive {
                 outline(&mut rgba, edge as usize);
             }
         } else if ink == Ink::Tinted && self.routing != Routing::Stopped {
@@ -96,72 +133,41 @@ impl Status {
         let scale = edge as f32 / 18.;
         let coverage = |distance: f32| (0.5 - distance * scale).clamp(0., 1.);
 
-        // Templates distinguish modes by shape; original artwork uses a color dot.
-        if ink != Ink::Tinted && !matches!(self.routing, Routing::Stopped | Routing::Warning) {
-            let mode_color = self.mode.color();
-            for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let x = ((i as u32 % edge) as f32 + 0.5) / scale - 3.8;
-                let y = ((i as u32 / edge) as f32 + 0.5) / scale - 3.8;
-                let outer = match (mono, self.mode) {
-                    (true, ProxyMode::Global) => {
-                        (x.abs() + y.abs() - 2.9) * std::f32::consts::FRAC_1_SQRT_2
-                    }
-                    (true, ProxyMode::Direct) => y.abs().max(x.abs() - 1.6) - 0.9,
-                    _ => x.hypot(y) - 2.35,
-                };
-                let surround = coverage(outer - 0.75);
-                if surround == 0. {
-                    continue;
-                }
-                let fill = coverage(outer);
-                let original = pixel[3] as f32 / 255. * (1. - surround);
-                if mono {
-                    pixel[3] = ((original + fill) * 255.).round() as u8;
-                    continue;
-                }
-                let alpha = original + surround;
-                for (channel, (ink, stroke)) in pixel[..3]
-                    .iter_mut()
-                    .zip(mode_color.into_iter().zip([9, 18, 49]))
-                {
-                    *channel = ((*channel as f32 * original
-                        + ink as f32 * fill
-                        + stroke as f32 * (surround - fill))
-                        / alpha)
-                        .round() as u8;
-                }
-                pixel[3] = (alpha * 255.).round() as u8;
-            }
-        }
-
+        // A single shared dot changes color with the mode. The legacy
+        // monochrome template needs a shape cue because it has no color.
+        let centered = matches!(ink, Ink::Status(_));
+        let (cx, cy) = match ink {
+            Ink::Status(style) => style.dot_center(),
+            _ => (14., 14.),
+        };
         let badge_color = match self.routing {
-            Routing::Local => return rgba,
             Routing::Stopped => [255, 177, 97],
-            Routing::System => [63, 235, 186],
-            Routing::Tun => [91, 202, 255],
-            Routing::Both => [201, 166, 255],
-            Routing::Warning => [255, 117, 101],
+            Routing::Warning => [255, 103, 92],
+            _ => self.mode.color(),
         };
         for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let offset = |v: u32| ((v as f32 + 0.5) / scale - 14.).abs();
-            let x = offset(i as u32 % edge);
-            let y = offset(i as u32 / edge);
+            let x = (((i as u32 % edge) as f32 + 0.5) / scale - cx).abs();
+            let dy = ((i as u32 / edge) as f32 + 0.5) / scale - cy;
+            let y = dy.abs();
             let outer = match self.routing {
-                // Exclamation mark, including a gap in the monochrome template.
-                Routing::Warning => {
-                    let dy = (i as u32 / edge) as f32 / scale + 0.5 / scale - 14.;
-                    x.max((dy + 1.75).abs() - 1.25).min(x.hypot(dy - 2.4)) - 1.
-                }
-                Routing::Stopped => (x - 2.).max(0.).hypot(y) - 1.,
-                Routing::System => x.hypot(y) - 3.,
-                _ => (x + y - 3.8) * std::f32::consts::FRAC_1_SQRT_2,
+                Routing::Warning => x.max((dy + 1.35).abs() - 1.).min(x.hypot(dy - 1.9)) - 0.85,
+                Routing::Stopped => (x - 1.6).max(0.).hypot(y) - 0.9,
+                _ if centered => x.hypot(y) - 2.35,
+                _ => match self.mode {
+                    ProxyMode::Rule => x.hypot(y) - 3.15,
+                    ProxyMode::Global => (x + y - 3.95) * std::f32::consts::FRAC_1_SQRT_2,
+                    ProxyMode::Direct => {
+                        let (a, b) = (x - 1.85, y - 1.85);
+                        a.max(0.).hypot(b.max(0.)) + a.max(b).min(0.) - 1.05
+                    }
+                },
             };
-            let surround = coverage(outer - 0.8);
+            let surround = coverage(outer - if centered { 0.65 } else { 0.8 });
             if surround == 0. {
                 continue;
             }
-            let fill = if self.routing == Routing::Both {
-                coverage(outer).min(coverage(1.35 - x.hypot(y)))
+            let fill = if self.routing == Routing::Local {
+                coverage(outer).min(coverage(-outer - if centered { 1. } else { 1.35 }))
             } else {
                 coverage(outer)
             };
@@ -208,13 +214,10 @@ fn outline(rgba: &mut [u8], edge: usize) {
 impl From<&State> for Status {
     fn from(state: &State) -> Self {
         let mode = ProxyMode::parse(&state.mode);
-        if state.switch_failed || state.tun_unknown {
-            return Self {
-                routing: Routing::Warning,
-                mode,
-            };
-        }
         let routing = match (state.running, state.system, state.tun) {
+            _ if state.switch_failed || state.tun_unknown || state.core_warning.is_some() => {
+                Routing::Warning
+            }
             (false, _, _) => Routing::Stopped,
             (true, false, false) => Routing::Local,
             (true, true, false) => Routing::System,
@@ -267,6 +270,80 @@ mod tests {
     }
 
     #[test]
+    fn taskbar_theme_reverses_only_the_monochrome_artwork() {
+        let sample = vec![0, 0, 0, 127, 255, 255, 255, 40, 48, 156, 255, 255];
+        let ink = Ink::Status(TrayStyle::FlyCat);
+        assert_eq!(on_taskbar(sample.clone(), ink, false), sample);
+        assert_eq!(on_taskbar(sample.clone(), Ink::Original, true), sample);
+        let dark = on_taskbar(sample.clone(), ink, true);
+        assert_eq!(dark, [255, 255, 255, 127, 0, 0, 0, 40, 48, 156, 255, 255]);
+        assert_eq!(on_taskbar(dark, ink, true), sample);
+    }
+
+    #[test]
+    fn every_preset_uses_the_same_center_dot_and_survives_16px_scaling() {
+        for style in TrayStyle::ALL {
+            for edge in [32, 36, 48] {
+                let base = super::super::pixels(style.template_png(), edge).unwrap();
+                let (cx, cy) = style.dot_center();
+                let scaled = |v: f32| (v * edge as f32 / 18.) as u32;
+                let mut seen = std::collections::HashSet::new();
+                for mode in ["rule", "global", "direct"] {
+                    let draw = |routing| {
+                        Status {
+                            mode: ProxyMode::parse(mode),
+                            routing,
+                        }
+                        .render(&base, edge, Ink::Status(style))
+                    };
+                    assert_eq!(draw(Routing::System), draw(Routing::Tun));
+                    assert_eq!(draw(Routing::System), draw(Routing::Both));
+                    for route in [Routing::System, Routing::Local] {
+                        let icon = image::RgbaImage::from_raw(edge, edge, draw(route)).unwrap();
+                        let [r, g, b, alpha] = icon.get_pixel(scaled(cx), scaled(cy)).0;
+                        let filled = alpha == 255
+                            && u32::from_be_bytes([0, r, g, b]) == tray_mode_color(mode);
+                        assert_eq!(filled, route == Routing::System, "{style:?} {edge} {mode}");
+                        let small = image::imageops::resize(
+                            &icon,
+                            16,
+                            16,
+                            image::imageops::FilterType::Triangle,
+                        );
+                        let mask: Vec<_> = small
+                            .pixels()
+                            .map(|p| (p[3] > 127, p[0] > 125, p[1] > 128, p[2] > 180))
+                            .collect();
+                        assert!(seen.insert(mask), "{style:?} {edge} {mode} {route:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_badge_encodes_mode_and_activation_but_keeps_route_details_in_tooltip() {
+        let edge = 36;
+        let base =
+            super::super::pixels(include_bytes!("../../../../assets/tray-template.png"), edge)
+                .unwrap();
+        let draw = |mode, routing| Status { mode, routing }.render(&base, edge, Ink::Mono);
+        let active = draw(ProxyMode::Rule, Routing::System);
+        assert_eq!(active, draw(ProxyMode::Rule, Routing::Tun));
+        assert_eq!(active, draw(ProxyMode::Rule, Routing::Both));
+        let mut seen = std::collections::HashSet::from([active.clone()]);
+        for route in [Routing::Local, Routing::Stopped, Routing::Warning] {
+            assert!(seen.insert(draw(ProxyMode::Rule, route)));
+        }
+        let local = draw(ProxyMode::Rule, Routing::Local);
+        for (i, (&a, &b)) in local.iter().zip(&active).enumerate() {
+            if a != b {
+                assert!(i / 4 % 36 >= 18 && i / 4 / 36 >= 18);
+            }
+        }
+    }
+
+    #[test]
     fn proxy_modes_produce_distinct_colored_icons() {
         for (edge, silhouette, png) in [
             (
@@ -301,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn all_six_marks_survive_taskbar_downsampling() {
+    fn modes_active_and_inactive_plus_stop_and_warning_survive_downsampling() {
         for (edge, silhouette, png) in [
             (
                 36,
@@ -321,18 +398,17 @@ mod tests {
         ] {
             let base = super::super::pixels(png, edge).unwrap();
             let mut marks = std::collections::HashSet::new();
-            for routing in [
-                Routing::Stopped,
-                Routing::Local,
-                Routing::System,
-                Routing::Tun,
-                Routing::Both,
-                Routing::Warning,
+            for (mode, routing) in [
+                (ProxyMode::Rule, Routing::Stopped),
+                (ProxyMode::Rule, Routing::Warning),
+                (ProxyMode::Rule, Routing::System),
+                (ProxyMode::Global, Routing::Tun),
+                (ProxyMode::Direct, Routing::Both),
+                (ProxyMode::Rule, Routing::Local),
+                (ProxyMode::Global, Routing::Local),
+                (ProxyMode::Direct, Routing::Local),
             ] {
-                let status = Status {
-                    routing,
-                    mode: ProxyMode::Rule,
-                };
+                let status = Status { routing, mode };
                 let rgba = status.render(
                     &base,
                     edge,

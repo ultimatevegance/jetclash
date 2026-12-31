@@ -25,6 +25,57 @@ static NSAttributedString *text(NSString *value, NSFont *font, NSColor *color) {
     return [[NSAttributedString alloc] initWithString:value attributes:attrs];
 }
 
+// A template would tint the activity dot too. Split the small status icon
+// once when it changes, then tint only the black mask in the menu bar's
+// current drawing appearance. The app window may have a different theme.
+static NSImage *adaptiveStatusIcon(NSImage *source) {
+    NSData *data = source.TIFFRepresentation;
+    if (!data) return source;
+    NSBitmapImageRep *mask = [NSBitmapImageRep imageRepWithData:data];
+    NSBitmapImageRep *badges = [NSBitmapImageRep imageRepWithData:data];
+    if (!mask || !badges || mask.samplesPerPixel != 4 || !mask.hasAlpha) return source;
+    NSUInteger clear[4] = {0}, pixel[4];
+    for (NSInteger y = 0; y < mask.pixelsHigh; y++) {
+        for (NSInteger x = 0; x < mask.pixelsWide; x++) {
+            [mask getPixel:pixel atX:x y:y];
+            BOOL colored = pixel[0] || pixel[1] || pixel[2];
+            [(colored ? mask : badges) setPixel:clear atX:x y:y];
+        }
+    }
+    NSImage *image = [NSImage imageWithSize:source.size flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+        CGContextBeginTransparencyLayer(context, NULL);
+        [mask drawInRect:rect];
+        [NSColor.labelColor setFill];
+        NSRectFillUsingOperation(rect, NSCompositingOperationSourceIn);
+        CGContextEndTransparencyLayer(context);
+        [badges drawInRect:rect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                  fraction:1 respectFlipped:YES hints:nil];
+        return YES;
+    }];
+    image.cacheMode = NSImageCacheNever;
+    return image;
+}
+
+void jc_menu_bar_adapt(NSStatusItem *item) {
+    NSStatusBarButton *button = item.button;
+    if (button.image) button.image = adaptiveStatusIcon(button.image);
+}
+
+// Reserve just the widest caption in this language. Real font metrics matter
+// for mixed scripts and proportional fonts. Keep spacing out of the label.
+void jc_menu_bar_caption(NSMutableAttributedString *line, NSString *name, NSString *labels) {
+    NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    CGFloat width = 0;
+    for (NSString *label in [labels componentsSeparatedByString:@"\n"])
+        width = MAX(width, text(label, font, nil).size.width);
+    // Isolate the translated name from both arrows in right-to-left locales.
+    [line appendAttributedString:text([NSString stringWithFormat:@"\u200e \u2068%@\u2069", name], font, nil)];
+    CGFloat pad = ceil(width) - text(name, font, nil).size.width;
+    [line appendAttributedString:[[NSAttributedString alloc] initWithString:@" "
+        attributes:@{NSFontAttributeName:font, NSKernAttributeName:@(pad)}]];
+}
+
 // Never cut through a grapheme, especially a flag or a combined emoji in a node name.
 static NSAttributedString *fit(NSAttributedString *value, CGFloat limit) {
     if (!value.length || value.size.width <= limit) return value;
@@ -236,14 +287,25 @@ void jc_menu_node(NSMenuItem *item, NSString *name, NSString *reading, int tone)
     item.attributedTitle = columns(fitNode(node, available), attachment(badge), width);
 }
 
-// Keep the dashboard command native. Expose health and uptime on hover,
-// and show a recovery warning directly on the row whenever one is present.
-void jc_menu_header(NSMenuItem *item, NSString *status, bool warning, double elapsed) {
-    if (warning) jc_menu_pair(item, item.title, status);
-    item.toolTip = status;
+// Keep the dashboard command native. The right column identifies the route
+// even when the user hid the proxy toggles. Uptime stays in the tooltip.
+void jc_menu_header(NSMenuItem *item, NSString *name, NSString *status, NSString *detail, double elapsed) {
+    NSAttributedString *left = text(name, [NSFont menuFontOfSize:0], nil);
+    NSAttributedString *right = text(status, [NSFont systemFontOfSize:11.5], NSColor.secondaryLabelColor);
+    // Never shorten both the command and a combined "System proxy + TUN"
+    // state. Keep the full action accessible even when only the brand fits.
+    if (left.size.width + right.size.width + 10 > mainWidth) {
+        left = text(@"JetClash", [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium], nil);
+        right = text(status, [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+    }
+    CGFloat available = mainWidth - left.size.width - 10;
+    right = [status hasSuffix:@"+ TUN"] ? fitNode(right, available) : fit(right, available);
+    item.attributedTitle = columns(left, right, mainWidth);
+    item.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, status];
+    item.toolTip = detail;
     if (elapsed < 0 || !item.menu) return;
     JCMenuTracking *tracking = objc_getAssociatedObject(item.menu, &trackingKey);
     tracking.epoch = NSProcessInfo.processInfo.systemUptime - elapsed;
     tracking.header = item;
-    tracking.status = status;
+    tracking.status = detail;
 }

@@ -1,5 +1,5 @@
 use super::*;
-use jetclash_desktop::{Action, Desktop, State as TrayState};
+use jetclash_desktop::{Action, Desktop, State as TrayState, TrayColor};
 use std::collections::BTreeMap;
 
 fn hotkey_rollback(
@@ -1064,7 +1064,7 @@ impl JetClash {
     ) {
         if !driven() {
             let p = &self.state.preferences;
-            match Desktop::with_style(p.tray_style, p.tray_color) {
+            match Desktop::with_style(p.tray_style, TrayColor::Status) {
                 Ok(tray) => self.desktop.handle = Some(tray),
                 Err(e) => self.notify(format!("{}: {e}", t("Tray unavailable")), true, cx),
             }
@@ -1282,8 +1282,9 @@ impl JetClash {
             tun_unknown: tun::unknown(&self.core),
             mode: self.state.network.mode.as_str().into(),
             tray_speed: p.tray_speed,
+            tray_mode_label: cfg!(target_os = "macos") && p.tray_mode_label,
             tray_style: p.tray_style,
-            tray_color: p.tray_color,
+            tray_color: TrayColor::Status,
             language: i18n::language().into(),
             active: self.state.active.to_string(),
             profiles: self
