@@ -319,7 +319,7 @@ pub struct Preferences {
     pub window_blur: bool,
     pub compact: bool,
     /// A presentation preference only. The stored profile order stays manual.
-    #[serde(skip_serializing_if = "pin_is_default")]
+    #[serde(skip_serializing_if = "enabled_by_default")]
     pub pin_active_subscription: bool,
     pub start_page: String,
     pub background: bool,
@@ -328,6 +328,9 @@ pub struct Preferences {
     pub close_on_switch: bool,
     pub auto_select_parent: bool,
     pub tray_speed: bool,
+    /// A macOS-only control. Other platforms preserve it when importing a backup.
+    #[serde(skip_serializing_if = "enabled_by_default")]
+    pub show_in_dock: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tray_mode_label: bool,
     pub tray_style: jetclash_desktop::TrayStyle,
@@ -394,7 +397,7 @@ fn legacy_accent() -> String {
 }
 
 // Keep the default readable by older builds that reject unknown fields.
-fn pin_is_default(enabled: &bool) -> bool {
+fn enabled_by_default(enabled: &bool) -> bool {
     *enabled
 }
 
@@ -438,6 +441,7 @@ impl Default for Preferences {
             close_on_switch: false,
             auto_select_parent: false,
             tray_speed: false,
+            show_in_dock: true,
             tray_mode_label: false,
             tray_style: Default::default(),
             tray_color: Default::default(),
@@ -1230,6 +1234,8 @@ mod tests {
 
         let legacy: Preferences = serde_json::from_str(r#"{"tray_speed":true}"#)?;
         assert!(legacy.tray_speed);
+        assert!(legacy.show_in_dock);
+        assert!(serde_json::to_value(&legacy)?.get("show_in_dock").is_none());
         assert!(!legacy.tray_mode_label);
         assert_eq!(legacy.tray_style, TrayStyle::FlyCat);
         assert_eq!(legacy.tray_color, TrayColor::default());
@@ -1238,12 +1244,14 @@ mod tests {
         state.preferences.tray_style = TrayStyle::Paw;
         state.preferences.tray_color = TrayColor::Mono;
         state.preferences.tray_mode_label = true;
+        state.preferences.show_in_dock = false;
         store.save(&state)?;
         drop(store);
         let (store, mut restored) = Store::open(dir.path().into())?;
         assert_eq!(restored.preferences.tray_style, TrayStyle::Paw);
         assert_eq!(restored.preferences.tray_color, TrayColor::Mono);
         assert!(restored.preferences.tray_mode_label);
+        assert!(!restored.preferences.show_in_dock);
         assert!(
             serde_json::to_value(&restored.preferences)?
                 .get("tray_custom")

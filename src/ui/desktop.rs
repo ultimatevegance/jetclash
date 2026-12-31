@@ -769,6 +769,8 @@ pub(super) struct Integration {
     test_ticket: Option<TrayTest>,
     switches: Switches,
     handle: Option<Desktop>,
+    #[cfg(target_os = "macos")]
+    dock_hidden: bool,
     state: TrayState,
     hidden_since: Option<Instant>,
     tun_prompt: Option<TunPrompt>,
@@ -1283,6 +1285,7 @@ impl JetClash {
             mode: self.state.network.mode.as_str().into(),
             tray_speed: p.tray_speed,
             tray_mode_label: cfg!(target_os = "macos") && p.tray_mode_label,
+            dock_hidden: cfg!(target_os = "macos") && !p.show_in_dock,
             tray_style: p.tray_style,
             tray_color: TrayColor::Status,
             language: i18n::language().into(),
@@ -1309,10 +1312,31 @@ impl JetClash {
             tray_proxy_groups_display_mode: p.tray_proxy_groups_display_mode.clone(),
             speed: self.tray_speed(),
         };
-        if let Some(handle) = &mut self.desktop.handle
-            && let Err(err) = handle.update(&self.desktop.state)
-        {
-            self.notify(err.to_string(), true, cx);
+        if let Some(handle) = &mut self.desktop.handle {
+            if let Err(err) = handle.update(&self.desktop.state) {
+                return self.notify(err.to_string(), true, cx);
+            }
+            // Install the reopen command before switching to accessory mode.
+            // No tray (including the offline driver) leaves the Dock alone.
+            #[cfg(target_os = "macos")]
+            if self.desktop.dock_hidden != self.desktop.state.dock_hidden {
+                let focused = cx.active_window();
+                self.desktop.dock_hidden = self.desktop.state.dock_hidden;
+                cx.set_activation_policy(if self.desktop.dock_hidden {
+                    ActivationPolicy::Accessory
+                } else {
+                    ActivationPolicy::Regular
+                });
+                // Changing policy can deactivate the app. Retain focus for an
+                // interactive change without surfacing a hidden startup window.
+                if let Some(window) = focused
+                    && !self.suspended
+                {
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, w, cx| show_window(w, cx));
+                    });
+                }
+            }
         }
     }
     pub(super) fn copy_env(&mut self, cx: &mut Context<Self>) {

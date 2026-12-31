@@ -336,6 +336,7 @@ fn same_layout(a: &State, b: &State) -> bool {
         && a.restart_blocked == b.restart_blocked
         && a.lightweight == b.lightweight
         && a.language == b.language
+        && a.dock_hidden == b.dock_hidden
         && a.tray_menu == b.tray_menu
         && a.tray_inline_outbound_modes == b.tray_inline_outbound_modes
         && a.tray_proxy_groups_display_mode == b.tray_proxy_groups_display_mode
@@ -602,6 +603,10 @@ fn rows(s: &State) -> Vec<Row> {
     }
     if result.is_empty() {
         result.push(show());
+    } else if s.dock_hidden && !visible(s, "dashboard") {
+        // The stored custom menu stays intact. Restore it when the Dock returns.
+        result.insert(0, Separator);
+        result.insert(0, show());
     }
     if s.switch_failed {
         result.insert(0, Separator);
@@ -1500,6 +1505,45 @@ mod tests {
                     Ok(())
                 })
                 .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn hiding_dock_preserves_a_reopen_route_without_modifying_custom_order() {
+        let mut state = State {
+            tray_menu: vec!["exit".into()],
+            tray_event: "disabled".into(),
+            ..State::default()
+        };
+        let original = state.clone();
+        assert!(matches!(
+            rows(&state).as_slice(),
+            [Row::Item(_, Action::Quit, ..)]
+        ));
+        state.dock_hidden = true;
+        assert!(!same_layout(&state, &original));
+        assert!(matches!(
+            rows(&state).as_slice(),
+            [
+                Row::Item(_, Action::Show, ..),
+                Row::Separator,
+                Row::Item(_, Action::Quit, ..)
+            ]
+        ));
+        assert_eq!(state.tray_menu, original.tray_menu);
+        for menu in [
+            vec![],
+            vec!["tray_dashboard".into(), "exit".into()],
+            vec!["separator".into()],
+        ] {
+            state.tray_menu = menu;
+            assert_eq!(
+                rows(&state)
+                    .iter()
+                    .filter(|r| matches!(r, Row::Item(_, Action::Show, ..)))
+                    .count(),
+                1
             );
         }
     }

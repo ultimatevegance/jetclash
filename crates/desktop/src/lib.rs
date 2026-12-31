@@ -100,6 +100,8 @@ pub struct State {
     pub tray_speed: bool,
     /// On macOS use a mode caption and a single activity mark on the icon.
     pub tray_mode_label: bool,
+    /// Retain a way to reopen the window while the Dock icon is hidden.
+    pub dock_hidden: bool,
     /// Empty when no live rates are available.
     pub speed: String,
     pub language: String,

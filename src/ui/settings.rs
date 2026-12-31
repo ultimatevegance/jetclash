@@ -562,6 +562,13 @@ impl JetClash {
                             t("tray::Show speed in menu bar"),
                             pref.tray_speed
                         );
+                        setting!(
+                            "dock",
+                            Monitor,
+                            t("Show JetClash in the Dock"),
+                            t("When hidden, open JetClash from the menu bar."),
+                            pref.show_in_dock
+                        );
                     }
                     #[cfg(not(target_os = "macos"))]
                     setting!("speed", Trend, t("Show speed in tray"), pref.tray_speed);
@@ -783,6 +790,8 @@ impl JetClash {
             "speed" => self.prefs(cx, |p| p.tray_speed = !p.tray_speed),
             #[cfg(target_os = "macos")]
             "tray-mode-label" => self.prefs(cx, |p| p.tray_mode_label = !p.tray_mode_label),
+            #[cfg(target_os = "macos")]
+            "dock" => self.prefs(cx, |p| p.show_in_dock = !p.show_in_dock),
             "compact" => self.prefs(cx, |p| p.compact = !p.compact),
             "window-blur" => self.prefs(cx, |p| p.window_blur = !p.window_blur),
             "collapsed" => self.prefs(cx, |p| p.collapsed = !p.collapsed),

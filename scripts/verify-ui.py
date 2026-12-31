@@ -1974,6 +1974,16 @@ def tray_icon_only(language, output):
             assert time.monotonic() < deadline, (saved, style)
             app.run("wait 100")
 
+    def dock(app, shown):
+        if sys.platform != "darwin":
+            app.element("dock", False)
+            return
+        app.wait_visible("dock")
+        deadline = time.monotonic() + 5
+        while app.preferences().get("show_in_dock", True) != shown:
+            assert time.monotonic() < deadline, "Dock visibility was not saved"
+            app.run("wait 100")
+
     with tempfile.TemporaryDirectory(dir=output) as temp:
         home = Path(temp)
         local = dict(id=str(uuid.uuid4()), name="Offline", source=None, updated=0,
@@ -1989,8 +1999,11 @@ def tray_icon_only(language, output):
         with Driver(home, language, output) as app:
             desktop(app)
             check(app, "fly_cat")
+            dock(app, True)
             app.shot("tray-presets")
             if sys.platform == "darwin":
+                app.click("dock")
+                dock(app, False)
                 bar(app, False, False)
                 app.click("speed")
                 bar(app, False, True)
@@ -2010,7 +2023,10 @@ def tray_icon_only(language, output):
         with Driver(home, language, output) as app:
             desktop(app)
             check(app, "cat")
+            dock(app, False)
             if sys.platform == "darwin":
+                app.click("dock")
+                dock(app, True)
                 bar(app, True, False)
                 app.click("tray-mode-label")
                 bar(app, False, False)
@@ -2023,6 +2039,7 @@ def tray_icon_only(language, output):
         with Driver(home, language, output) as app:
             desktop(app)
             check(app, "rocket")
+            dock(app, True)
     print(f"Offline tray icon checks passed. Screenshots: {output.relative_to(ROOT)}")
 
 
