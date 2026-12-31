@@ -585,14 +585,8 @@ impl JetClash {
             })
             .when(page == Watch::Profiles, |s| {
                 s.child(
-                    action(
-                        "new-profile",
-                        t("Import profile"),
-                        Some(Icon::Plus),
-                        true,
-                        p,
-                    )
-                    .on_click(cx.listener(|app, _, w, cx| app.import_dialog(None, w, cx))),
+                    tinted_action("new-profile", t("Import profile"), Some(Icon::Plus), p)
+                        .on_click(cx.listener(|app, _, w, cx| app.import_dialog(None, w, cx))),
                 )
             })
             .when(

@@ -27,9 +27,15 @@ pub(super) fn refresh(
             .into_any_element();
     }
     let Some((index, id)) = target else {
-        return action("update-all", t("Refresh all"), Some(Icon::Refresh), true, p)
-            .on_click(cx.listener(|app, _, _, cx| app.refresh_profiles(None, cx)))
-            .into_any_element();
+        return action(
+            "update-all",
+            t("Refresh all"),
+            Some(Icon::Refresh),
+            false,
+            p,
+        )
+        .on_click(cx.listener(|app, _, _, cx| app.refresh_profiles(None, cx)))
+        .into_any_element();
     };
     let (label, color) = if failed {
         (t("Retry"), p.red)

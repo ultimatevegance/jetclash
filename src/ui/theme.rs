@@ -358,6 +358,23 @@ pub fn action(
     };
     button(id, value, glyph, fg, bg, hover, p)
 }
+pub fn tinted_action(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    glyph: Option<Icon>,
+    p: Palette,
+) -> Button {
+    // Reuse the two soft surfaces checked for contrast with custom accents.
+    button(
+        id,
+        label.into(),
+        glyph,
+        p.nav.foreground,
+        p.nav.background.blend(p.nav.badge),
+        p.nav.background,
+        p,
+    )
+}
 pub fn danger(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
