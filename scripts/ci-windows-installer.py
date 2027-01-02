@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 import zipfile
 
 
@@ -81,7 +82,7 @@ def verify_installed(root, app, version, desktop, menu):
     require(menu.is_file() and desktop.is_file(), "Missing shortcuts")
     for path in W["payload"]():
         require(digest(root / path) == digest(app / path), f"Installed bytes differ for {path}")
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
+    subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
         $ErrorActionPreference = 'Stop'
         $app = Join-Path $env:ProgramFiles JetClash
         $shell = New-Object -ComObject WScript.Shell
@@ -90,7 +91,7 @@ def verify_installed(root, app, version, desktop, menu):
             if ($shell.CreateShortcut($link).TargetPath -ne "$app\jetclash.exe") { throw 'Bad shortcut' }
         }
         foreach ($file in @((Get-Item $app)) + @(Get-ChildItem $app -Recurse -Force)) {
-            $acl = Get-Acl -LiteralPath $file.FullName
+            $acl = [IO.FileSystemAclExtensions]::GetAccessControl($file)
             $allowed = 'S-1-5-18', 'S-1-5-32-544',
                        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
             if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $allowed) {
@@ -153,6 +154,10 @@ def exercise(setup, app, version, previous=None):
     verify_installed(root, app, version, desktop, menu)
     print("PASS portable and in-use guards, repair, remembered shortcut", flush=True)
     run(root / "unins000.exe")
+    # Inno's temporary uninstaller can briefly outlive the parent process.
+    deadline = time.monotonic() + 10
+    while list(root.glob("unins*")) and time.monotonic() < deadline:
+        time.sleep(0.1)
     require(not registry(UNINSTALL) and not registry(SERVICE) and not desktop.exists() and not menu.exists()
             and list(root.iterdir()) == [marker] and marker.read_bytes() == b"preserve me",
             "Unexpected leftovers or user data loss on uninstall")
