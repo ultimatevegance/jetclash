@@ -1,0 +1,40 @@
+{
+  "updated": "2027-01-02T07:36Z",
+  "versions": {
+    "v1.0.7": {
+      "macOS": 9,
+      "Windows": 10,
+      "Linux": 5
+    },
+    "v1.0.6": {
+      "macOS": 6,
+      "Windows": 6,
+      "Linux": 4
+    },
+    "v1.0.5": {
+      "macOS": 6,
+      "Windows": 2,
+      "Linux": 4
+    },
+    "v1.0.4": {
+      "macOS": 10,
+      "Windows": 2,
+      "Linux": 4
+    },
+    "v1.0.3": {
+      "macOS": 9,
+      "Windows": 2,
+      "Linux": 6
+    },
+    "v1.0.2": {
+      "macOS": 10,
+      "Windows": 2,
+      "Linux": 5
+    },
+    "v1.0.1": {
+      "macOS": 14,
+      "Windows": 3,
+      "Linux": 6
+    }
+  }
+}

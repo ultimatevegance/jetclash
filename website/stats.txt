@@ -1,0 +1,13 @@
+en|Package downloads|All versions|Updated|GitHub counts downloads of stable packages, including repeat downloads and automated checks. JetClash doesn't track installations.
+zh-CN|安装包下载量|全部版本|更新于|数据来自 GitHub 正式版安装包，包含重复下载和自动化校验。JetClash 不追踪实际安装次数。
+zh-TW|安裝包下載量|所有版本|更新於|資料來自 GitHub 正式版安裝包，包含重複下載與自動驗證。JetClash 不追蹤實際安裝次數。
+ja|パッケージのダウンロード数|全バージョン|更新日時|GitHub の安定版のダウンロード数には、再ダウンロードや自動検証も含まれます。JetClash はインストール回数を追跡しません。
+ko|설치 파일 다운로드|모든 버전|업데이트|GitHub 정식 버전의 다운로드 횟수에는 반복 다운로드와 자동 검증이 포함됩니다. JetClash는 실제 설치 횟수를 추적하지 않습니다.
+de|Paketdownloads|Alle Versionen|Stand|GitHub zählt Downloads stabiler Versionen, einschließlich mehrfacher Downloads und automatischer Prüfungen. JetClash erfasst keine Installationen.
+es|Descargas de paquetes|Todas las versiones|Actualización|GitHub cuenta las descargas de versiones estables, incluidas las repetidas y las verificaciones automáticas. JetClash no registra las instalaciones.
+ru|Загрузки пакетов|Все версии|Обновлено|GitHub учитывает загрузки стабильных версий, включая повторные скачивания и автоматические проверки. JetClash не отслеживает установки.
+id|Unduhan paket|Semua versi|Diperbarui|GitHub menghitung unduhan rilis stabil, termasuk unduhan berulang dan pemeriksaan otomatis. JetClash tidak melacak instalasi.
+tr|Paket indirmeleri|Tüm sürümler|Güncelleme|GitHub, kararlı sürümlerin tekrar indirilmesini ve otomatik kontrolleri de sayar. JetClash kurulumları takip etmez.
+ar|تنزيلات حزم التثبيت|كل الإصدارات|آخر تحديث|يحسب GitHub تنزيلات الإصدارات المستقرة، بما فيها التنزيلات المتكررة وعمليات التحقق الآلية. لا يتتبع JetClash عمليات التثبيت.
+fa|دانلود بسته‌ها|همهٔ نسخه‌ها|به‌روزرسانی|آمار GitHub برای نسخه‌های پایدار شامل دانلودهای تکراری و بررسی‌های خودکار هم می‌شود. JetClash نصب‌ها را ردیابی نمی‌کند.
+tt|Пакетларны йөкләүләр|Барлык версияләр|Яңартылды|GitHub тотрыклы версияләрне йөкләүләрне, шул исәптән кабат йөкләүләрне һәм автоматик тикшерүләрне дә саный. JetClash урнаштыруларны күзәтми.

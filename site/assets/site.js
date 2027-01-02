@@ -1,6 +1,37 @@
 (() => {
   const html = document.documentElement;
   const root = html.dataset.root;
+  const stats = document.querySelector("#stats");
+  if (stats) {
+    const total = stats.querySelector(".stats-total");
+    const periods = stats.querySelector(".stats-switch");
+    const updated = stats.querySelector("time");
+    updated.textContent = new Intl.DateTimeFormat(html.lang, {
+      year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"
+    }).format(new Date(updated.dateTime));
+    updated.dir = "auto";
+    const numbers = new Intl.NumberFormat(html.lang);
+    const percent = new Intl.NumberFormat(html.lang, { style: "percent", maximumFractionDigits: 1 });
+    const displayPeriod = period => {
+      const sum = Number(total.dataset[period]);
+      total.textContent = numbers.format(sum);
+      for (const row of stats.querySelectorAll("dd")) {
+        const value = Number(row.dataset[period]);
+        const share = sum ? value / sum : 0;
+        row.querySelector(".stats-track span").style.width = (100 * share) + "%";
+        row.querySelector("bdi").textContent = numbers.format(value);
+        row.querySelector("small").textContent = percent.format(share);
+      }
+      for (const button of periods.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.period === period));
+      }
+    };
+    for (const button of periods.querySelectorAll("button")) {
+      button.onclick = () => displayPeriod(button.dataset.period);
+    }
+    displayPeriod("all");
+    periods.hidden = total.dataset.latest === "";
+  }
   const language = document.querySelector("#language");
   const theme = document.querySelector("#theme");
   const save = input => {

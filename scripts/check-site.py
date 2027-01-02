@@ -78,6 +78,18 @@ class Page(HTMLParser):
         assert self.tags[0][1]["dir"] == ("rtl" if lang in ("ar", "fa") else "ltr")
         assert [a["data-shot"] for _, a in self.tags if "data-shot" in a] == SHOTS
         assert "features" in ids and "rule-changes" in ids and sum(tag == "details" for tag, _ in self.tags) == 5
+        sections = [attrs["id"] for tag, attrs in self.tags if tag == "section"]
+        if VERSION:
+            assert sections[-2:] == ["help", "stats"]
+            counts = [a for _, a in self.tags if "data-all" in a]
+            assert len(counts) == 4
+            for field in ("data-all", "data-latest"):
+                if field == "data-latest" and not counts[0][field]:
+                    assert all(not c[field] for c in counts)
+                else:
+                    assert int(counts[0][field]) == sum(int(c[field]) for c in counts[1:])
+        else:
+            assert "stats" not in ids
         assert [a["href"] for tag, a in self.tags if tag == "a" and "rule-library" in a["href"]] == [
             build["REPO"] + f"/blob/{VERSION or 'main'}/docs/rule-library.md"]
         assert [a["href"] for t, a in self.tags if a.get("rel") == "canonical"] == [BASE + lang + "/"]
@@ -218,6 +230,23 @@ def browser(screens, axe):
             page.goto(base + lang + "/")
             assert page.input_value("#language") == lang
             assert page.locator("h1").count() == 1
+            if VERSION and not page.locator(".stats-switch").is_hidden():
+                for period in ("latest", "all"):
+                    change = page.locator(f'#stats [data-period="{period}"]')
+                    change.press("Enter")
+                    assert change.get_attribute("aria-pressed") == "true"
+                    assert page.locator("#stats").evaluate("""(section, mode) => {
+                      const numbers = new Intl.NumberFormat(document.documentElement.lang);
+                      const total = section.querySelector('.stats-total');
+                      const sum = Number(total.dataset[mode]);
+                      const rows = [...section.querySelectorAll('dd')];
+                      return total.textContent === numbers.format(sum) && rows.length === 3 && rows.every(row => {
+                        const count = Number(row.dataset[mode]);
+                        const width = parseFloat(row.querySelector('.stats-track span').style.width);
+                        return row.querySelector('bdi').textContent === numbers.format(count) &&
+                          Math.abs(width - (sum ? 100 * count / sum : 0)) < .001;
+                      });
+                    }""", period)
             assert not page.locator("button, select, a").evaluate_all(
                 "els => els.some(el => !(el.ariaLabel || el.textContent.trim()))")
             page.evaluate("document.querySelectorAll('details').forEach(d=>d.open=true)")
@@ -230,7 +259,7 @@ def browser(screens, axe):
                   return img.currentSrc.endsWith(suffix) && img.complete && img.naturalWidth;
                 }""", arg=f"home-{mode}-{shot}.webp")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (lang, width)
-                assert page.evaluate("""[...document.querySelectorAll('h1,h2,h3,a,button,summary,p,label,.row small')].
+                assert page.evaluate("""[...document.querySelectorAll('h1,h2,h3,a,button,summary,p,label,.row small,#stats dd,#stats small')].
                     every(e => e.getBoundingClientRect().left >= -1 && e.getBoundingClientRect().right <= innerWidth+1)"""), (lang, width)
                 if screens and lang in ("en", "zh-CN", "fa", "de", "tt"):
                     page.screenshot(path=screens / f"{lang}-{width}.png", full_page=True)

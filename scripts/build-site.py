@@ -2,6 +2,7 @@
 from html import escape
 from pathlib import Path
 import re
+from runpy import run_path
 from string import Template
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,38 @@ def release_panels(text):
     for suffix in INSTALLERS:
         text = text.replace(f"/JetClash-{suffix}", f"/JetClash-$version-{suffix}")
     return text
+
+
+def stats_panels(languages):
+    if not VERSION:
+        return dict.fromkeys(languages, "")
+    data = run_path(str(ROOT / "scripts/downloads-site.py"))
+    updated, versions = data["read_snapshot"]()
+    platforms = data["PLATFORMS"]
+    all_counts = {key: sum(v[key] for v in versions.values()) for key in platforms}
+    current = versions.get(VERSION, {})
+    total = sum(all_counts.values())
+    rows = []
+    for os_name, value in all_counts.items():
+        portion = value / total * 100 if total else 0
+        rows.append(f'<div><dt dir="ltr">{os_name}</dt><dd data-all="{value}" '
+                    f'data-latest="{current.get(os_name, "")}">'
+                    f'<span class="stats-track" aria-hidden="true"><span style="width:{portion:.2f}%"></span></span>'
+                    f'<bdi>{value}</bdi><small>{portion:.1f}%</small></dd></div>')
+    template = Template((SRC / "stats.html").read_text(encoding="utf8").rstrip())
+    panels = {}
+    for line in (SRC / "stats.txt").read_text(encoding="utf8").splitlines():
+        code, title, all_versions, label, note = line.split("|")
+        if code in panels or not all((title, all_versions, label, note)):
+            raise ValueError(f"Check download statistics translation for {code}")
+        panels[code] = template.substitute(
+            stats_title=escape(title), stats_all=escape(all_versions), stats_updated=escape(label),
+            stats_note=escape(note), repo=REPO, version=VERSION, rows="\n          ".join(rows),
+            total=total, latest=sum(current.values()) if current else "",
+            timestamp=updated.strftime("%Y-%m-%dT%H:%MZ"), date=updated.strftime("%Y-%m-%d %H:%M"))
+    if panels.keys() != languages.keys():
+        raise ValueError("Missing or unexpected download statistics translations")
+    return panels
 
 
 # Release-only installation and update guidance, omitted from development previews.
@@ -123,6 +156,7 @@ def pages():
         raise ValueError("Missing or unexpected release status languages")
     if VERSION is not None and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", VERSION):
         raise ValueError("Invalid release version")
+    stats = stats_panels(languages)
     links = "\n".join(f'<link rel="alternate" hreflang="{code}" href="{BASE}{code}/">'
                       for code in languages)
     template = Template((SRC / "page.html").read_text(encoding="utf8"))
@@ -156,7 +190,7 @@ def pages():
             fields["download"] = fields["heading"]
         announcement, actions, availability = (Template(p).substitute(fields) for p in panels)
         yield SITE / folder / "index.html", template.substitute(
-            fields, announcement=announcement, actions=actions, availability=availability)
+            fields, announcement=announcement, actions=actions, availability=availability, stats=stats[lang])
 
 
 if __name__ == "__main__":

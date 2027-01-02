@@ -42,8 +42,9 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ultimatevegance/jetclash'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-      - name: Require both complete release inventories or a validated preview
+        shell: bash
+        run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e 'add' > "$RUNNER_TEMP/releases.json"
+      - name: Require complete release inventories or a validated preview
         id: downloads
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'ultimatevegance/jetclash'
         run: |
@@ -59,6 +60,12 @@ jobs:
               with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                   print('ready=true', file=output)
           PY
+      - name: Refresh public download totals in the static artifact
+        if: steps.downloads.outputs.ready == 'true'
+        run: |
+          python3 scripts/downloads-site.py "$RUNNER_TEMP/releases.json"
+          python3 scripts/build-site.py
+          python3 scripts/check-site.py
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         if: steps.downloads.outputs.ready == 'true'
         with:

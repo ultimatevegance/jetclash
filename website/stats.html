@@ -1,0 +1,19 @@
+  <section id="stats" aria-labelledby="stats-title">
+    <div>
+      <h2 id="stats-title">$stats_title</h2>
+      <p>$stats_note</p>
+      <p class="stats-source"><a href="$repo/releases" dir="ltr">GitHub Releases ↗</a>
+        <span>$stats_updated <time dir="ltr" datetime="$timestamp">$date UTC</time></span>
+      </p>
+    </div>
+    <div class="stats-figure">
+      <div class="stats-heading">
+        <strong class="stats-total" dir="auto" aria-live="polite" data-all="$total" data-latest="$latest">$total</strong>
+        <div class="stats-switch" role="group" aria-labelledby="stats-title" hidden>
+          <button type="button" data-period="all" aria-pressed="true">$stats_all</button>
+          <button type="button" data-period="latest" aria-pressed="false" dir="ltr">$version</button>
+        </div>
+      </div>
+      <dl>$rows</dl>
+    </div>
+  </section>
