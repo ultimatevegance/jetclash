@@ -21,7 +21,11 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
-WizardStyle=modern
+WizardStyle=modern dynamic
+WizardSmallImageFile=..\site\assets\jetclash.png
+WizardSmallImageFileDynamicDark=..\site\assets\jetclash.png
+WizardImageFile=..\site\assets\jetclash.png
+WizardImageFileDynamicDark=..\site\assets\jetclash.png
 ShowLanguageDialog=no
 UninstallDisplayIcon={app}\jetclash.exe
 UninstallDisplayName=JetClash
@@ -47,12 +51,16 @@ en.RemoveService=In JetClash, open Settings > Network and uninstall the TUN serv
 zh.RemoveService=请在 JetClash 的「设置 → 网络」中卸载 TUN 服务，然后退出 JetClash 并重试。
 en.NewerVersion=A newer version of JetClash is installed. Use the latest installer.
 zh.NewerVersion=本机已有更高版本的 JetClash。请使用最新版本的安装程序。
-en.Runtime=Install the Microsoft Visual C++ v14 x64 runtime first, then try again.%nhttps://aka.ms/vs/17/release/vc_redist.x64.exe
-zh.Runtime=请先安装 Microsoft Visual C++ v14 x64 运行库，再重试。%nhttps://aka.ms/vs/17/release/vc_redist.x64.exe
+en.Runtime=Install the Microsoft Visual C++ v14 x64 runtime first, then try again.%nhttps://aka.ms/vc14/vc_redist.x64.exe
+zh.Runtime=请先安装 Microsoft Visual C++ v14 x64 运行库，再重试。%nhttps://aka.ms/vc14/vc_redist.x64.exe
 
 [Messages]
-en.SelectTasksLabel2=Install JetClash in Program Files for all users. Open it from the Start menu after installation. Your subscriptions and network settings stay unchanged.
-zh.SelectTasksLabel2=JetClash 将安装到 Program Files，供所有用户使用。安装后可从开始菜单打开。现有订阅和网络设置会保留。
+en.WizardSelectTasks=Install JetClash
+zh.WizardSelectTasks=安装 JetClash
+en.SelectTasksDesc=Version {#AppVersion}   ·   Windows x64
+zh.SelectTasksDesc=版本 {#AppVersion}   ·   Windows x64
+en.SelectTasksLabel2=JetClash will appear in the Start menu for all users. Installation keeps your subscriptions and network settings unchanged.
+zh.SelectTasksLabel2=所有用户都可以从开始菜单打开 JetClash。安装后会保留现有订阅和网络设置。
 en.FinishedLabel=Open JetClash from the Start menu. You can enable TUN later in Settings > Network.
 zh.FinishedLabel=从开始菜单打开 JetClash 即可使用。需要 TUN 时，可在「设置 → 网络」中启用。
 
@@ -77,6 +85,22 @@ function OpenExclusive(Name: String; Access, Share, Security, Disposition, Flags
   external 'CreateFileW@kernel32.dll stdcall';
 function ReleaseFile(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+
+procedure InitializeWizard;
+var
+  Size: Integer;
+begin
+  { The app icon is square. Use the wizard's scaled dimensions at any DPI. }
+  with WizardForm.WizardSmallBitmapImage do begin
+    Size := Height * 2 div 3;
+    SetBounds(Left + (Width - Size) div 2, Top + (Height - Size) div 2, Size, Size);
+  end;
+  with WizardForm.WizardBitmapImage2 do begin
+    Size := Width * 2 div 3;
+    Anchors := [akTop, akLeft];
+    SetBounds(Left + (Width - Size) div 2, Top + ScaleY(26), Size, Size);
+  end;
+end;
 
 function Redirected(const Name: String): Boolean;
 var

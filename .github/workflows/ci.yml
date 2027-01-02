@@ -160,6 +160,13 @@ jobs:
       - name: Build and exercise two generations of JetClash Setup
         run: python -I scripts/ci-windows-installer.py --rehearsal
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-wizard
+          path: dist/wizard/*.png
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-setup-preview
           path: dist/*-windows-x86_64-setup.exe

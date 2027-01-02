@@ -124,7 +124,7 @@ def verify_installed(root, app, version, desktop, menu):
     print(f"PASS installed {version}: payload, ACLs, shortcuts, uninstall entry, offline core", flush=True)
 
 
-def exercise(setup, app, version, previous=None):
+def exercise(setup, app, version, previous=None, *, preview=None):
     guard()
     root = Path(os.environ["ProgramFiles"]) / "JetClash"
     menu = Path(os.environ["ProgramData"]) / "Microsoft/Windows/Start Menu/Programs/JetClash.lnk"
@@ -154,7 +154,13 @@ def exercise(setup, app, version, previous=None):
         require(marker.read_bytes() == b"preserve me", "Lost user file during upgrade")
         print("PASS upgrade and downgrade protection", flush=True)
     else:
-        run(setup)
+        if preview:
+            preview.mkdir()
+            subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive",
+                            "-File", ROOT / "scripts/ci-windows-wizard.ps1",
+                            "-Setup", setup, "-Output", preview], check=True, timeout=210)
+        else:
+            run(setup)
         require(menu.exists() and not desktop.exists(), "Desktop shortcut must be opt-in")
         marker.write_bytes(b"preserve me")
         run(setup, "/TASKS=desktopicon")
@@ -209,7 +215,7 @@ def rehearsal():
         before = W["build"](first, old, work, work)
         after = W["build"](second, current, dist, work)
         exercise(after, second.parent / W["STEM"], current, (before, first.parent / W["STEM"], old))
-        exercise(after, second.parent / W["STEM"], current)
+        exercise(after, second.parent / W["STEM"], current, preview=dist / "wizard")
 
 
 if __name__ == "__main__":
