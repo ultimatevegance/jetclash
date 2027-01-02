@@ -13,7 +13,7 @@ on:
         type: choice
         required: true
         default: check
-        options: [check, package, assemble, candidate, service, adapter, resolver, desktop, takeover, installed, window]
+        options: [check, package, assemble, candidate, service, adapter, resolver, desktop, takeover, installed, window, installer]
       vm_default_route:
         description: "Takeover only: allow temporary default routing and system DNS on disposable hosted VMs"
         type: boolean
@@ -144,12 +144,35 @@ jobs:
           JETCLASH_TEST_SERVICE_SHA256: ${{ steps.source.outputs.manifest }}
         run: python -I scripts/ci-service.py
 
+  # Installer-only rehearsal. Use signed-release ZIP digests, never secrets,
+  # network changes, a TUN registration, or a publication job.
+  installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'installer' && !inputs.vm_default_route && inputs.service_candidate == '' && github.ref_type == 'branch'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Build and exercise two generations of JetClash Setup
+        run: python -I scripts/ci-windows-installer.py --rehearsal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-setup-preview
+          path: dist/*-windows-x86_64-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   native:
     needs: checks
     if: >-
       inputs.scope != 'service' && inputs.scope != 'adapter' && inputs.scope != 'resolver' &&
       inputs.scope != 'desktop' && inputs.scope != 'takeover' && inputs.scope != 'installed' &&
-      inputs.scope != 'window'
+      inputs.scope != 'window' && inputs.scope != 'installer'
     strategy:
       fail-fast: false
       matrix:
