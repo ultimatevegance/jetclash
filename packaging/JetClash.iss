@@ -22,6 +22,7 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
 WizardStyle=modern dynamic
+WizardSizePercent=110,100
 WizardSmallImageFile=..\site\assets\jetclash.png
 WizardSmallImageFileDynamicDark=..\site\assets\jetclash.png
 WizardImageFile=..\site\assets\jetclash.png
@@ -59,8 +60,10 @@ en.WizardSelectTasks=Install JetClash
 zh.WizardSelectTasks=安装 JetClash
 en.SelectTasksDesc=Version {#AppVersion}   ·   Windows x64
 zh.SelectTasksDesc=版本 {#AppVersion}   ·   Windows x64
-en.SelectTasksLabel2=JetClash will appear in the Start menu for all users. Installation keeps your subscriptions and network settings unchanged.
-zh.SelectTasksLabel2=所有用户都可以从开始菜单打开 JetClash。安装后会保留现有订阅和网络设置。
+en.SelectTasksLabel2=JetClash will appear in the Start menu for all users. Your subscriptions and network settings will stay the same.%n%nInstallation folder
+zh.SelectTasksLabel2=所有用户都可以从开始菜单打开 JetClash。安装后会保留现有订阅和网络设置。%n%n安装位置
+en.FinishedHeadingLabel=JetClash is installed
+zh.FinishedHeadingLabel=JetClash 已安装
 en.FinishedLabel=Open JetClash from the Start menu. You can enable TUN later in Settings > Network.
 zh.FinishedLabel=从开始菜单打开 JetClash 即可使用。需要 TUN 时，可在「设置 → 网络」中启用。
 
@@ -90,6 +93,17 @@ procedure InitializeWizard;
 var
   Size: Integer;
 begin
+  { Show the actual known folder, including on systems with a non-default drive.
+    Keep room for translated text and a single opt-in desktop shortcut. }
+  with WizardForm do begin
+    SelectTasksLabel.Caption := SelectTasksLabel.Caption + #13#10 +
+      ExpandConstant('{autopf}\JetClash');
+    Size := AdjustLabelHeight(SelectTasksLabel) + ScaleY(8);
+    TasksList.Top := TasksList.Top + Size;
+    TasksList.Height := TasksList.Height - Size;
+    Size := TasksList.Height - ScaleY(90);
+    if Size > 0 then ClientHeight := ClientHeight - Size;
+  end;
   { The app icon is square. Use the wizard's scaled dimensions at any DPI. }
   with WizardForm.WizardSmallBitmapImage do begin
     Size := Height * 2 div 3;
