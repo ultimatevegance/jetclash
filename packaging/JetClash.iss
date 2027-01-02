@@ -102,6 +102,13 @@ begin
   end;
 end;
 
+procedure CurPageChanged(PageID: Integer);
+begin
+  { No review page follows the shortcut choice. Tell the user this click installs. }
+  if PageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;
+
 function Redirected(const Name: String): Boolean;
 var
   Flags: LongWord;

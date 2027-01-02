@@ -28,6 +28,7 @@ function Get-SetupButton([string]$Name) {
             return $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
         }
     } while ([DateTime]::UtcNow -lt $until)
+    Save-WizardPage "Unexpected-$Name"
     throw "Missing wizard button $Name"
 }
 
