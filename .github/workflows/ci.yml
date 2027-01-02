@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     tags: [v1.0.7]
-  # Only "assemble" and "candidate" retain manual builds for seven days.
+  # "installer" retains a Windows preview. "assemble" and "candidate" retain full builds.
   workflow_dispatch:
     inputs:
       scope:
@@ -257,6 +257,12 @@ jobs:
         run: python scripts/smoke-package.py
       - if: env.PACKAGE == 'true' && runner.os == 'macOS'
         run: python scripts/package-dmg.py
+      - name: Build Setup and verify its installed bytes, repair and removal
+        if: env.PACKAGE == 'true' && runner.os == 'Windows'
+        run: |
+          python -I scripts/package-windows.py --cache-dir .cache/upstream
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I scripts/ci-windows-installer.py
       - if: env.PACKAGE == 'true' && runner.os == 'Linux'
         run: |
           python scripts/package-deb.py

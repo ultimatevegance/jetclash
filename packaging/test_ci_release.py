@@ -211,6 +211,7 @@ class ReleaseTests(unittest.TestCase):
         self.calls = []
         self.uploads = {}
         self.intel_uploads = {}
+        self.setup_uploads = {}
         self.public = bytes(range(32))
         self.history = []
         self.tag_sha = SHA
@@ -222,6 +223,7 @@ class ReleaseTests(unittest.TestCase):
         self.publisher = (ROOT / "scripts/release-assets.py").read_bytes().decode()
         self.draft = {"draft": True, "tag_name": TAG, "assets": [], "id": 42, "prerelease": False}
         self.intel_draft = dict(self.draft, id=43, tag_name=TAG + "-intel", assets=[])
+        self.setup_draft = dict(self.draft, id=44, tag_name=TAG + "-windows", assets=[])
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push",
                                      GITHUB_REPOSITORY=R["REPO"], GITHUB_SHA=SHA,
                                      GITHUB_REF="refs/tags/" + TAG, CANDIDATE_RUN=self.run,
@@ -285,19 +287,20 @@ class ReleaseTests(unittest.TestCase):
             return {"object": {"type": "tag", "sha": "b" * 40}}
         if endpoint == "git/tags/" + "b" * 40:
             return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha})
-        if endpoint == "git/ref/tags/" + TAG + "-intel":
-            return {"object": {"type": "tag", "sha": "c" * 40}}
-        if endpoint == "git/tags/" + "c" * 40:
-            return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha},
-                        tag=TAG + "-intel", message=self.annotation["message"].replace(TAG, TAG + "-intel"))
+        for suffix, sha in (("-intel", "c" * 40), ("-windows", "d" * 40)):
+            if endpoint == "git/ref/tags/" + TAG + suffix:
+                return {"object": {"type": "tag", "sha": sha}}
+            if endpoint == "git/tags/" + sha:
+                return dict(self.annotation, object={"type": "commit", "sha": self.tag_sha},
+                            tag=TAG + suffix, message=self.annotation["message"].replace(TAG, TAG + suffix))
+        drafts = [(self.draft, self.uploads), (self.intel_draft, self.intel_uploads),
+                  (self.setup_draft, self.setup_uploads)]
         if endpoint == "releases" and method == "POST":
             self.assertTrue(payload["draft"])
             self.assertEqual(payload["body"], "版本 + $()")
-            return {TAG: self.draft, TAG + "-intel": self.intel_draft}[payload["tag_name"]]
-        intel = endpoint.startswith("releases/43")
-        release = "releases/43" if intel else "releases/42"
-        draft = self.intel_draft if intel else self.draft
-        uploads = self.intel_uploads if intel else self.uploads
+            return next(d for d, _ in drafts if d["tag_name"] == payload["tag_name"])
+        draft, uploads = next((d, u) for d, u in drafts if endpoint.startswith(f"releases/{d['id']}"))
+        release = f"releases/{draft['id']}"
         if upload:
             self.assertEqual(method, "POST")
             self.assertEqual(endpoint, release + "/assets?name=" + upload.name)
@@ -309,7 +312,7 @@ class ReleaseTests(unittest.TestCase):
             return draft["assets"][-1]
         self.assertEqual(endpoint, release)
         if method == "PATCH":
-            self.assertEqual(payload, {"draft": False, "make_latest": "false" if intel else "true"})
+            self.assertEqual(payload, {"draft": False, "make_latest": "true" if draft is self.draft else "false"})
             return dict(draft, draft=False)
         self.assertEqual(method, "GET")
         return draft
@@ -417,7 +420,11 @@ class ReleaseTests(unittest.TestCase):
         intel = {f"JetClash-{TAG}-macos-x86_64.{ext}" for ext in ("zip", "dmg")}
         self.assertEqual(R["PRIMARY_ASSETS"], downloads | sources)
         self.assertEqual(R["INTEL_ASSETS"], intel | sources)
-        self.assertEqual(R["ASSETS"], downloads | sources | intel)
+        setup = {f"JetClash-{TAG}-windows-x86_64-setup.exe"}
+        self.assertEqual(R["SETUP_ASSETS"], setup | sources)
+        self.assertEqual(R["ASSETS"], downloads | sources | intel | setup)
+        windows = runpy.run_path(str(ROOT / "scripts/package-windows.py"))
+        self.assertEqual({windows["filename"](windows["VERSION"])}, setup)
         self.assertEqual((R["SUMS"], R["SIGNATURE"]), ("SHA256SUMS.txt", SIG))
         self.assertEqual(runpy.run_path(str(ROOT / "scripts/package-deb.py"))["NAME"],
                          f"JetClash-{TAG}-linux-amd64.deb")
@@ -511,7 +518,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_draft_then_publish(self):
         self.assemble()
-        self.assertEqual(len(list(self.folder.iterdir())), 9)
+        self.assertEqual(len(list(self.folder.iterdir())), 10)
         self.assertIn(f"JetClash-{TAG}-linux-amd64.deb", R["GROUPS"]["x86_64-unknown-linux-gnu"])
         for path in self.folder.iterdir():
             if path.name != R["SUMS"]:
@@ -520,8 +527,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.candidate_source.call_args_list, [call(self.run, self.artifact, SHA)] * 2)
         self.assertEqual(len(self.draft["assets"]), 8)
         self.assertEqual(len(self.intel_draft["assets"]), 5)
-        self.assertEqual(self.calls[-4:], [("GET", "releases/43"), ("GET", "releases/42"),
-                                          ("PATCH", "releases/43"), ("PATCH", "releases/42")])
+        self.assertEqual(len(self.setup_draft["assets"]), 4)
+        self.assertEqual(self.calls[-6:], [(action, f"releases/{release}")
+                                           for action in ("GET", "PATCH") for release in (43, 44, 42)])
 
     def test_only_verified_publish_step_receives_key(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
@@ -553,7 +561,8 @@ class ReleaseTests(unittest.TestCase):
         key.write_bytes(self.spki)
         combined = set()
         for tag, uploads, names in ((TAG, self.uploads, R["PRIMARY_ASSETS"]),
-                                    (TAG + "-intel", self.intel_uploads, R["INTEL_ASSETS"])):
+                                    (TAG + "-intel", self.intel_uploads, R["INTEL_ASSETS"]),
+                                    (TAG + "-windows", self.setup_uploads, R["SETUP_ASSETS"])):
             with self.subTest(tag=tag):
                 signature = uploads.pop(SIG)
                 self.assertEqual(len(signature), 64)
@@ -585,7 +594,20 @@ class ReleaseTests(unittest.TestCase):
             R["publish"](self.folder)
         self.assertEqual({method for method, _ in self.calls}, {"GET"})
 
-    def test_bad_intel_upload_prevents_both_publications(self):
+    def test_mismatched_windows_tag_stops_before_drafts(self):
+        self.assemble()
+
+        def mismatched(endpoint, *args, **kwargs):
+            result = self.api(endpoint, *args, **kwargs)
+            if endpoint == "git/tags/" + "d" * 40:
+                result["message"] = result["message"].replace(self.artifact, "888")
+            return result
+
+        with patch.dict(R["publish"].__globals__, api=mismatched), self.assertRaisesRegex(ValueError, "Windows tag"):
+            R["publish"](self.folder)
+        self.assertEqual({method for method, _ in self.calls}, {"GET"})
+
+    def test_bad_intel_upload_prevents_all_publications(self):
         self.assemble()
 
         def mismatched(endpoint, *args, **kwargs):
@@ -695,10 +717,11 @@ class ReleaseTests(unittest.TestCase):
 
     def test_existing_release_or_draft(self):
         self.assemble()
-        for tag, draft in ((TAG, True), (TAG, False), (TAG + "-intel", True), (TAG + "-intel", False)):
-            self.history = [{"tag_name": tag, "draft": draft}]
-            with self.assertRaisesRegex(ValueError, "already exists"):
-                R["publish"](self.folder)
+        for tag in (TAG, TAG + "-intel", TAG + "-windows"):
+            for draft in (True, False):
+                self.history = [{"tag_name": tag, "draft": draft}]
+                with self.assertRaisesRegex(ValueError, "already exists"):
+                    R["publish"](self.folder)
         self.assertEqual({method for method, _ in self.calls}, {"GET"})
 
     def test_moved_tag(self):

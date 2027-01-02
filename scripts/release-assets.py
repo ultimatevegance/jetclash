@@ -25,18 +25,21 @@ MACOS_DISTRIBUTION = "local"
 # The protected publisher checks out only this file. Never discover names
 # from the downloaded artifact or require a local Cargo.toml here.
 PREFIX = "JetClash-" + RELEASE_REF.removeprefix("refs/tags/")
+WINDOWS_SETUP = f"{PREFIX}-windows-x86_64-setup.exe"
+SOURCES = {"JetClash-engine-sources.tar.gz"}
 GROUPS = {
     "aarch64-apple-darwin": {f"{PREFIX}-macos-arm64.dmg", f"{PREFIX}-macos-arm64.zip"},
     "x86_64-apple-darwin": {f"{PREFIX}-macos-x86_64.dmg", f"{PREFIX}-macos-x86_64.zip"},
-    "x86_64-pc-windows-msvc": {f"{PREFIX}-windows-x86_64.zip"},
-    "x86_64-unknown-linux-gnu": {f"{PREFIX}-linux-x86_64.zip", f"{PREFIX}-linux-amd64.deb",
-                                 "JetClash-engine-sources.tar.gz"},
+    "x86_64-pc-windows-msvc": {f"{PREFIX}-windows-x86_64.zip", WINDOWS_SETUP},
+    "x86_64-unknown-linux-gnu": {f"{PREFIX}-linux-x86_64.zip", f"{PREFIX}-linux-amd64.deb"} | SOURCES,
 }
 ASSETS = set.union(*GROUPS.values())
-# The approved candidate has one aggregate manifest. Keep the numeric release's
-# exact inventory compatible with v1.0.4–v1.0.6, including the shared sources.
-PRIMARY_ASSETS = ASSETS - GROUPS["x86_64-apple-darwin"]
-INTEL_ASSETS = GROUPS["x86_64-apple-darwin"] | {"JetClash-engine-sources.tar.gz"}
+# v1.0.4–v1.0.7 require the exact numeric inventory. v1.0.7 Intel also
+# validates its entire companion. Sign the installer in its own distribution.
+PRIMARY_ASSETS = ASSETS - GROUPS["x86_64-apple-darwin"] - {WINDOWS_SETUP}
+INTEL_ASSETS = GROUPS["x86_64-apple-darwin"] | SOURCES
+SETUP_ASSETS = {WINDOWS_SETUP} | SOURCES
+COMPANIONS = {"-intel": INTEL_ASSETS, "-windows": SETUP_ASSETS}
 SUMS = "SHA256SUMS.txt"
 SIGNATURE = SUMS + ".sig"
 OPENSSL = "/usr/bin/openssl"  # Protected Ubuntu publisher, never search the workspace.
@@ -288,7 +291,8 @@ def check_publication_source(tag, sha):
     main = api("git/ref/heads/main")["object"]
     require(main["type"] == "commit" and main["sha"] == sha, "Main moved since checkout")
     selected = check_tag(tag, sha)
-    require(check_tag(tag + "-intel", sha) == selected, "Intel tag candidate changed")
+    for suffix in COMPANIONS:
+        require(check_tag(tag + suffix, sha) == selected, suffix[1:].title() + " tag candidate changed")
     if selected is not None:
         require(selected == (os.environ.get("CANDIDATE_RUN"), os.environ.get("CANDIDATE_ARTIFACT"),
                              os.environ["MANIFEST_SHA256"]), "Candidate changed since verification")
@@ -300,10 +304,10 @@ def check_publication_source(tag, sha):
 def check_new_release(tag, sha):
     # Never reuse or edit an existing release, even a partially uploaded draft.
     page = 1
+    tags = {tag} | {tag + suffix for suffix in COMPANIONS}
     while True:
         releases = api(f"releases?per_page=100&page={page}")
-        require(all(r["tag_name"] not in (tag, tag + "-intel") for r in releases),
-                "Release or draft already exists")
+        require(all(r["tag_name"] not in tags for r in releases), "Release or draft already exists")
         if len(releases) < 100:
             break
         page += 1
@@ -392,12 +396,15 @@ def publish(folder):
         path = folder / name
         require(digest(path) == hexdigest, "Asset changed before signing")
         approved[name] = (line, (path.stat().st_size, "sha256:" + hexdigest))
-    require(PRIMARY_ASSETS | INTEL_ASSETS == approved.keys()
-            and PRIMARY_ASSETS & INTEL_ASSETS == {"JetClash-engine-sources.tar.gz"},
-            "Invalid distribution split")
+    covered = PRIMARY_ASSETS.copy()
+    for names in COMPANIONS.values():
+        require(covered & names == SOURCES, "Overlapping release downloads")
+        covered.update(names)
+    require(covered == approved.keys(), "Invalid distribution split")
     public = bytes_at("crates/update-key.bin", sha)
     check_new_release(tag, sha)
-    distributions = {tag + "-intel": INTEL_ASSETS, tag: PRIMARY_ASSETS}
+    distributions = {tag + suffix: names for suffix, names in COMPANIONS.items()}
+    distributions[tag] = PRIMARY_ASSETS
     drafts = {}
     with tempfile.TemporaryDirectory() as tmp:
         encoded = os.environ.pop("JETCLASH_UPDATE_KEY", "")
@@ -413,8 +420,7 @@ def publish(folder):
                 path = (Path(tmp) / version if name in (SUMS, SIGNATURE) else folder) / name
                 api(f"{release}/assets?name={name}", "POST", upload=path)
     check_publication_source(tag, sha)
-    # Verify both drafts before exposing either one. Publish Intel first so
-    # the stable feed can never advertise a version without its companion.
+    # Verify all drafts before publishing any. Publish the numeric feed last.
     for version, release in drafts.items():
         check_draft(api(release), version, inventories[version])
     for version, release in drafts.items():

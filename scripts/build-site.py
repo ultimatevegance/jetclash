@@ -11,14 +11,24 @@ BASE = "https://ultimatevegance.github.io/jetclash/"
 REPO = "https://github.com/ultimatevegance/jetclash"
 # Published release version advertised on the static website.
 VERSION = "v1.0.7"
+# v1.0.7 and earlier published only Windows ZIPs. Do not advertise a CI preview.
+WINDOWS_SETUP = bool(VERSION and tuple(map(int, VERSION[1:].split("."))) > (1, 0, 7))
 # Only installer names carry the tag. Source, checksum and signature names are stable.
 INSTALLERS = (
     "macos-arm64.dmg", "macos-arm64.zip", "macos-x86_64.dmg", "macos-x86_64.zip",
     "windows-x86_64.zip", "linux-x86_64.zip", "linux-amd64.deb",
-)
+) + (("windows-x86_64-setup.exe",) if WINDOWS_SETUP else ())
 
 
 def release_panels(text):
+    text = text.replace("$setup_link", (
+        '<a aria-label="Windows x86_64 Setup EXE" href="$windows/JetClash-windows-x86_64-setup.exe">EXE</a>'
+        if WINDOWS_SETUP else ""))
+    text = text.replace("$setup_checks", (
+        '\n      <p dir="ltr"><strong>Windows EXE</strong><br>'
+        '<a aria-label="Windows EXE SHA256SUMS.txt" href="$windows/SHA256SUMS.txt">SHA256SUMS.txt ↗</a><br>'
+        '<a aria-label="Windows EXE SHA256SUMS.txt.sig (Ed25519)" href="$windows/SHA256SUMS.txt.sig">'
+        'SHA256SUMS.txt.sig ↗ (Ed25519)</a></p>' if WINDOWS_SETUP else ""))
     for suffix in INSTALLERS:
         text = text.replace(f"/JetClash-{suffix}", f"/JetClash-$version-{suffix}")
     return text
@@ -135,6 +145,7 @@ def pages():
             prefix=prefix, canonical=f"{BASE}{lang}/", base=BASE, repo=REPO, version=VERSION or "",
             release=f"{REPO}/releases/download/{VERSION}" if VERSION else "",
             intel=f"{REPO}/releases/download/{VERSION}-intel" if VERSION else "",
+            windows=f"{REPO}/releases/download/{VERSION}-windows" if WINDOWS_SETUP else "",
             mode=mode, ref=VERSION or "main", links=links, options=options, fallback=fallback,
             shot="zh" if lang.startswith("zh") else "en")
         if VERSION:

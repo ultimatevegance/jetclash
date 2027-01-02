@@ -84,7 +84,7 @@ JetClash 会验证清单签名、安装包摘要和 ZIP 内容。Windows 用户�
   - **TUN 状态未知：** 在概览或托盘中选择「重试清理 TUN」，确认恢复后再启动内核回到普通代理模式。
   - **配置兼容：** 仅使用可信配置。文件或 HTTPS 代理集请先在普通代理模式下刷新缓存；编译 TUN 配置时会自动过滤无害的第三方客户端元数据字段并校验节点。
   - **macOS 13 及以上**　将应用移至 `/Applications/JetClash.app`。默认安装包采用本地签名（未经过 Apple 公证），首次打开前请核对来源和 `SHA256SUMS.txt`，在「隐私与安全性」中放行。安装服务时按提示授权并在「登录项」允许后台运行。手动替换应用后，可先点击「检查」，再按需通过「修复服务」为新版本重新授权。
-  - **Windows x64：** 将完整校验后的安装包放入受保护的 `%ProgramFiles%\JetClash` 目录，并通过 UAC 授权服务。卸载应用前请先卸载服务。
+  - **Windows x64**　[EXE 安装器](packaging/README.md#windows-setup)会将程序放入受保护的 `%ProgramFiles%\JetClash` 目录。v1.0.7 正式版仅提供 ZIP，需手动将校验后的完整内容复制到该目录。以普通用户身份启动，从「设置 → 网络」单独授权 TUN 服务。卸载应用前请先卸载该服务。
   - **Linux x86_64：** 使用 `JetClash-v<version>-linux-amd64.deb` 系统包可获得基于 `systemd` + `polkit` 的 TUN 支持（便携 ZIP 版支持普通代理模式）。
   - **验证范围：** 详见[平台实现与验收说明](PORTING.md#desktop-and-system-integration)及[TUN 验收清单](packaging/TUN.md)。
 

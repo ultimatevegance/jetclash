@@ -25,15 +25,18 @@ DOWNLOADS = {}
 LINKS = set()
 if VERSION:
     verification = {RELEASE["SUMS"], RELEASE["SIGNATURE"]}
-    for tag, files in ((VERSION, RELEASE["PRIMARY_ASSETS"]), (VERSION + "-intel", RELEASE["INTEL_ASSETS"])):
+    groups = {VERSION: RELEASE["PRIMARY_ASSETS"], VERSION + "-intel": RELEASE["INTEL_ASSETS"]}
+    if build["WINDOWS_SETUP"]:
+        groups[VERSION + "-windows"] = RELEASE["SETUP_ASSETS"]
+    for tag, files in groups.items():
         DOWNLOADS[tag] = {f'{build["REPO"]}/releases/download/{tag}/{name}' for name in files | verification}
-    assert [len(group) for group in DOWNLOADS.values()] == [8, 5]
-    # The two source archives are identical. Link to the primary copy once.
+    assert [len(group) for group in DOWNLOADS.values()] == ([8, 5, 4] if build["WINDOWS_SETUP"] else [8, 5])
+    # Link to the shared sources only once.
     LINKS = set.union(*DOWNLOADS.values()) - {
-        f'{build["REPO"]}/releases/download/{VERSION}-intel/JetClash-engine-sources.tar.gz'
+        f'{build["REPO"]}/releases/download/{tag}/JetClash-engine-sources.tar.gz' for tag in groups if tag != VERSION
     }
     assert {f"JetClash-{VERSION}-{suffix}" for suffix in build["INSTALLERS"]} == (
-        RELEASE["ASSETS"] - {"JetClash-engine-sources.tar.gz"})
+        set.union(*groups.values()) - RELEASE["SOURCES"])
 PREVIEW_FORBIDDEN = re.compile(
     r"/releases(?:[/?#]|$)|v[0-9]+\.[0-9]+\.[0-9]+|JetClash-(?:macos|windows|linux|engine-sources)|SHA256SUMS\.txt",
     re.IGNORECASE,

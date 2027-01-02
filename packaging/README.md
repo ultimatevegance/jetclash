@@ -91,6 +91,42 @@ validates the ZIP CRCs before publishing. ZIP entries use sorted paths,
 fixed dates and normalized modes. Identical ZIP bytes require identical
 input bytes, compressor and toolchain; timestamped signatures vary.
 
+## Windows Setup
+
+For the Windows x64 release build, install Inno Setup 6.7 in its default
+location. Run these commands after creating the native ZIP.
+
+```powershell
+python -I scripts/package-windows.py --cache-dir .cache/upstream
+```
+
+The compiler takes an allowlist of files from the verified ZIP. It uses
+the JetClash icon and English and Simplified Chinese messages. The first
+build caches the [Chinese translation from Inno Setup 6.7.1](https://github.com/jrsoftware/issrc/blob/cfdf48923178df4b4f040e038b423aa555a61ffc/Files/Languages/Unofficial/ChineseSimplified.isl)
+by SHA-256. The installer itself works offline. Remove a previous local
+build from the output path before rebuilding. The result is
+`dist/JetClash-v<version>-windows-x86_64-setup.exe`.
+
+- Setup needs administrator approval for `%ProgramFiles%\JetClash` and a
+  Start menu entry. The public desktop shortcut is opt-in. Open JetClash
+  from Start as a regular user. The x64 Visual C++ v14 runtime is required.
+- Setup leaves the TUN service and system proxy alone. Exit JetClash from
+  the tray before upgrading. For an installed copy, run the new EXE to
+  update or the same version to repair it. In-app Windows downloads still
+  deliver the verified ZIP. Keep portable data in the original ZIP folder.
+- Setup refuses custom paths, existing unmanaged folders, portable markers,
+  redirected package paths and downgrades. If an old manual installation
+  already occupies this folder, use that application to remove its TUN
+  service, exit it and back it up before moving the folder aside.
+- To remove the application, first uninstall any TUN service under
+  **Settings → Network**, then use Windows **Installed apps**.
+  The uninstaller leaves user profiles, settings and unrelated files intact.
+- Manual CI scope `installer` wraps two digest-pinned public ZIPs and checks
+  upgrade, repair, removal, shortcuts, file permissions and offline startup
+  on a disposable Windows VM. The downloadable build is a test artifact.
+  No release credentials or Authenticode certificate are used. The normal
+  packaging job separately checks the EXE made from the new native ZIP.
+
 ## Application icons
 
 `assets/mark.svg` is the rounded midnight blue FlyCat artwork. The Linux
@@ -359,21 +395,25 @@ without touching Keychain.
 
 ## App update signature
 
-The candidate contains seven installers, the engine source archive and one
+The candidate contains eight application downloads, the engine source archive and one
 aggregate `SHA256SUMS.txt`. The approved tag messages pin the aggregate.
-The protected publisher signs two exact subsets of its original lines.
+The protected publisher signs three exact subsets of its original lines.
 
 - The numeric release carries Apple Silicon, Windows and Linux downloads plus
-  the sources, preserving the exact inventory expected by v1.0.4–v1.0.6.
+  the sources, preserving the exact inventory expected by v1.0.4–v1.0.7.
 - The matching `-intel` tag carries the Intel DMG and ZIP and the same sources.
   Their filenames use the numeric version. On Intel, the updater reads the
   numeric stable feed and requests the matching companion only for an upgrade.
+- The `-windows` companion carries the Setup EXE and the same sources.
+  The primary Windows ZIP and Intel feeds retain their existing inventories.
+  The first release with Setup must pass the three-inventory website check.
+  v1.0.7 remains ZIP-only for Windows.
 
 Each release has its own `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`. The latter
 is a raw 64-byte Ed25519 signature over these bytes in order.
 
 1. ASCII `JetClash update v1` followed by one LF.
-2. The exact ASCII release tag including `v` and the Intel suffix if present (for example `v1.0.7-intel`) followed by one LF.
+2. The exact ASCII release tag including `v` and any companion suffix, followed by one LF.
 3. The original bytes of `SHA256SUMS.txt`, including its final LF.
 
 Verify with the 32-byte public key in `crates/update-key.bin` from an
@@ -398,7 +438,7 @@ recovery, repair and removal in isolated test environments on the target OSes.
    CI artifacts for seven days. Manual runs cannot publish a release.
 
    Choose **`candidate`** to test the assembled files. The **assemble** job
-   prints the SHA-256 of `SHA256SUMS.txt` and all eight asset hashes. Four
+   prints the SHA-256 of `SHA256SUMS.txt` and all nine asset hashes. Four
    fresh guests download that same artifact by ID. Each checks every file
    against the original manifest before and after its test. Each macOS
    guest also verifies its original DMG against the matching ZIP. Only the older
@@ -456,7 +496,7 @@ recovery, repair and removal in isolated test environments on the target OSes.
    For local signing, run `candidate` on this final commit, check the
    resulting packages and complete the interactive tests **before tagging**.
    The candidate, the tag and the tip of `main` must all refer to that same
-   commit. Create annotated tags for the numeric version and its `-intel` companion.
+   commit. Create annotated tags for the numeric version and its `-intel` and `-windows` companions.
    Use the respective tag name in each heading and identical candidate fields.
    Use exactly this message, replacing the
    placeholders with the tested version, numeric IDs and lowercase digest:
@@ -469,7 +509,7 @@ recovery, repair and removal in isolated test environments on the target OSes.
    Manifest-SHA256: <sha256-of-SHA256SUMS.txt>
    ```
 
-   Push both tags atomically. Only the numeric tag triggers CI and repeats native tests. The read-only **assemble** job
+   Push all three tags atomically. Only the numeric tag triggers CI and repeats native tests. The read-only **assemble** job
    retrieves the original artifact by ID and checks the pinned manifest.
    It copies the verified files into the tag run for `release-approval`.
    It cannot rebuild a missing local package. The optional Developer ID
@@ -479,11 +519,11 @@ recovery, repair and removal in isolated test environments on the target OSes.
 3. Keep `JETCLASH_UPDATE_KEY` in the protected `release-approval` environment
    only (base64 of the Ed25519 PKCS#8 DER private key). Never include it in
    builds, artifacts or logs. After approval, the publisher checks the key
-   against the tagged public key, signs and verifies both manifests, then
-   creates two drafts. It verifies both remote inventories before publishing
-   Intel with `make_latest=false`, then the numeric tag with `make_latest=true`.
+   against the tagged public key, signs and verifies all three manifests, then
+   creates three drafts. It verifies all remote inventories before publishing
+   both companions with `make_latest=false`, then the numeric tag with `make_latest=true`.
    Before creating the draft and again after the
-   upload, it checks `main`, both tags and, for local signing, the original
+   upload, it checks `main`, all three tags and, for local signing, the original
    candidate run and artifact. If any check fails, publication stops.
    Inspect any remaining draft before retrying. The publisher cannot resume
    an existing draft. Confirm that
@@ -491,9 +531,10 @@ recovery, repair and removal in isolated test environments on the target OSes.
    independent work. With the maintainer's approval, delete only that
    draft in GitHub Releases, keeping the tested tag, then rerun the failed
    publication job. Never delete or overwrite a public release as a retry.
-4. Confirm the numeric release is latest with eight assets and the Intel
-   companion has five. Verify both [signatures](#app-update-signature),
-   every digest and the identical source archive. Combining the two manifests
+4. Confirm the numeric release is latest with eight assets, the Intel
+   companion has five and the Windows companion has four. Verify all
+   [signatures](#app-update-signature), every digest and the identical
+   source archive. Combining the three manifests
    in filename order with the shared source line once must recover the
    approved aggregate byte for byte. Check
    whether Pages is already running or deployed for this commit. A push before

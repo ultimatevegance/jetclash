@@ -84,7 +84,7 @@ Screenshots show the native app with synthetic data.
   - **TUN status unknown:** Choose **Retry TUN cleanup** in Overview or the tray to verify cleanup before resuming ordinary proxy mode.
   - **Profiles:** Use trusted profiles. For file or HTTPS proxy providers, refresh the cache in ordinary proxy mode first. JetClash validates nodes and strips harmless third-party client metadata before handing the compiled document to the service.
   - **macOS 13+** Place the app at `/Applications/JetClash.app`. Default builds are locally (ad-hoc) signed without Apple notarization. Verify the download source and `SHA256SUMS.txt`, confirm first launch in **Privacy & Security**, approve service installation separately, and allow background operation in **Login Items** if prompted. After a manual replacement, choose **Check** and, if needed, **Repair service** to authorize the new build.
-  - **Windows x64:** Copy the full verified package into a protected `%ProgramFiles%\JetClash` directory and approve the service through UAC. Uninstall the service before removing the app.
+  - **Windows x64:** The [Setup installer](packaging/README.md#windows-setup) places JetClash in `%ProgramFiles%\JetClash`. For the v1.0.7 ZIP, copy the full verified package to this protected directory manually. Start JetClash as a regular user. Approve TUN separately through UAC and uninstall the service before removing the app.
   - **Linux x86_64:** Install `JetClash-v<version>-linux-amd64.deb` for `systemd` + `polkit` TUN support (the portable ZIP supports ordinary proxy mode).
   - **Validation:** See [platform implementation notes](PORTING.md#desktop-and-system-integration) and the [TUN validation checklist](packaging/TUN.md).
 

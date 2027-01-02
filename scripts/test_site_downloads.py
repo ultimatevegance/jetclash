@@ -3,7 +3,9 @@
 from copy import deepcopy
 from pathlib import Path
 import runpy
+from string import Template
 import unittest
+from unittest.mock import patch
 
 
 site = runpy.run_path(str(Path(__file__).with_name("check-site.py")))
@@ -19,10 +21,10 @@ class ReleaseDownloads(unittest.TestCase):
             for tag, urls in site["DOWNLOADS"].items()
         ]
 
-    def test_requires_both_exact_inventories(self):
+    def test_requires_every_exact_inventory(self):
         missing = site["missing_downloads"]
         self.assertFalse(missing(self.releases))
-        for index in (0, 1):
+        for index in range(len(self.releases)):
             self.assertTrue(missing([self.releases[index]]))
             for field in ("draft", "prerelease"):
                 changed = deepcopy(self.releases)
@@ -45,3 +47,23 @@ class ReleaseDownloads(unittest.TestCase):
         self.releases[0]["assets"], self.releases[1]["assets"] = (
             self.releases[1]["assets"], self.releases[0]["assets"])
         self.assertTrue(site["missing_downloads"](self.releases))
+
+    def test_windows_setup_is_separate_and_never_advertised_for_zip_only_versions(self):
+        build = site["build"]
+        panels = (build["SRC"] / "release.html").read_text(encoding="utf8")
+        setup = "windows-x86_64-setup.exe"
+        for enabled in (False, True):
+            installers = tuple(name for name in build["INSTALLERS"] if name != setup)
+            if enabled:
+                installers += (setup,)
+            with patch.dict(build["release_panels"].__globals__, WINDOWS_SETUP=enabled, INSTALLERS=installers):
+                html = Template(build["release_panels"](panels)).safe_substitute(
+                    version="v2.0.0", windows="https://example.com/v2.0.0-windows",
+                    release="https://example.com/v2.0.0")
+            self.assertEqual(setup in html, enabled)
+            self.assertIn("https://example.com/v2.0.0/JetClash-v2.0.0-windows-x86_64.zip", html)
+            if enabled:
+                self.assertIn(f"https://example.com/v2.0.0-windows/JetClash-v2.0.0-{setup}", html)
+                self.assertIn("https://example.com/v2.0.0-windows/SHA256SUMS.txt.sig", html)
+            else:
+                self.assertNotIn("v2.0.0-windows/SHA", html)
