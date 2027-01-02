@@ -60,17 +60,32 @@ def fixture(root, version):
     return archive
 
 
-def run(exe, *options, rejected=False):
+def run(exe, *options, rejected=False, keep_service=False):
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "setup.log"
         result = subprocess.run([exe, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                                  "/SP-", f"/LOG={log}", *options], cwd=tmp, timeout=120)
-        if rejected:
+        if keep_service:
+            message = log.read_text(encoding="utf-8-sig", errors="replace")
+            require("uninstall the TUN service" in message or "卸载 TUN 服务" in message,
+                    "Uninstall did not report unfinished TUN removal")
+        elif rejected:
             require(result.returncode in (7, 8), f"Expected preflight refusal, got {result.returncode}")
         elif result.returncode != 0:
             if log.is_file():
                 print(log.read_text(encoding="utf-8-sig", errors="replace")[-2200:])
             raise ValueError(f"Installer exited with code {result.returncode}")
+        # The temporary uninstaller can still hold its log after the launcher
+        # exits. Wait for that exact handle, without ignoring cleanup failures.
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                log.unlink(missing_ok=True)
+                break
+            except PermissionError as error:
+                if error.winerror != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
 
 
 def verify_installed(root, app, version, desktop, menu):
@@ -149,10 +164,27 @@ def exercise(setup, app, version, previous=None):
     (root / ".portable").unlink()
     with (root / "jetclash.exe").open("rb"):
         run(setup, rejected=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        assets = root / "assets"
+        original = root / "saved-assets"
+        assets.rename(original)
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", assets, tmp], check=True)
+        run(setup, rejected=True)
+        require(not list(Path(tmp).iterdir()), "Setup followed a directory junction")
+        assets.rmdir()
+        original.rename(assets)
     (root / "JetClash.svg").unlink()
     run(setup)
     verify_installed(root, app, version, desktop, menu)
-    print("PASS portable and in-use guards, repair, remembered shortcut", flush=True)
+    print("PASS portable, junction and in-use guards, repair, remembered shortcut", flush=True)
+    # No real service registration or network state is needed for this check.
+    recovery = root / "service-data"
+    recovery.mkdir()
+    run(root / "unins000.exe", "/LANG=en", keep_service=True)
+    require((root / "jetclash.exe").is_file() and recovery.is_dir() and registry(UNINSTALL),
+            "Removed an installation with outstanding service data")
+    recovery.rmdir()
+    print("PASS uninstall blocked with remaining TUN service data", flush=True)
     run(root / "unins000.exe")
     # Inno's temporary uninstaller can briefly outlive the parent process.
     deadline = time.monotonic() + 10
@@ -177,6 +209,7 @@ def rehearsal():
         before = W["build"](first, old, work, work)
         after = W["build"](second, current, dist, work)
         exercise(after, second.parent / W["STEM"], current, (before, first.parent / W["STEM"], old))
+        exercise(after, second.parent / W["STEM"], current)
 
 
 if __name__ == "__main__":
