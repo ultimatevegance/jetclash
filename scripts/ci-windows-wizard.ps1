@@ -14,6 +14,11 @@ using System;
 using System.Runtime.InteropServices;
 public static class WizardPreview {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr window, IntPtr child);
+    [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr window, uint msg, IntPtr w, IntPtr l);
+    public static bool Click(IntPtr wizard, IntPtr button) {
+        return IsChild(wizard, button) && PostMessageW(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK
+    }
 }
 '@
 
@@ -25,7 +30,7 @@ function Get-SetupButton([string]$Name) {
         Start-Sleep -Milliseconds 250
         $button = $wizard.FindFirst([Windows.Automation.TreeScope]::Descendants, $filter)
         if ($button -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen) {
-            return $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+            return $button
         }
     } while ([DateTime]::UtcNow -lt $until)
     Save-WizardPage "Unexpected-$Name"
@@ -66,7 +71,14 @@ if ($child.ParentProcessId -ne $launcher.Id) { throw 'Unexpected wizard owner' }
 foreach ($name in 'Install', 'Finish') {
     $button = Get-SetupButton $name
     Save-WizardPage $name
-    $button.Invoke()
+    # Inno's native TNewButton exposes a name and HWND but does not
+    # implement UI Automation's InvokePattern on all hosted images.
+    $control = $button.Current
+    Write-Output "Found $name on $($control.ClassName)"
+    if ($control.ProcessId -ne $child.ProcessId -or $control.ClassName -notmatch 'Button$' -or
+        ![WizardPreview]::Click($wizard.Current.NativeWindowHandle, $control.NativeWindowHandle)) {
+        throw "Cannot activate the wizard's $name button"
+    }
 }
 if (!$launcher.WaitForExit(60000) -or $launcher.ExitCode -ne 0) { throw 'Wizard failed' }
 Write-Output 'PASS visible setup wizard: Install, Finish'
